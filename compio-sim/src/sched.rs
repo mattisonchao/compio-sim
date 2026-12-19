@@ -1,5 +1,7 @@
 //! The order in which runnable tasks are polled.
 
+use std::collections::BTreeMap;
+
 use compio::runtime::{Runnable, Scheduler, SchedulerFactory, TaskKey};
 
 use crate::{Stream, context, context::Active};
@@ -18,6 +20,25 @@ pub enum Scheduling {
     /// seed explores a different interleaving, and replays it exactly.
     #[default]
     Random,
+    /// Probabilistic concurrency testing: every task (and runtime) gets a
+    /// random priority, the highest-priority runnable one always goes next,
+    /// and at `depth - 1` points drawn over the first `steps` steps the one
+    /// about to run drops below all others.
+    ///
+    /// A bug that needs `depth` ordering constraints to show up is found by a
+    /// single seed with probability at least `1 / (n * steps^(depth - 1))`
+    /// for `n` tasks, far better than uniform random choice for small
+    /// depths. Set `steps` near the number of polls a run takes. Each runtime
+    /// applies it to its own tasks, and the run loop to the choice of
+    /// runtime.
+    Pct {
+        /// The bug depth to aim for, at least 1. Depth 1 runs tasks in a
+        /// random fixed priority order.
+        depth: u32,
+        /// The number of steps over which the priority changes are spread,
+        /// at least 1.
+        steps: u64,
+    },
 }
 
 impl Scheduling {
@@ -26,6 +47,15 @@ impl Scheduling {
         match self {
             Self::Fifo => None,
             Self::Random => Some(SchedulerFactory::new(|| Box::new(RandomOrder::default()))),
+            Self::Pct { depth, steps } => {
+                let pct = Pct::new(depth, steps);
+                Some(SchedulerFactory::new(move || {
+                    Box::new(PctOrder {
+                        runnable: Vec::new(),
+                        pct: pct.clone(),
+                    })
+                }))
+            }
         }
     }
 }
@@ -59,11 +89,104 @@ impl Scheduler for RandomOrder {
     }
 }
 
+/// Polls the runnable task of highest PCT priority.
+#[derive(Debug)]
+struct PctOrder {
+    runnable: Vec<TaskKey>,
+    pct: Pct<TaskKey>,
+}
+
+impl Scheduler for PctOrder {
+    fn schedule(&mut self, task: Runnable) {
+        self.runnable.push(task.key);
+    }
+
+    fn next(&mut self) -> Option<TaskKey> {
+        if self.runnable.is_empty() {
+            return None;
+        }
+        let key = self.pct.pick(&self.runnable);
+        self.runnable.retain(|&k| k != key);
+        Some(key)
+    }
+
+    fn remove(&mut self, key: TaskKey) {
+        self.runnable.retain(|&k| k != key);
+        self.pct.forget(&key);
+    }
+}
+
+/// The PCT priorities of one level: the tasks of a runtime, or the runtimes
+/// of the run loop.
+#[derive(Debug, Clone)]
+pub(crate) struct Pct<K> {
+    depth: u32,
+    steps: u64,
+    step: u64,
+    // The steps at which the chosen one drops, in order; drawn at the first
+    // pick, which runs inside the simulation.
+    points: Option<Vec<u64>>,
+    drops: u32,
+    priorities: BTreeMap<K, u64>,
+}
+
+impl<K: Ord + Copy> Pct<K> {
+    pub(crate) fn new(depth: u32, steps: u64) -> Self {
+        assert!(depth >= 1, "compio-sim: PCT needs a depth of at least 1");
+        assert!(steps >= 1, "compio-sim: PCT needs at least 1 step");
+        Self {
+            depth,
+            steps,
+            step: 0,
+            points: None,
+            drops: 0,
+            priorities: BTreeMap::new(),
+        }
+    }
+
+    /// The one of `ready` (not empty) to run now.
+    pub(crate) fn pick(&mut self, ready: &[K]) -> K {
+        let draw = || context::with(|shared| shared.draw(Stream::Sched));
+        let (depth, steps) = (self.depth, self.steps);
+        let points = self.points.get_or_insert_with(|| {
+            let mut points: Vec<u64> = (1..depth)
+                .map(|_| 1 + context::with(|shared| shared.below(Stream::Sched, steps)))
+                .collect();
+            points.sort_unstable();
+            points
+        });
+        self.step += 1;
+        for &k in ready {
+            // Initial priorities are all above the ones a drop assigns.
+            self.priorities
+                .entry(k)
+                .or_insert_with(|| u64::from(depth) + (draw() >> 1));
+        }
+        let chosen = *ready
+            .iter()
+            .max_by_key(|k| (self.priorities[*k], **k))
+            .expect("pick needs a ready one");
+        while points.get(self.drops as usize) == Some(&self.step) {
+            self.drops += 1;
+            // Each drop goes below the ones before it.
+            self.priorities
+                .insert(chosen, u64::from(depth - self.drops));
+        }
+        chosen
+    }
+
+    /// `key` is gone for good.
+    pub(crate) fn forget(&mut self, key: &K) {
+        self.priorities.remove(key);
+    }
+}
+
 /// Chooses which of several runtimes with tasks queued the run loop ticks
 /// next.
 #[derive(Debug)]
 pub(crate) struct RuntimePicker {
     scheduling: Scheduling,
+    pct: Option<Pct<Active>>,
     // The runtime ticked last, for turns under `Fifo`.
     last: usize,
 }
@@ -73,6 +196,10 @@ impl RuntimePicker {
         Self {
             scheduling,
             last: 0,
+            pct: match scheduling {
+                Scheduling::Pct { depth, steps } => Some(Pct::new(depth, steps)),
+                _ => None,
+            },
         }
     }
 
@@ -90,6 +217,12 @@ impl RuntimePicker {
                     .map(|&(i, _)| i)
                     .find(|&i| i > self.last)
                     .unwrap_or(ready[0].0),
+                Scheduling::Pct { .. } => {
+                    let keys: Vec<_> = ready.iter().map(|&(_, key)| key).collect();
+                    let pct = self.pct.as_mut().expect("made for Pct");
+                    let key = pct.pick(&keys);
+                    ready[keys.iter().position(|k| *k == key).expect("picked")].0
+                }
             },
         };
         self.last = index;

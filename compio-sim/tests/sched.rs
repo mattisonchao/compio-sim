@@ -87,3 +87,88 @@ fn fifo_order_is_the_same_for_every_seed() {
         assert!(trace.is_empty(), "FIFO draws nothing");
     }
 }
+
+#[test]
+fn pct_depth_one_runs_each_task_to_completion() {
+    let mut first_tasks = BTreeSet::new();
+    for seed in 0..16 {
+        let (order, _) = interleaving(
+            seed,
+            Scheduling::Pct {
+                depth: 1,
+                steps: 100,
+            },
+        );
+        // A task that only yields keeps the highest priority, so the tasks
+        // run one after another, in an order drawn from the seed.
+        for chunk in order.chunks(3) {
+            assert!(
+                chunk.iter().all(|s| s.0 == chunk[0].0),
+                "seed {seed}: {order:?}"
+            );
+        }
+        first_tasks.insert(order[0].0);
+    }
+    assert!(first_tasks.len() > 1);
+}
+
+#[test]
+fn pct_replays_and_varies() {
+    let pct = Scheduling::Pct {
+        depth: 3,
+        steps: 12,
+    };
+    let orders: BTreeSet<_> = (0..32).map(|seed| interleaving(seed, pct).0).collect();
+    assert!(orders.len() > 4, "only {} interleavings", orders.len());
+    for seed in 0..4 {
+        assert_eq!(interleaving(seed, pct), interleaving(seed, pct));
+    }
+}
+
+#[test]
+fn pct_orders_processes_too() {
+    use compio_sim::process;
+
+    let run = |seed: u64| {
+        let mut sim = Builder::new()
+            .seed(seed)
+            .scheduling(Scheduling::Pct {
+                depth: 1,
+                steps: 100,
+            })
+            .build()
+            .unwrap();
+        sim.block_on(async {
+            let order = Rc::new(RefCell::new(Vec::new()));
+            for p in 0..3 {
+                let order = order.clone();
+                process::spawn(format!("p{p}"), move || {
+                    let order = order.clone();
+                    async move {
+                        for _ in 0..3 {
+                            order.borrow_mut().push(p);
+                            yield_now().await;
+                        }
+                    }
+                });
+            }
+            compio::time::sleep(std::time::Duration::from_secs(1)).await;
+            order.take()
+        })
+        .unwrap()
+    };
+    let mut firsts = BTreeSet::new();
+    for seed in 0..16 {
+        let order = run(seed);
+        // Depth 1: one process runs out before the next starts.
+        for chunk in order.chunks(3) {
+            assert!(
+                chunk.iter().all(|p| *p == chunk[0]),
+                "seed {seed}: {order:?}"
+            );
+        }
+        assert_eq!(order, run(seed));
+        firsts.insert(order[0]);
+    }
+    assert!(firsts.len() > 1);
+}

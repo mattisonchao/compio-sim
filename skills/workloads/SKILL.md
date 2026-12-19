@@ -1,0 +1,71 @@
+---
+name: workloads
+description: Test a distributed system the FoundationDB way with compio-sim - a cluster of processes on machines in datacenters, workloads that drive and check it, fault workloads (crashes, partitions, clogs, resets, datagram chaos, disk failures, clock skew), swarm-drawn configuration per seed, a linearizability checker and sometimes!/always! coverage. Use when writing a cluster-level simulated test or debugging one.
+---
+
+# Workloads, faults and checkers
+
+A `TestSpec` describes a whole run: the cluster, the work it serves, and the faults it suffers. Every seed draws its own cluster shape, the fault workloads that are on, knob values and whether `buggify!` fires (swarm testing), so a sweep of seeds covers many configurations. Network and disk faults need `--cfg compio_sim` (Linux); crashes and clock skew work without it.
+
+The example in this folder is a tiny replicated register ([`src/lib.rs`](src/lib.rs)): three to five servers keep a value on their disks, and clients read and write it through majorities. The test in [`tests/register.rs`](tests/register.rs) runs it under every built-in fault and checks the history is linearizable.
+
+## A spec
+
+```rust
+#[compio_sim::test]
+fn the_register_is_linearizable_under_faults() -> TestSpec {
+    TestSpec::new()
+        .cluster(ClusterSpec::new().datacenters(1..=3).class("server", 3..=5, server))
+        .workload(Clients::new())
+        .knob("clients", 2..=4)
+        .faults(Faults::random().maybe(DiskFailures::new(), 0.5))
+        .duration(Duration::from_secs(30))
+}
+```
+
+- `#[compio_sim::test]` on a `fn() -> TestSpec` builds a fresh spec for every seed (`COMPIO_SIM_SEED`, `COMPIO_SIM_SEEDS` and the other variables work as usual).
+- `class(name, count, main)`: each process runs on a machine of its own named `<class>-<index>`, which resolves through DNS. `main` gets a `Member` (its class, index, name and peers) and runs again at every boot.
+- `knob(name, range)`: read with `cx.knob(name)` in a workload, or `compio_sim::workload::knob(name)` in the cluster's code.
+
+## Phases
+
+1. The cluster boots.
+2. **setup**: every workload's `setup`, concurrently.
+3. **start**: every workload's `start` and every fault workload, for at most the duration. `buggify!` fires only here, and only in the seeds that drew it on. Loop while `cx.is_running()`, or let the future be dropped.
+4. **quiescence**: faults stop. The network heals, disk faults end, and every machine and process that is down boots again.
+5. **check**: every workload's `check`, which must finish within the liveness window (`TestSpec::liveness`, 60 s by default). A cluster that does not recover fails as "stuck", with a report of its processes and last events.
+
+Workloads run outside any process, as testers that are never killed; `Group::outside()` names them for network faults.
+
+## Faults
+
+| Fault workload | What it does |
+|---|---|
+| `Attrition` | Restarts processes, power-cycles machines (unsynced writes may be lost), takes datacenters down; never more than a class's `max_down` at once (a minority by default) |
+| `Partitions` | Symmetric and one-way splits, isolated datacenters; TCP waits, datagrams are lost |
+| `Clogging` | Clogs a link or a whole machine for a while, adds latency |
+| `Resets` | Resets the TCP connections of a machine |
+| `DatagramChaos` | UDP loss, duplication and reordering |
+| `DiskFailures` | Failed fsyncs that drop dirty pages, latent read errors, slow operations, cancelled writes that land, an optional space limit |
+| `ClockSkew` | Moves machine wall clocks (`SystemTime::now` in their processes) |
+
+`Faults::random()` turns each built-in on for half the seeds; `with` and `maybe` add others. A fault workload is an ordinary `Workload`, so you can write your own. The same faults are functions for hand-written tests: `compio_sim::net::{partition, partition_oneway, heal, heal_all, clog, add_latency, reset, set_udp_*}`, `Disk::{set_faults, set_capacity, latent_error}` and `time::set_clock_skew`.
+
+`DiskFailures` is not in `Faults::random()`: a store that trusts its disk is right to break when the disk lies. The example survives failed fsyncs because a server that sees a disk error restarts itself and serves only what is durable.
+
+## Checking
+
+- **Linearizability**: record each client operation in a `History` with `invoke`, then `complete` it with its result. Drop the pending operation when the outcome is unknown (a timeout: it may still take effect), or `fail` it when it surely had no effect. `check_kv` checks key-value histories key by key; `check` takes any sequential `Model`.
+- **Reachability**: `compio_sim::sometimes!(cond, "name")` records that a state was reached; `always!(cond, "name")` fails the run when false. Run a sweep with `COMPIO_SIM_COVERAGE=1` to print how often each was true and to fail if a `sometimes!` never was.
+
+## Debugging a failure
+
+A failure prints the seed, the replay command and the drawn configuration:
+
+```text
+compio-sim: workload `Clients` failed in the Check phase: history is not linearizable for key "r": ...
+compio-sim: drawn configuration: datacenters: 3; processes: server x5; faults: [Attrition, Resets]; knobs: {clients: 3}; buggify: on
+compio-sim: `the_register_is_linearizable_under_faults` failed with seed 0
+```
+
+Replay with `just sim-replay 0 the_register` under `--cfg compio_sim`. To see the checker catch a bug, change `quorum` in the example to wait for one answer instead of a majority: seed 0 fails at once.

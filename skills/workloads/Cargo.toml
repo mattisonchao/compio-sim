@@ -1,0 +1,16 @@
+[package]
+name = "workloads"
+description = "The example of the workloads skill: a replicated register"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+compio = { workspace = true, features = ["runtime", "time", "net", "fs"] }
+
+[dev-dependencies]
+compio-sim.workspace = true
+
+[lints]
+workspace = true

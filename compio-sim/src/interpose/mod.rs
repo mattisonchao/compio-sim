@@ -20,6 +20,7 @@
 #![allow(unsafe_code)]
 
 pub(crate) mod clock;
+mod elf;
 pub(crate) mod entropy;
 pub(crate) mod escape;
 
@@ -110,11 +111,34 @@ pub(crate) fn self_test() {
     static RESULT: OnceLock<Result<(), String>> = OnceLock::new();
     let result = RESULT.get_or_init(|| internal(probe));
     if let Err(message) = result {
-        panic!("compio-sim: libc interposition is not active: {message}");
+        panic!("compio-sim: {message}");
     }
 }
 
 fn probe() -> Result<(), String> {
+    probe_interposition().map_err(|e| format!("libc interposition is not active: {e}"))?;
+    probe_aws_lc()
+}
+
+/// aws-lc built with CPU jitter entropy seeds its generators from timing,
+/// which no simulation can replay, so any run that uses TLS would differ from
+/// its replay. Such a build has the jitter collector in its symbol table.
+fn probe_aws_lc() -> Result<(), String> {
+    const JITTER: &[u8] = b"_jent_entropy_collector_alloc";
+    match elf::symbols_contain(std::path::Path::new("/proc/self/exe"), JITTER) {
+        Ok(Some(true)) => Err(
+            "aws-lc in this binary seeds itself from CPU timing jitter, which no simulation \
+             can replay. Build it to seed from `getrandom` instead: set \
+             AWS_LC_SYS_NO_JITTER_ENTROPY=1, for example under `[env]` in \
+             `.cargo/config.toml`, and rebuild."
+                .to_owned(),
+        ),
+        // Not linked, built without jitter, or the binary is stripped.
+        _ => Ok(()),
+    }
+}
+
+fn probe_interposition() -> Result<(), String> {
     use std::{
         hash::RandomState,
         thread,

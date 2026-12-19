@@ -24,8 +24,7 @@ use crate::{
     context::{DEFAULT_WALL_EPOCH, Shared},
     escape::{Escape, Escapes},
     process::Process,
-    rand,
-    trace::Trace,
+    trace::{Stream, Trace},
 };
 
 /// How long, in real time, an idle simulation waits for real I/O by default.
@@ -462,7 +461,7 @@ impl Sim {
             0 => return false,
             1 => ready[0],
             n => match self.shared.scheduling {
-                Scheduling::Random => ready[rand::below(n as u64) as usize],
+                Scheduling::Random => ready[self.shared.below(Stream::Sched, n as u64) as usize],
                 Scheduling::Fifo => {
                     let last = self.last_ticked.get();
                     ready

@@ -242,3 +242,41 @@ fn datagrams_can_be_reordered() {
     }
     assert!(reordered, "no seed reordered a datagram");
 }
+
+#[test]
+fn a_connect_across_a_partition_times_out_when_configured() {
+    for seed in 0..4 {
+        let mut sim = Builder::new()
+            .seed(seed)
+            .connect_timeout(Some(Duration::from_secs(20)))
+            .build()
+            .unwrap();
+        sim.block_on(async {
+            let m = echo_machine().await;
+            // A connect that completes leaves no timeout behind.
+            assert_eq!(echo_tcp(b"before").await, b"before");
+
+            net::partition(Group::outside(), m);
+            let start = time::elapsed();
+            let err = TcpStream::connect("echo:80").await.unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+            assert_eq!(time::elapsed() - start, Duration::from_secs(20));
+
+            // The held SYN reaches the server after the heal; its answer is
+            // refused, and new connects work.
+            net::heal_all();
+            assert_eq!(echo_tcp(b"after").await, b"after");
+        })
+        .unwrap();
+        // Nothing is left to wait for: the deadlock shows at once, without a
+        // stale timeout moving the clock.
+        let before = sim.elapsed();
+        let stuck = sim.block_on(std::future::pending::<()>());
+        assert!(matches!(stuck, Err(compio_sim::Error::Deadlock { .. })));
+        assert!(
+            sim.elapsed() - before < Duration::from_secs(1),
+            "{:?}",
+            sim.elapsed() - before
+        );
+    }
+}

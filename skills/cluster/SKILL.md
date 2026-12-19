@@ -70,7 +70,7 @@ With `--cfg compio_sim`, a machine has:
 
 A machine kill is a power loss: its sockets vanish without a FIN, so peers stay half-open until their own timeouts, and its disk loses what was not synced. The code of the test body is a host of its own, with its own disk.
 
-Each packet takes 50 µs to 2 ms one way; `Builder::net_latency` sets the range, zero included. Streams behave like TCP under load. A read returns between one byte and what has arrived, drawn from the seed, so code must handle short reads; `Builder::max_read_chunk` caps the size to make them shorter. A write waits while its socket's send buffer and the peer's receive buffer (`SO_SNDBUF`, `SO_RCVBUF`) hold bytes the peer has not read.
+Each packet takes 50 µs to 2 ms one way; `Builder::net_latency` sets the range, zero included. Streams behave like TCP under load. A read returns between one byte and what has arrived, drawn from the seed, so code must handle short reads; `Builder::max_read_chunk` caps the size to make them shorter. A write waits while its socket's send buffer and the peer's receive buffer (`SO_SNDBUF`, `SO_RCVBUF`) hold bytes the peer has not read. A TCP connect across a partition waits until it heals; with `Builder::connect_timeout` it fails with `TimedOut` instead.
 
 ## Cores
 

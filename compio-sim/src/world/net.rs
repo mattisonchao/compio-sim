@@ -419,6 +419,9 @@ pub(crate) struct Net {
     addrs: BTreeMap<Host, (Ipv4Addr, Ipv6Addr)>,
     machines: BTreeMap<IpAddr, Host>,
     hosts: BTreeMap<String, Vec<IpAddr>>,
+    // The queued timeout event of each socket whose connect waits for its
+    // handshake.
+    connect_timeouts: BTreeMap<SimHandle, (Duration, u64)>,
     // A running hash of every datagram sent on the network, in order.
     datagram_digest: u64,
     pub(crate) faults: Faults,
@@ -774,6 +777,12 @@ pub(crate) fn connect(
                     to_host,
                 },
             );
+            if let Some(timeout) = st.config.connect_timeout
+                && !st.socket(h)?.is_unix()
+            {
+                let key = st.schedule(st.now + timeout, Event::ConnectTimeout(h));
+                st.net.connect_timeouts.insert(h, key);
+            }
             // A Unix connect completes at once.
             let socket = st.socket_mut(h)?;
             match &mut socket.state {
@@ -789,6 +798,23 @@ pub(crate) fn connect(
                 _ => Poll::Pending,
             }
         }
+    }
+}
+
+/// The connect timeout of socket `h` expired while its connect waited for
+/// the handshake: the connect fails with `ETIMEDOUT`. A SYN-ACK that arrives
+/// later is answered with a RST.
+pub(crate) fn connect_timed_out(st: &mut State, h: SimHandle) {
+    // A handshake that ended removed its timeout from the queue.
+    st.net.connect_timeouts.remove(&h);
+    if let Ok(Socket {
+        state: SocketState::Connecting { waker, result, .. },
+        ..
+    }) = st.socket_mut(h)
+        && result.is_none()
+    {
+        *result = Some(errno(libc::ETIMEDOUT));
+        waker.wake_by_ref();
     }
 }
 
@@ -809,6 +835,14 @@ pub(crate) fn cancel(st: &mut State, op: OpId) {
             waker: Waker::noop().clone(),
             result: Some(errno(libc::ECONNABORTED)),
         };
+        clear_connect_timeout(st, h);
+    }
+}
+
+/// The connect of `h` no longer waits for its handshake: drop its timeout.
+fn clear_connect_timeout(st: &mut State, h: SimHandle) {
+    if let Some(key) = st.net.connect_timeouts.remove(&h) {
+        st.events.remove(&key);
     }
 }
 
@@ -843,6 +877,7 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
 /// free again and its peers keep a half-open connection until they time out.
 /// Connections waiting to be accepted vanish too.
 pub(crate) fn forget(st: &mut State, h: SimHandle, socket: Socket) {
+    clear_connect_timeout(st, h);
     if let Some(local) = &socket.local {
         st.net.unbind(socket.kind, socket.host, local, h);
     }
@@ -854,6 +889,7 @@ pub(crate) fn forget(st: &mut State, h: SimHandle, socket: Socket) {
 }
 
 pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
+    clear_connect_timeout(st, h);
     let unix = socket.is_unix();
     if let Some(local) = &socket.local {
         st.net.unbind(socket.kind, socket.host, local, h);
@@ -1575,6 +1611,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     }
                 }
                 waker.wake();
+                clear_connect_timeout(st, client);
             }
             _ => {
                 // The client gave up or closed: reset the server side.

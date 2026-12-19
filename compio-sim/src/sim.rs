@@ -55,6 +55,8 @@ pub struct Builder {
     max_read_chunk: usize,
     #[cfg(compio_sim)]
     net_latency: (Duration, Duration),
+    #[cfg(compio_sim)]
+    connect_timeout: Option<Duration>,
     scheduling: Scheduling,
 }
 
@@ -79,6 +81,8 @@ impl Builder {
             max_read_chunk: usize::MAX,
             #[cfg(compio_sim)]
             net_latency: world::Config::default().net_latency,
+            #[cfg(compio_sim)]
+            connect_timeout: None,
             scheduling: Scheduling::Random,
         }
     }
@@ -172,6 +176,20 @@ impl Builder {
         self
     }
 
+    /// Sets how long a TCP connect on the simulated network waits for its
+    /// handshake before it fails with
+    /// [`TimedOut`](std::io::ErrorKind::TimedOut) (`--cfg compio_sim`
+    /// only), as the kernel gives up after its SYN retries.
+    ///
+    /// `None`, the default, waits as long as it takes: a connect across a
+    /// [partition](crate::net::partition) completes once it heals. A refused
+    /// connect fails at once either way.
+    #[cfg(compio_sim)]
+    pub fn connect_timeout(&mut self, timeout: Option<Duration>) -> &mut Self {
+        self.connect_timeout = timeout;
+        self
+    }
+
     /// Sets how runnable tasks are ordered. Defaults to
     /// [`Scheduling::Random`].
     pub fn scheduling(&mut self, scheduling: Scheduling) -> &mut Self {
@@ -203,6 +221,7 @@ impl Builder {
                 udp_loss: self.udp_loss,
                 max_read_chunk: self.max_read_chunk,
                 net_latency: self.net_latency,
+                connect_timeout: self.connect_timeout,
                 ..world::Config::default()
             };
             let world = Rc::new(World::new(shared.clone(), config));

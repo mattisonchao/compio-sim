@@ -50,6 +50,9 @@ pub(crate) struct Config {
     pub(crate) udp_loss: f64,
     /// The most bytes one read of a stream returns.
     pub(crate) max_read_chunk: usize,
+    /// How long a TCP connect waits for its handshake; `None` waits until
+    /// the network delivers it.
+    pub(crate) connect_timeout: Option<Duration>,
 }
 
 impl Default for Config {
@@ -59,6 +62,7 @@ impl Default for Config {
             disk_latency: (Duration::from_micros(10), Duration::from_micros(500)),
             udp_loss: 0.0,
             max_read_chunk: usize::MAX,
+            connect_timeout: None,
         }
     }
 }
@@ -81,6 +85,8 @@ pub(crate) enum Event {
     Wake(Waker),
     /// A packet reaches the network stack.
     Net(net::Packet),
+    /// The connect timeout of a socket's attempt expires.
+    ConnectTimeout(SimHandle),
 }
 
 /// The machine whose network stack and disk an op uses. The root host is the
@@ -234,9 +240,13 @@ impl State {
         h
     }
 
-    fn schedule(&mut self, at: Duration, event: Event) {
+    /// Schedule `event` at `at` (or now, if that has passed), and return its
+    /// key in the queue.
+    fn schedule(&mut self, at: Duration, event: Event) -> (Duration, u64) {
         self.seq += 1;
-        self.events.insert((at.max(self.now), self.seq), event);
+        let key = (at.max(self.now), self.seq);
+        self.events.insert(key, event);
+        key
     }
 
     fn draw(&mut self, stream: Stream, (min, max): (Duration, Duration)) -> Duration {
@@ -590,6 +600,9 @@ impl World {
             match event {
                 Event::Wake(waker) => waker.wake(),
                 Event::Net(packet) => self.with_state(|st| net::arrive(st, packet)),
+                Event::ConnectTimeout(socket) => {
+                    self.with_state(|st| net::connect_timed_out(st, socket));
+                }
             }
         }
     }

@@ -135,6 +135,13 @@ struct Stream {
     last_arrival: Duration,
     // The handshake finished and the connect op has not seen it yet.
     connect_pending: bool,
+    // When the peer was last heard from: a packet of it arrived, or it took
+    // one of ours. Keep-alive counts idle time from here.
+    last_heard: Duration,
+    // Keep-alive probes sent since then that went unanswered.
+    probes: u32,
+    // Keep-alive gave up on the peer: the next read fails with `ETIMEDOUT`.
+    timed_out: bool,
 }
 
 /// A datagram waiting to be read.
@@ -258,8 +265,22 @@ impl Socket {
             (libc::SOL_SOCKET, libc::SO_SNDBUF | libc::SO_RCVBUF) => {
                 buffer_size(name, value)?.to_ne_bytes().to_vec()
             }
-            // TODO(model): linger and keepalive are stored but do not change
-            // behaviour yet.
+            (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE | libc::TCP_KEEPINTVL | libc::TCP_KEEPCNT) => {
+                // The limits Linux enforces.
+                let max = if name == libc::TCP_KEEPCNT {
+                    127
+                } else {
+                    32767
+                };
+                match value
+                    .get(..4)
+                    .map(|v| i32::from_ne_bytes(v.try_into().expect("four bytes")))
+                {
+                    Some(v) if (1..=max).contains(&v) => v.to_ne_bytes().to_vec(),
+                    _ => return Err(errno(libc::EINVAL)),
+                }
+            }
+            // TODO(model): linger is stored but does not change behaviour yet.
             _ => value.to_vec(),
         };
         self.options.insert((level, name), value);
@@ -301,6 +322,10 @@ fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
         (libc::SOL_SOCKET, libc::SO_SNDBUF) => int(16384),
         (libc::SOL_SOCKET, libc::SO_RCVBUF) => int(131072),
         (libc::SOL_SOCKET, libc::SO_BINDTODEVICE) => Some(Vec::new()),
+        // Linux's `net.ipv4.tcp_keepalive_time`, `_intvl` and `_probes`.
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE) => int(7200),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL) => int(75),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPCNT) => int(9),
         (libc::IPPROTO_IP, libc::IP_TTL) => int(64),
         (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL) => int(1),
         (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP) => int(1),
@@ -422,6 +447,10 @@ pub(crate) struct Net {
     // The queued timeout event of each socket whose connect waits for its
     // handshake.
     connect_timeouts: BTreeMap<SimHandle, (Duration, u64)>,
+    // The queued keep-alive event of each socket that has one.
+    keepalives: BTreeMap<SimHandle, (Duration, u64)>,
+    // The machines that are powered off: they answer nothing.
+    pub(crate) down: BTreeSet<Host>,
     // A running hash of every datagram sent on the network, in order.
     datagram_digest: u64,
     pub(crate) faults: Faults,
@@ -850,6 +879,187 @@ fn clear_connect_timeout(st: &mut State, h: SimHandle) {
     }
 }
 
+/// Set an option of socket `h`. A keep-alive option takes effect at once.
+pub(crate) fn set_option(
+    st: &mut State,
+    h: SimHandle,
+    level: i32,
+    name: i32,
+    value: &[u8],
+) -> io::Result<()> {
+    st.socket_mut(h)?.setsockopt(level, name, value)?;
+    if matches!(
+        (level, name),
+        (libc::SOL_SOCKET, libc::SO_KEEPALIVE)
+            | (
+                libc::IPPROTO_TCP,
+                libc::TCP_KEEPIDLE | libc::TCP_KEEPINTVL | libc::TCP_KEEPCNT
+            )
+    ) {
+        arm_keepalive(st, h);
+    }
+    Ok(())
+}
+
+impl Socket {
+    fn int_option(&self, key: (i32, i32)) -> i32 {
+        self.options
+            .get(&key)
+            .cloned()
+            .or_else(|| default_option(key))
+            .and_then(|v| {
+                v.get(..4)
+                    .map(|v| i32::from_ne_bytes(v.try_into().expect("four bytes")))
+            })
+            .unwrap_or(0)
+    }
+
+    /// The idle time, probe interval and probe count of keep-alive, if it is
+    /// on.
+    fn keepalive(&self) -> Option<(Duration, Duration, u32)> {
+        if self.is_unix() || self.int_option((libc::SOL_SOCKET, libc::SO_KEEPALIVE)) == 0 {
+            return None;
+        }
+        let secs = |name| Duration::from_secs(self.int_option((libc::IPPROTO_TCP, name)) as u64);
+        Some((
+            secs(libc::TCP_KEEPIDLE),
+            secs(libc::TCP_KEEPINTVL),
+            self.int_option((libc::IPPROTO_TCP, libc::TCP_KEEPCNT)) as u32,
+        ))
+    }
+
+    /// The keep-alive settings of a connection that may still probe its peer.
+    fn probing(&self) -> Option<(Duration, Duration, u32)> {
+        match &self.state {
+            SocketState::Stream(s) if s.peer.is_some() && !s.reset && !s.eof => self.keepalive(),
+            _ => None,
+        }
+    }
+}
+
+/// (Re)schedule the keep-alive of socket `h`: its next probe is due once the
+/// peer has been silent for the idle time, or one interval after an
+/// unanswered probe. Without keep-alive, nothing is scheduled.
+fn arm_keepalive(st: &mut State, h: SimHandle) {
+    clear_keepalive(st, h);
+    let Ok(socket) = st.socket(h) else { return };
+    let Some((idle, interval, _)) = socket.probing() else {
+        return;
+    };
+    let SocketState::Stream(s) = &socket.state else {
+        return;
+    };
+    let at = if s.probes == 0 {
+        s.last_heard + idle
+    } else {
+        st.now + interval
+    };
+    let key = st.schedule(at, Event::KeepAlive(h));
+    st.net.keepalives.insert(h, key);
+}
+
+fn clear_keepalive(st: &mut State, h: SimHandle) {
+    if let Some(key) = st.net.keepalives.remove(&h) {
+        st.events.remove(&key);
+    }
+}
+
+/// The peer of `h` was heard from: keep-alive starts counting again.
+fn heard(st: &mut State, h: SimHandle) {
+    let now = st.now;
+    if let Some(s) = stream_mut(st, h) {
+        s.last_heard = now;
+        s.probes = 0;
+    }
+}
+
+/// What became of a keep-alive probe.
+enum Probe {
+    /// The peer acknowledged it.
+    Answered,
+    /// The peer's machine has no such connection and reset it.
+    Reset,
+    /// It went unanswered: the link is cut or the peer's machine is off.
+    Lost,
+}
+
+/// Send a keep-alive probe from `h` to its peer. Probes carry no data, so a
+/// lost one is not retransmitted: the next probe follows an interval later.
+fn probe(st: &State, h: SimHandle) -> Probe {
+    let Ok(socket) = st.socket(h) else {
+        return Probe::Lost;
+    };
+    let SocketState::Stream(Stream {
+        peer: Some(peer), ..
+    }) = &socket.state
+    else {
+        return Probe::Lost;
+    };
+    let src = socket.host;
+    let dst = match (st.socket(*peer), &socket.peer) {
+        (Ok(p), _) => p.host,
+        (Err(_), Some(addr)) => st.net.route(src, addr),
+        (Err(_), None) => src,
+    };
+    let faults = &st.net.faults;
+    if src != dst
+        && (faults.blocked.contains(&(src, dst))
+            || faults.blocked.contains(&(dst, src))
+            || st.net.down.contains(&dst))
+    {
+        return Probe::Lost;
+    }
+    match st.socket(*peer) {
+        Ok(Socket {
+            state: SocketState::Stream(Stream {
+                peer: Some(back), ..
+            }),
+            ..
+        }) if *back == h => Probe::Answered,
+        _ => Probe::Reset,
+    }
+}
+
+/// The keep-alive event of socket `h` is due: probe the peer if it has been
+/// silent long enough, and give up on it after the configured number of
+/// unanswered probes, failing the connection with `ETIMEDOUT`.
+pub(crate) fn keepalive_due(st: &mut State, h: SimHandle) {
+    st.net.keepalives.remove(&h);
+    let Some((idle, _, count)) = st.socket(h).ok().and_then(Socket::probing) else {
+        return;
+    };
+    let now = st.now;
+    let Some(s) = stream_mut(st, h) else { return };
+    if s.probes == 0 && now < s.last_heard + idle {
+        // Heard from the peer since this was scheduled.
+        arm_keepalive(st, h);
+        return;
+    }
+    if s.probes >= count {
+        s.reset = true;
+        s.timed_out = true;
+        s.peer_closed = true;
+        if let Some(w) = s.reader.take() {
+            w.wake();
+        }
+        wake_writer(s);
+        return;
+    }
+    match probe(st, h) {
+        Probe::Answered => heard(st, h),
+        Probe::Reset => {
+            arrive(st, Packet::Rst { to: h });
+            return;
+        }
+        Probe::Lost => {
+            if let Some(s) = stream_mut(st, h) {
+                s.probes += 1;
+            }
+        }
+    }
+    arm_keepalive(st, h);
+}
+
 pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Result<()> {
     let socket = st.socket_mut(h)?;
     let SocketState::Stream(stream) = &mut socket.state else {
@@ -882,6 +1092,7 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
 /// Connections waiting to be accepted vanish too.
 pub(crate) fn forget(st: &mut State, h: SimHandle, socket: Socket) {
     clear_connect_timeout(st, h);
+    clear_keepalive(st, h);
     if let Some(local) = &socket.local {
         st.net.unbind(socket.kind, socket.host, local, h);
     }
@@ -894,6 +1105,7 @@ pub(crate) fn forget(st: &mut State, h: SimHandle, socket: Socket) {
 
 pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
     clear_connect_timeout(st, h);
+    clear_keepalive(st, h);
     let unix = socket.is_unix();
     if let Some(local) = &socket.local {
         st.net.unbind(socket.kind, socket.host, local, h);
@@ -1103,7 +1315,12 @@ pub(crate) fn recv(
             }
             if stream.reset && !stream.reset_reported {
                 stream.reset_reported = true;
-                return Poll::Ready(Err(errno(libc::ECONNRESET)));
+                let code = if stream.timed_out {
+                    libc::ETIMEDOUT
+                } else {
+                    libc::ECONNRESET
+                };
+                return Poll::Ready(Err(errno(code)));
             }
             if stream.eof || stream.read_shut || stream.reset {
                 return Poll::Ready(Ok(RecvMeta::new(0)));
@@ -1546,11 +1763,13 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         state: SocketState::Stream(Stream {
                             peer: Some(client),
                             last_arrival: st.now,
+                            last_heard: st.now,
                             ..Default::default()
                         }),
                     };
                     let conn = st.new_handle(Object::Socket(server));
                     st.inherit_owner(conn, l);
+                    arm_keepalive(st, conn);
                     if let Ok(Socket {
                         state: SocketState::Listening { queue, waker },
                         ..
@@ -1616,6 +1835,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 waker.wake();
                 clear_connect_timeout(st, client);
+                heard(st, client);
+                arm_keepalive(st, client);
             }
             _ => {
                 // The client gave up or closed: reset the server side.
@@ -1639,6 +1860,10 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     if let Some(w) = s.reader.take() {
                         w.wake();
                     }
+                    // The receiver hears its peer, and its ACK tells the sender
+                    // it is alive.
+                    heard(st, to);
+                    heard(st, from);
                 }
                 Some(Object::Socket(Socket {
                     state: SocketState::Connecting { .. },
@@ -1664,6 +1889,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     w.wake();
                 }
             }
+            heard(st, to);
+            // After the peer's FIN, keep-alive has nothing left to watch.
+            clear_keepalive(st, to);
         }
         Packet::Rst { to } => {
             if let Some(s) = stream_mut(st, to) {
@@ -1674,6 +1902,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 wake_writer(s);
             }
+            clear_keepalive(st, to);
         }
         Packet::Datagram {
             sender,

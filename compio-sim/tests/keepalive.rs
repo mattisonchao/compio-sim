@@ -1,0 +1,190 @@
+//! TCP keep-alive and socket options set through `socket2`, with
+//! `--cfg compio_sim`.
+#![cfg(all(compio_sim, target_os = "linux"))]
+
+use std::{io, time::Duration};
+
+use compio::{
+    BufResult,
+    io::{AsyncRead, AsyncWrite},
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
+use compio_sim::{
+    Builder, Sim, machine,
+    machine::Machine,
+    net::{self, Group},
+    process, time,
+};
+use socket2::{SockRef, TcpKeepalive};
+
+fn sim(seed: u64) -> Sim {
+    Builder::new().seed(seed).build().unwrap()
+}
+
+const IDLE: Duration = Duration::from_secs(10);
+const INTERVAL: Duration = Duration::from_secs(2);
+const RETRIES: u32 = 3;
+
+/// A machine named `quiet` that accepts TCP connections on port 80 and
+/// keeps them open without a word.
+async fn quiet_machine() -> Machine {
+    let dc = machine::add_datacenter();
+    let m = machine::add("quiet", dc);
+    process::spawn_on(m, "quiet", || async {
+        let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+        let mut held = Vec::new();
+        loop {
+            held.push(listener.accept().await.unwrap().0);
+        }
+    });
+    compio::time::sleep(Duration::from_millis(1)).await;
+    m
+}
+
+/// A connection to `quiet` with keep-alive on, and when its peer was last
+/// heard from at the latest.
+async fn connect_with_keepalive() -> (TcpStream, Duration) {
+    let conn = TcpStream::connect("quiet:80").await.unwrap();
+    let heard = time::elapsed();
+    let keepalive = TcpKeepalive::new()
+        .with_time(IDLE)
+        .with_interval(INTERVAL)
+        .with_retries(RETRIES);
+    SockRef::from(&conn).set_tcp_keepalive(&keepalive).unwrap();
+    (conn, heard)
+}
+
+async fn read(conn: &mut TcpStream) -> io::Result<usize> {
+    let BufResult(res, _) = conn.read(Vec::with_capacity(16)).await;
+    res
+}
+
+#[test]
+fn socket2_options_reach_the_world() {
+    sim(0)
+        .block_on(async {
+            quiet_machine().await;
+            let (conn, _) = connect_with_keepalive().await;
+            let sock = SockRef::from(&conn);
+            assert!(sock.keepalive().unwrap());
+            assert_eq!(sock.tcp_keepalive_time().unwrap(), IDLE);
+            assert_eq!(sock.tcp_keepalive_interval().unwrap(), INTERVAL);
+            assert_eq!(sock.tcp_keepalive_retries().unwrap(), RETRIES);
+
+            assert!(!conn.nodelay().unwrap());
+            sock.set_tcp_nodelay(true).unwrap();
+            assert!(conn.nodelay().unwrap());
+            assert!(sock.tcp_nodelay().unwrap());
+
+            // Linux's limits.
+            let err = sock
+                .set_tcp_keepalive(&TcpKeepalive::new().with_retries(0))
+                .unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+        })
+        .unwrap();
+}
+
+#[test]
+fn keepalive_defaults_are_linux_defaults() {
+    sim(0)
+        .block_on(async {
+            quiet_machine().await;
+            let conn = TcpStream::connect("quiet:80").await.unwrap();
+            let sock = SockRef::from(&conn);
+            assert!(!sock.keepalive().unwrap());
+            assert_eq!(
+                sock.tcp_keepalive_time().unwrap(),
+                Duration::from_secs(7200)
+            );
+            assert_eq!(
+                sock.tcp_keepalive_interval().unwrap(),
+                Duration::from_secs(75)
+            );
+            assert_eq!(sock.tcp_keepalive_retries().unwrap(), 9);
+        })
+        .unwrap();
+}
+
+/// The connection fails with `TimedOut` once the peer has been silent for
+/// the idle time and every probe went unanswered.
+async fn detected_after_idle_and_probes(cut: impl FnOnce(Machine)) {
+    let m = quiet_machine().await;
+    let (mut conn, heard) = connect_with_keepalive().await;
+    cut(m);
+    let err = read(&mut conn).await.unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    let deadline = heard + IDLE + INTERVAL * RETRIES;
+    let at = time::elapsed();
+    assert!(
+        at <= deadline && deadline - at < Duration::from_millis(10),
+        "detected at {at:?}, expected just before {deadline:?}"
+    );
+    // The connection is gone for writes too.
+    let BufResult(res, _) = conn.write(b"x".to_vec()).await;
+    assert_eq!(res.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(read(&mut conn).await.unwrap(), 0);
+}
+
+#[test]
+fn keepalive_detects_a_partitioned_peer() {
+    for seed in 0..4 {
+        sim(seed)
+            .block_on(detected_after_idle_and_probes(|m| {
+                net::partition(Group::outside(), m);
+            }))
+            .unwrap();
+    }
+}
+
+#[test]
+fn keepalive_detects_a_powered_off_peer() {
+    for seed in 0..4 {
+        sim(seed)
+            .block_on(detected_after_idle_and_probes(machine::kill))
+            .unwrap();
+    }
+}
+
+#[test]
+fn keepalive_probes_reset_a_rebooted_peer() {
+    sim(0)
+        .block_on(async {
+            let m = quiet_machine().await;
+            let (mut conn, heard) = connect_with_keepalive().await;
+            machine::kill(m);
+            machine::reboot(m);
+            // The rebooted machine knows nothing of the connection and
+            // answers the first probe with a reset.
+            let err = read(&mut conn).await.unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+            assert!(time::elapsed() <= heard + IDLE + Duration::from_millis(10));
+        })
+        .unwrap();
+}
+
+#[test]
+fn keepalive_leaves_a_healthy_idle_connection_alone() {
+    sim(0)
+        .block_on(async {
+            quiet_machine().await;
+            let (mut conn, _) = connect_with_keepalive().await;
+            let waited = timeout(Duration::from_secs(600), read(&mut conn)).await;
+            assert!(waited.is_err(), "the read ended: {waited:?}");
+        })
+        .unwrap();
+}
+
+#[test]
+fn without_keepalive_a_partitioned_idle_connection_waits() {
+    sim(0)
+        .block_on(async {
+            let m = quiet_machine().await;
+            let mut conn = TcpStream::connect("quiet:80").await.unwrap();
+            net::partition(Group::outside(), m);
+            let waited = timeout(Duration::from_secs(600), read(&mut conn)).await;
+            assert!(waited.is_err(), "the read ended: {waited:?}");
+        })
+        .unwrap();
+}

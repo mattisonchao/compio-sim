@@ -87,6 +87,8 @@ pub(crate) enum Event {
     Net(net::Packet),
     /// The connect timeout of a socket's attempt expires.
     ConnectTimeout(SimHandle),
+    /// A keep-alive probe of a socket is due.
+    KeepAlive(SimHandle),
 }
 
 /// The machine whose network stack and disk an op uses. The root host is the
@@ -185,6 +187,7 @@ impl State {
     /// `host` lost power: every object of its processes vanishes without a
     /// word to the peers, and its disk loses what was not synced.
     pub(crate) fn power_off(&mut self, host: Host) {
+        self.net.down.insert(host);
         let owned: Vec<_> = self
             .owners
             .iter()
@@ -215,6 +218,7 @@ impl State {
 
     /// `host` boots: its disk serves operations again after a crash.
     pub(crate) fn power_on(&mut self, host: Host) {
+        self.net.down.remove(&host);
         let caller = std::mem::replace(&mut self.host, host);
         self.restart(None);
         self.host = caller;
@@ -609,6 +613,7 @@ impl World {
                 Event::ConnectTimeout(socket) => {
                     self.with_state(|st| net::connect_timed_out(st, socket));
                 }
+                Event::KeepAlive(socket) => self.with_state(|st| net::keepalive_due(st, socket)),
             }
         }
     }
@@ -1041,7 +1046,7 @@ impl SimWorld for World {
     }
 
     fn setsockopt(&self, h: SimHandle, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
-        self.with_state(|st| st.socket_mut(h)?.setsockopt(level, name, value))
+        self.with_state(|st| net::set_option(st, h, level, name, value))
     }
 
     fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {

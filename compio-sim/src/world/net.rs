@@ -132,6 +132,7 @@ struct Dgram {
     inbox: VecDeque<(Vec<u8>, Addr)>,
     reader: Option<Waker>,
     error: Option<i32>,
+    last_arrival: Duration,
 }
 
 impl Socket {
@@ -497,14 +498,27 @@ pub(crate) fn connect(
             };
             transmit(
                 st,
-                None,
+                h,
                 Packet::Syn {
                     client: h,
                     from,
                     to: dest,
                 },
             );
-            Poll::Pending
+            // A Unix connect completes at once.
+            let socket = st.socket_mut(h)?;
+            match &mut socket.state {
+                SocketState::Stream(s) if s.connect_pending => {
+                    s.connect_pending = false;
+                    Poll::Ready(Ok(()))
+                }
+                SocketState::Connecting { result, .. } if result.is_some() => {
+                    let err = result.take().expect("checked");
+                    socket.state = SocketState::Idle;
+                    Poll::Ready(Err(err))
+                }
+                _ => Poll::Pending,
+            }
         }
     }
 }
@@ -545,7 +559,7 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
         if let Some(peer) = stream.peer {
             transmit(
                 st,
-                Some(h),
+                h,
                 Packet::Fin {
                     to: peer,
                     closed: false,
@@ -557,6 +571,7 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
 }
 
 pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
+    let unix = socket.is_unix();
     if let Some(local) = &socket.local {
         st.net.unbind(socket.kind, local, h);
     }
@@ -565,26 +580,27 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
             // Connections nobody accepted are reset.
             for (conn, _) in queue {
                 if let Some(Object::Socket(s)) = st.objects.remove(&conn) {
-                    close_stream(st, conn, s.state, true);
+                    close_stream(st, unix, s.state, true);
                 }
             }
         }
-        state @ SocketState::Stream(_) => close_stream(st, h, state, false),
+        state @ SocketState::Stream(_) => close_stream(st, unix, state, false),
         _ => {}
     }
 }
 
-fn close_stream(st: &mut State, h: SimHandle, state: SocketState, force_reset: bool) {
+fn close_stream(st: &mut State, unix: bool, state: SocketState, force_reset: bool) {
     let SocketState::Stream(stream) = state else {
         return;
     };
     let Some(peer) = stream.peer else { return };
     // Closing with unread data resets the connection, as Linux does.
     if force_reset || !stream.inbox.is_empty() {
-        transmit_from(st, stream.last_arrival, Packet::Rst { to: peer });
+        transmit_from(st, unix, stream.last_arrival, Packet::Rst { to: peer });
     } else {
         transmit_from(
             st,
+            unix,
             stream.last_arrival,
             Packet::Fin {
                 to: peer,
@@ -592,7 +608,6 @@ fn close_stream(st: &mut State, h: SimHandle, state: SocketState, force_reset: b
             },
         );
     }
-    let _ = h;
 }
 
 pub(crate) fn send(
@@ -627,7 +642,7 @@ pub(crate) fn send(
             let len = data.len();
             transmit(
                 st,
-                None,
+                h,
                 Packet::Datagram {
                     sender: h,
                     from,
@@ -649,7 +664,7 @@ pub(crate) fn send(
             // peer answers it with a RST, which fails the writes after.
             transmit(
                 st,
-                Some(h),
+                h,
                 Packet::Data {
                     from: h,
                     to: peer,
@@ -767,30 +782,39 @@ pub(crate) enum Packet {
     },
 }
 
-/// Send a packet. Packets of one stream (`stream` is the sender) arrive in
-/// the order they were sent.
-fn transmit(st: &mut State, stream: Option<SimHandle>, packet: Packet) {
-    let after = stream
-        .and_then(|h| match st.objects.get(&h) {
-            Some(Object::Socket(Socket {
-                state: SocketState::Stream(s),
-                ..
-            })) => Some(s.last_arrival),
-            _ => None,
-        })
-        .unwrap_or(Duration::ZERO);
-    let at = transmit_from(st, after, packet);
-    if let Some(h) = stream
-        && let Ok(Socket {
-            state: SocketState::Stream(s),
-            ..
-        }) = st.socket_mut(h)
-    {
-        s.last_arrival = at;
+/// Send a packet from socket `from`. Its packets arrive in the order they were
+/// sent, as on a loopback path. TODO(faults): reordering.
+fn transmit(st: &mut State, from: SimHandle, packet: Packet) {
+    let (unix, after) = match st.objects.get(&from) {
+        Some(Object::Socket(s)) => (
+            s.is_unix(),
+            match &s.state {
+                SocketState::Stream(x) => x.last_arrival,
+                SocketState::Dgram(d) => d.last_arrival,
+                _ => Duration::ZERO,
+            },
+        ),
+        _ => (false, Duration::ZERO),
+    };
+    let at = transmit_from(st, unix, after, packet);
+    match st.socket_mut(from).map(|s| &mut s.state) {
+        Ok(SocketState::Stream(s)) => s.last_arrival = at,
+        Ok(SocketState::Dgram(d)) => d.last_arrival = at,
+        _ => {}
     }
 }
 
-fn transmit_from(st: &mut State, after: Duration, packet: Packet) -> Duration {
+fn is_unix(st: &State, h: SimHandle) -> bool {
+    st.socket(h).is_ok_and(Socket::is_unix)
+}
+
+/// Send a packet that arrives no earlier than `after`. A Unix socket packet
+/// is local to the kernel: it arrives at once.
+fn transmit_from(st: &mut State, unix: bool, after: Duration, packet: Packet) -> Duration {
+    if unix {
+        arrive(st, packet);
+        return st.now;
+    }
     // TODO(faults): drop, duplicate or hold packets here.
     let delay = st.net_delay();
     let at = (st.now + delay).max(after);
@@ -854,7 +878,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 None => Err(errno(libc::ECONNREFUSED)),
             };
             let server = result.as_ref().ok().copied();
-            let at = transmit_from(st, Duration::ZERO, Packet::SynAck { client, result });
+            let unix = matches!(to, Addr::Unix(_));
+            let at = transmit_from(st, unix, Duration::ZERO, Packet::SynAck { client, result });
             // What the server sends goes out after its SYN-ACK.
             if let Some(server) = server
                 && let Some(s) = stream_mut(st, server)
@@ -900,7 +925,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             _ => {
                 // The client gave up or closed: reset the server side.
                 if let Ok(server) = result {
-                    transmit_from(st, Duration::ZERO, Packet::Rst { to: server });
+                    let unix = is_unix(st, server);
+                    transmit_from(st, unix, Duration::ZERO, Packet::Rst { to: server });
                 }
             }
         },
@@ -928,7 +954,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 _ => {
                     // The receiver is gone: answer with a RST.
-                    transmit_from(st, Duration::ZERO, Packet::Rst { to: from });
+                    let unix = is_unix(st, from);
+                    transmit_from(st, unix, Duration::ZERO, Packet::Rst { to: from });
                 }
             }
         }

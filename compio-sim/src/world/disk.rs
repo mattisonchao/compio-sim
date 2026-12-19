@@ -128,6 +128,7 @@ enum Action {
     Fail(i32),
     Crash(CrashPoint),
     Pause(Duration),
+    Land,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +146,8 @@ pub(crate) struct Gate {
     pub(crate) crash_after: bool,
     // What a write would store, should it land although cancelled.
     pub(crate) landing: Option<Landing>,
+    // `land_cancelled_at` chose it: if cancelled, its write lands for sure.
+    pub(crate) land: bool,
 }
 
 /// What a disk does with a new operation.
@@ -153,8 +156,13 @@ pub(crate) enum Admit {
     Fail(i32),
     /// Lose power now; the operation fails with `EIO`.
     CrashBefore,
-    /// Run it after `extra` virtual time on top of the latency.
-    Run { extra: Duration, crash_after: bool },
+    /// Run it after `extra` virtual time on top of the latency. With `land`,
+    /// a write that is cancelled lands.
+    Run {
+        extra: Duration,
+        crash_after: bool,
+        land: bool,
+    },
 }
 
 /// One machine's disk: the file system and its controls.
@@ -193,6 +201,10 @@ impl Disk {
 
     pub(crate) fn pause_at(&mut self, n: u64, pause: Duration, filter: OpFilter) {
         self.add_rule(n, Action::Pause(pause), filter);
+    }
+
+    pub(crate) fn land_cancelled_at(&mut self, n: u64, filter: OpFilter) {
+        self.add_rule(n, Action::Land, filter);
     }
 
     fn add_rule(&mut self, n: u64, action: Action, filter: OpFilter) {
@@ -237,6 +249,7 @@ impl Disk {
         let mut fail = None;
         let mut crash = None;
         let mut extra = Duration::ZERO;
+        let mut land = false;
         self.rules.retain_mut(|rule| {
             if !rule.filter.matches(kind, &paths) {
                 return true;
@@ -249,6 +262,7 @@ impl Disk {
                 Action::Fail(e) => fail = fail.or(Some(e)),
                 Action::Crash(p) => crash = crash.or(Some(p)),
                 Action::Pause(d) => extra += d,
+                Action::Land => land = true,
             }
             false
         });
@@ -269,6 +283,7 @@ impl Disk {
             (crash, None) => Admit::Run {
                 extra,
                 crash_after: crash == Some(CrashPoint::After),
+                land,
             },
         };
         (entry, admit)

@@ -201,3 +201,50 @@ fn a_write_cancelled_by_a_kill_from_outside_lands_on_its_machine() {
         .unwrap();
     }
 }
+
+#[test]
+fn land_cancelled_at_lands_exactly_the_chosen_write() {
+    use compio_sim::fs::{DiskOp, OpFilter};
+
+    run(0, async |disk| {
+        let mut file = open_rw("/data/f").await;
+        let writes = OpFilter::any().kinds([DiskOp::Write]);
+        disk.land_cancelled_at(2, writes.clone());
+        for (i, data) in [b"aaa", b"bbb", b"ccc"].into_iter().enumerate() {
+            let write = file.write_all_at(data.to_vec(), 3 * i as u64);
+            let res = compio::time::timeout(Duration::from_nanos(1), write).await;
+            assert!(res.is_err(), "the write finished first");
+        }
+        compio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(read(&file).await.unwrap(), b"\0\0\0bbb");
+        let results: Vec<_> = disk
+            .trace("/data/f")
+            .into_iter()
+            .filter(|e| e.kind == DiskOp::Write)
+            .map(|e| e.result)
+            .collect();
+        assert_eq!(
+            results,
+            [
+                Some(Err(libc::ECANCELED)),
+                Some(Ok(3)),
+                Some(Err(libc::ECANCELED))
+            ]
+        );
+
+        // A chosen write that is not cancelled simply completes; stop_failing
+        // forgets a choice not reached yet.
+        disk.land_cancelled_at(1, writes.clone());
+        file.write_all_at(b"x".to_vec(), 0).await.unwrap();
+        disk.land_cancelled_at(1, writes);
+        disk.stop_failing();
+        let write = file.write_all_at(b"y".to_vec(), 0);
+        assert!(
+            compio::time::timeout(Duration::from_nanos(1), write)
+                .await
+                .is_err()
+        );
+        compio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(read(&file).await.unwrap(), b"x\0\0bbb");
+    });
+}

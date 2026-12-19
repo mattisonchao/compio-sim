@@ -273,11 +273,12 @@ impl State {
     }
 
     /// A disk op was cancelled before it completed. A write may still land,
-    /// as the kernel may already have taken it.
+    /// as the kernel may already have taken it: for sure when
+    /// `land_cancelled_at` chose it, else with the disk's probability.
     fn cancel_disk_op(&mut self, gate: Gate) {
         let p = self.disk_mut().faults.cancelled_write_lands;
         let result = match gate.landing {
-            Some(landing) if self.chance(Stream::Disk, p) => {
+            Some(landing) if gate.land || self.chance(Stream::Disk, p) => {
                 let now = self.now;
                 self.fs()
                     .write_at(&landing.file, landing.offset, &landing.data, now)
@@ -389,7 +390,11 @@ impl State {
                         self.disk_mut().finish(entry, Err(libc::EIO));
                         return Poll::Ready(Err(errno(libc::EIO)));
                     }
-                    Admit::Run { extra, crash_after } => {
+                    Admit::Run {
+                        extra,
+                        crash_after,
+                        land,
+                    } => {
                         let latency = self.config.disk_latency;
                         let slow = self.slow_disk();
                         let ready_at = now + self.draw(Stream::Disk, latency) + extra + slow;
@@ -400,6 +405,7 @@ impl State {
                                 entry,
                                 crash_after,
                                 landing: None,
+                                land,
                             },
                         );
                         self.schedule(ready_at, Event::Wake(cx.waker().clone()));

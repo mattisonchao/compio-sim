@@ -112,7 +112,19 @@ impl Disk {
         self.with(|st| st.disk_mut().pause_at(n, pause, filter));
     }
 
-    /// Remove every `fail_at`, `crash_at` and `pause_at` not triggered yet.
+    /// Make the `n`-th operation from now that `filter` selects land although
+    /// it is cancelled: if its future is dropped before the operation
+    /// completes, a write still reaches the page cache, as when the kernel
+    /// had already taken it. The caller sees the cancellation, not the
+    /// result. Other kinds of operation are cancelled as usual.
+    ///
+    /// [`DiskFaults::cancelled_write_lands`] does the same at random.
+    pub fn land_cancelled_at(self, n: u64, filter: OpFilter) {
+        self.with(|st| st.disk_mut().land_cancelled_at(n, filter));
+    }
+
+    /// Remove every `fail_at`, `crash_at`, `pause_at` and `land_cancelled_at`
+    /// not triggered yet.
     pub fn stop_failing(self) {
         self.with(|st| st.disk_mut().stop_failing());
     }

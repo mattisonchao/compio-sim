@@ -12,6 +12,9 @@
 //!
 //! `posix_fadvise` on a simulated file changes nothing; the disk counts it
 //! and records the advice in its trace. On any other fd it goes to libc.
+//!
+//! `setsockopt` and `getsockopt` on a simulated socket reach the world, so
+//! options set through `socket2` on compio's fd work as on a real socket.
 
 use std::{
     collections::BTreeSet,
@@ -21,11 +24,12 @@ use std::{
     },
 };
 
-use libc::{c_int, c_ulong, c_void, iovec, off_t, off64_t, size_t, ssize_t};
+use compio::driver::sim::SimWorld;
+use libc::{c_int, c_ulong, c_void, iovec, off_t, off64_t, size_t, socklen_t, ssize_t};
 
 use crate::interpose::{
     escape::{Verdict, check, deny},
-    real,
+    real, set_errno,
 };
 
 // The real fds made inside a simulation and not yet closed. fd numbers are
@@ -339,4 +343,111 @@ pub unsafe extern "C" fn posix_fadvise64(
         real!(c"posix_fadvise64" as unsafe extern "C" fn(c_int, off64_t, off64_t, c_int) -> c_int);
     // SAFETY: forwarded unchanged.
     unsafe { real(fd, offset, len, advice) }
+}
+
+/// Runs `f` on the socket of the simulation behind `fd`, with its world.
+/// `None` for any other fd, or outside a simulation.
+fn simulated_socket<T>(
+    fd: c_int,
+    f: impl FnOnce(&crate::world::World, compio::driver::sim::SimHandle) -> std::io::Result<T>,
+) -> Option<std::io::Result<T>> {
+    if super::is_internal() || std::thread::panicking() {
+        return None;
+    }
+    // Never unwind into C.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let world = crate::context::current()?.try_world()?;
+        let handle = compio::driver::sim::handle_of(fd).ok()?;
+        Some(f(&world, handle))
+    }))
+    .ok()
+    .flatten()
+}
+
+/// The C result of a simulated call: 0, or -1 with `errno` set.
+fn c_result(result: std::io::Result<()>) -> c_int {
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            set_errno(e.raw_os_error().unwrap_or(libc::EINVAL));
+            -1
+        }
+    }
+}
+
+/// `setsockopt(2)`. On a simulated socket the option goes to the world, as
+/// compio-net's own option setters do, so code that sets options through
+/// `socket2` on compio's fd works in a simulation.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn setsockopt(
+    fd: c_int,
+    level: c_int,
+    name: c_int,
+    value: *const c_void,
+    len: socklen_t,
+) -> c_int {
+    let simulated = simulated_socket(fd, |world, h| {
+        let value = if value.is_null() || len == 0 {
+            &[][..]
+        } else {
+            // SAFETY: the caller passes `len` readable bytes at `value`.
+            unsafe { std::slice::from_raw_parts(value.cast::<u8>(), len as usize) }
+        };
+        world.setsockopt(h, level, name, value)
+    });
+    if let Some(result) = simulated {
+        return c_result(result);
+    }
+    let real = real!(
+        c"setsockopt"
+            as unsafe extern "C" fn(c_int, c_int, c_int, *const c_void, socklen_t) -> c_int
+    );
+    // SAFETY: forwarded unchanged.
+    unsafe { real(fd, level, name, value, len) }
+}
+
+/// `getsockopt(2)`. On a simulated socket the world answers; see
+/// [`setsockopt`].
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getsockopt(
+    fd: c_int,
+    level: c_int,
+    name: c_int,
+    value: *mut c_void,
+    len: *mut socklen_t,
+) -> c_int {
+    let simulated = simulated_socket(fd, |world, h| {
+        if len.is_null() {
+            return Err(std::io::Error::from_raw_os_error(libc::EFAULT));
+        }
+        // SAFETY: the caller passes a valid `len`.
+        let room = unsafe { *len } as usize;
+        let buf = if value.is_null() || room == 0 {
+            &mut [][..]
+        } else {
+            // SAFETY: the caller passes `*len` writable bytes at `value`.
+            unsafe { std::slice::from_raw_parts_mut(value.cast::<u8>(), room) }
+        };
+        let n = world.getsockopt(h, level, name, buf)?;
+        // SAFETY: as above.
+        unsafe { *len = n as socklen_t };
+        Ok(())
+    });
+    if let Some(result) = simulated {
+        return c_result(result);
+    }
+    let real = real!(
+        c"getsockopt"
+            as unsafe extern "C" fn(c_int, c_int, c_int, *mut c_void, *mut socklen_t) -> c_int
+    );
+    // SAFETY: forwarded unchanged.
+    unsafe { real(fd, level, name, value, len) }
 }

@@ -115,9 +115,10 @@ impl Drop for Scratch {
 /// }
 /// ```
 ///
-/// expands to a module `name` with one `#[test]` per driver feature enabled on
-/// this crate (`io-uring`, `polling`), or a single `compiled` test on
-/// compio's compiled-in driver when neither is enabled.
+/// expands to a module `name` with one `#[test]` per driver this crate enables:
+/// `io-uring` (Linux only, as compio has no io_uring elsewhere) and `polling`.
+/// When neither applies, a single `compiled` test runs on the driver compio was
+/// built with.
 #[macro_export]
 macro_rules! conformance {
     ($( $(#[$meta:meta])* async fn $name:ident() $body:block )*) => {$(
@@ -128,7 +129,7 @@ macro_rules! conformance {
 
             async fn body() $body
 
-            #[cfg(feature = "io-uring")]
+            #[cfg(all(target_os = "linux", feature = "io-uring"))]
             #[test]
             fn io_uring() {
                 $crate::run($crate::Backend::IoUring, body)
@@ -140,7 +141,10 @@ macro_rules! conformance {
                 $crate::run($crate::Backend::Polling, body)
             }
 
-            #[cfg(not(any(feature = "io-uring", feature = "polling")))]
+            #[cfg(not(any(
+                all(target_os = "linux", feature = "io-uring"),
+                feature = "polling",
+            )))]
             #[test]
             fn compiled() {
                 $crate::run($crate::Backend::Compiled, body)

@@ -14,13 +14,16 @@ const BUGGIFY_STREAM: u64 = 0x6275_6767_6966_7931;
 /// The probability that a site is enabled for a seed.
 const SITE_ENABLED: f64 = 0.25;
 
+/// The process-local values of one incarnation: (static's address, value).
+type Locals = Vec<(usize, Rc<dyn Any>)>;
+
 pub(crate) struct State {
     rng: RefCell<Rng>,
     // Whether each site reached so far is enabled.
     sites: RefCell<BTreeMap<(&'static str, u32, u32), bool>>,
     // The process-local values of each task tag (a process incarnation, or
     // `TaskTag::NONE` outside any process), in the order they were made.
-    locals: RefCell<BTreeMap<TaskTag, Vec<(usize, Rc<dyn Any>)>>>,
+    locals: RefCell<BTreeMap<TaskTag, Locals>>,
 }
 
 impl State {

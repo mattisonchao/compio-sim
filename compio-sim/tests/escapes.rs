@@ -111,10 +111,13 @@ fn stdout_and_stderr_are_not_escapes() {
         .unwrap();
 }
 
+/// A test body that touches a path in the scratch directory.
+type Body = Box<dyn Fn(PathBuf) + Send>;
+
 #[test]
 fn path_calls_are_escapes() {
     let dir = scratch("paths");
-    let cases: [(&str, Box<dyn Fn(PathBuf) + Send>); 4] = [
+    let cases: [(&str, Body); 4] = [
         ("stat", Box::new(|d| drop(fs::metadata(d.join("file"))))),
         ("mkdir", Box::new(|d| drop(fs::create_dir(d.join("new"))))),
         (

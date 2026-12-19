@@ -350,3 +350,33 @@ fn spawn_on_core_needs_a_process_and_the_core() {
     }));
     assert!(outside.is_err());
 }
+
+#[test]
+fn wall_clocks_skew_per_machine() {
+    let mut sim = Builder::new().build().unwrap();
+    sim.block_on(async {
+        use compio_sim::time::{clock_skew, current_clock_skew, set_clock_skew};
+
+        let seen = Rc::new(std::cell::Cell::new(0));
+        let a = process::spawn("a", {
+            let seen = seen.clone();
+            move || {
+                let seen = seen.clone();
+                async move {
+                    compio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    seen.set(current_clock_skew());
+                }
+            }
+        });
+        let machine = a.machine();
+        set_clock_skew(machine, -2_000_000);
+        assert_eq!(clock_skew(machine), -2_000_000);
+        assert_eq!(current_clock_skew(), 0, "the root host has no skew");
+        compio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert_eq!(seen.get(), -2_000_000);
+        set_clock_skew(machine, 0);
+        assert_eq!(clock_skew(machine), 0);
+    })
+    .unwrap();
+    assert_eq!(compio_sim::time::current_clock_skew(), 0);
+}

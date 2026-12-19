@@ -64,6 +64,8 @@ pub(crate) struct Shared {
     locals_tag: Cell<Option<compio::runtime::TaskTag>>,
     // What `sometimes!` and `always!` recorded in this run.
     pub(crate) coverage: RefCell<crate::coverage::Report>,
+    // How far each machine's wall clock is off, in nanoseconds.
+    pub(crate) clock_skews: RefCell<std::collections::BTreeMap<crate::machine::Machine, i64>>,
 }
 
 impl Shared {
@@ -95,6 +97,7 @@ impl Shared {
             root: RefCell::default(),
             locals_tag: Cell::new(None),
             coverage: RefCell::default(),
+            clock_skews: RefCell::default(),
         }
     }
 

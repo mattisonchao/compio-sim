@@ -25,6 +25,7 @@ use compio::driver::{
 use socket2::SockAddr;
 
 use super::{Event, Host, Object, State, cmsg, errno};
+use crate::Stream as RandomStream;
 
 const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 32768..=60999;
 
@@ -233,6 +234,14 @@ impl Socket {
         Ok(n)
     }
 
+    /// Whether `SO_REUSEPORT` is set: the socket may share its address with
+    /// others that set it too.
+    fn reuse_port(&self) -> bool {
+        self.options
+            .get(&(libc::SOL_SOCKET, libc::SO_REUSEPORT))
+            .is_some_and(|v| v.iter().any(|b| *b != 0))
+    }
+
     pub(crate) fn setsockopt(&mut self, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
         if (level, name) == (libc::SOL_UDP, libc::UDP_GRO)
             || (level, name) == (libc::SOL_UDP, libc::UDP_SEGMENT)
@@ -365,6 +374,9 @@ pub(crate) struct Net {
     bound: BTreeMap<(Kind, Host, Addr), SimHandle>,
     listeners: BTreeMap<(Host, Addr), SimHandle>,
     next_port: BTreeMap<Host, u16>,
+    // The other sockets that share the address of a bound socket through
+    // `SO_REUSEPORT`, in bind order.
+    reuse: BTreeMap<SimHandle, Vec<SimHandle>>,
     // The addresses of every machine, and the machine of every address.
     addrs: BTreeMap<Host, (Ipv4Addr, Ipv6Addr)>,
     machines: BTreeMap<IpAddr, Host>,
@@ -486,14 +498,46 @@ impl Net {
     }
 
     fn unbind(&mut self, kind: Kind, host: Host, addr: &Addr, h: SimHandle) {
+        self.reuse.retain(|_, members| {
+            members.retain(|m| *m != h);
+            !members.is_empty()
+        });
         let key = (kind, host, addr.clone());
+        let listener = (host, addr.clone());
         if self.bound.get(&key) == Some(&h) {
-            self.bound.remove(&key);
+            // The next socket of a `SO_REUSEPORT` group takes the address over.
+            match self.reuse.remove(&h) {
+                Some(mut rest) => {
+                    let next = rest.remove(0);
+                    self.bound.insert(key, next);
+                    if !rest.is_empty() {
+                        self.reuse.insert(next, rest);
+                    }
+                    if self.listeners.get(&listener) == Some(&h) {
+                        self.listeners.insert(listener, next);
+                    }
+                    return;
+                }
+                None => {
+                    self.bound.remove(&key);
+                }
+            }
         }
-        let key = (host, addr.clone());
-        if self.listeners.get(&key) == Some(&h) {
-            self.listeners.remove(&key);
+        if self.listeners.get(&listener) == Some(&h) {
+            self.listeners.remove(&listener);
         }
+    }
+
+    /// Whether `h` shares the address of another socket.
+    fn is_member(&self, h: SimHandle) -> bool {
+        self.reuse.values().any(|members| members.contains(&h))
+    }
+
+    /// `primary` and the sockets that share its address.
+    fn group(&self, primary: SimHandle) -> Vec<SimHandle> {
+        let mut group = vec![primary];
+        group.extend(self.reuse.get(&primary).into_iter().flatten().copied());
+        group
     }
 }
 
@@ -526,7 +570,19 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
             if a.port() == 0 {
                 a.set_port(st.net.ephemeral_port(kind, host, a.ip())?);
             } else if st.net.in_use(kind, host, &Addr::Inet(a)) {
-                return Err(errno(libc::EADDRINUSE));
+                // With `SO_REUSEPORT` on both, the address is shared.
+                let primary = st.net.bound.get(&(kind, host, Addr::Inet(a))).copied();
+                match primary {
+                    Some(p)
+                        if st.socket(h)?.reuse_port()
+                            && st.socket(p).is_ok_and(Socket::reuse_port) =>
+                    {
+                        st.net.reuse.entry(p).or_default().push(h);
+                        st.socket_mut(h)?.local = Some(Addr::Inet(a));
+                        return Ok(());
+                    }
+                    _ => return Err(errno(libc::EADDRINUSE)),
+                }
             }
             Addr::Inet(a)
         }
@@ -585,7 +641,9 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
         queue: VecDeque::new(),
         waker: None,
     };
-    st.net.listeners.insert((host, local), h);
+    if !st.net.is_member(h) {
+        st.net.listeners.insert((host, local), h);
+    }
     Ok(())
 }
 
@@ -979,6 +1037,15 @@ pub(crate) enum Packet {
     },
 }
 
+/// A hash of a sender's address that is the same in every run.
+fn flow_hash(from: &Addr) -> u64 {
+    format!("{from:?}")
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
 /// Send a packet from socket `from`. Its packets arrive in the order they were
 /// sent, as on a loopback path. TODO(faults): reordering.
 fn transmit(st: &mut State, from: SimHandle, packet: Packet) {
@@ -1051,12 +1118,32 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 .get(&(to_host, to.clone()))
                 .copied()
                 .or_else(|| match &to {
-                    Addr::Inet(_) => st
-                        .net
-                        .lookup(Kind::Stream, to_host, &to)
-                        .filter(|h| st.net.listeners.values().any(|l| l == h)),
+                    Addr::Inet(_) => st.net.lookup(Kind::Stream, to_host, &to),
                     Addr::Unix(_) => None,
                 });
+            // A `SO_REUSEPORT` group spreads connections over its listening
+            // sockets at random.
+            let listener = listener.and_then(|l| {
+                let ready: Vec<_> = st
+                    .net
+                    .group(l)
+                    .into_iter()
+                    .filter(|c| {
+                        matches!(
+                            st.socket(*c),
+                            Ok(Socket {
+                                state: SocketState::Listening { .. },
+                                ..
+                            })
+                        )
+                    })
+                    .collect();
+                match ready.len() {
+                    0 => None,
+                    1 => Some(ready[0]),
+                    n => Some(ready[st.shared.below(RandomStream::Net, n as u64) as usize]),
+                }
+            });
             let result = match listener {
                 Some(l) => {
                     let local = match (&to, st.socket(l).ok().and_then(|s| s.local.clone())) {
@@ -1217,6 +1304,10 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 return;
             };
+            // A `SO_REUSEPORT` group keeps each sender on one socket, as
+            // Linux hashes the flow.
+            let group = st.net.group(receiver);
+            let receiver = group[(flow_hash(&from) % group.len() as u64) as usize];
             if let Ok(Socket {
                 peer,
                 state: SocketState::Dgram(d),

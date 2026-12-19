@@ -311,3 +311,58 @@ fn a_machine_power_loss_leaves_peers_half_open_and_keeps_synced_data() {
         .unwrap();
     }
 }
+
+/// A server with a listener per core; returns how many of `n` connections
+/// each core accepted.
+fn spread(seed: u64, n: usize) -> Vec<usize> {
+    let mut sim = sim(seed);
+    sim.block_on(async move {
+        let accepted: Log<usize> = Rc::default();
+        let a = accepted.clone();
+        process::Builder::new("server").cores(3).spawn(move || {
+            let a = a.clone();
+            async move {
+                for core in 0..3 {
+                    let a = a.clone();
+                    process::spawn_on_core(core, async move {
+                        let socket = compio::net::TcpSocket::new_v4().await.unwrap();
+                        socket.set_reuseport(true).unwrap();
+                        socket.bind("0.0.0.0:80".parse().unwrap()).await.unwrap();
+                        let listener = socket.listen(16).await.unwrap();
+                        loop {
+                            let (conn, _) = listener.accept().await.unwrap();
+                            a.borrow_mut().push(compio_sim::core_index().unwrap());
+                            drop(conn);
+                        }
+                    })
+                    .detach();
+                }
+                // Without SO_REUSEPORT the port is taken.
+                sleep(Duration::from_millis(1)).await;
+                let err = TcpListener::bind("0.0.0.0:80").await.unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+            }
+        });
+        sleep(Duration::from_millis(100)).await;
+        for _ in 0..n {
+            TcpStream::connect("server:80").await.unwrap();
+        }
+        sleep(Duration::from_secs(1)).await;
+        let mut per_core = vec![0; 3];
+        for core in accepted.take() {
+            per_core[core] += 1;
+        }
+        per_core
+    })
+    .unwrap()
+}
+
+#[test]
+fn reuseport_spreads_connections_over_the_cores() {
+    for seed in 0..4 {
+        let per_core = spread(seed, 30);
+        assert_eq!(per_core.iter().sum::<usize>(), 30);
+        assert!(per_core.iter().all(|&n| n > 0), "seed {seed}: {per_core:?}");
+        assert_eq!(per_core, spread(seed, 30), "seed {seed} replays");
+    }
+}

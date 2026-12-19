@@ -518,6 +518,10 @@ impl<K: Debug, V: Clone + Eq + Hash + Debug> Model for Register<K, V> {
 /// Checks a key-value history: each key on its own, as a [`Register`] that
 /// starts absent.
 ///
+/// An open write or compare-and-set whose value no completed operation saw
+/// is left out: it may have taken effect last, unseen. Writing unique values
+/// keeps the search fast even with many operations left open.
+///
 /// # Errors
 ///
 /// Returns the [`Violation`] of the first key, in key order, whose
@@ -529,8 +533,34 @@ where
 {
     let entries = history.entries();
     type KvEntry<K, V> = Entry<KvOp<K, V>, KvRet<V>>;
+    // Values some completed operation saw, per key.
+    let mut seen: BTreeMap<&K, Vec<&V>> = BTreeMap::new();
+    for entry in &entries {
+        let observed = match (&entry.op, &entry.ret) {
+            (KvOp::Read(_), Some(KvRet::Read(Some(v)))) => Some(v),
+            (KvOp::Cas(_, Some(from), _), Some(KvRet::Cas(true))) => Some(from),
+            _ => None,
+        };
+        if let Some(v) = observed {
+            seen.entry(entry.op.key()).or_default().push(v);
+        }
+    }
     let mut by_key: BTreeMap<&K, Vec<&KvEntry<K, V>>> = BTreeMap::new();
     for entry in &entries {
+        // An open operation nobody observed can be placed after everything
+        // else, where it changes nothing anyone saw: leave it out, as each
+        // one left in doubles the orders to search. A read is never
+        // observed.
+        let unobserved = match (&entry.op, &entry.ret) {
+            (KvOp::Read(_), None) => true,
+            (KvOp::Write(k, v) | KvOp::Cas(k, _, v), None) => {
+                !seen.get(k).is_some_and(|vs| vs.contains(&v))
+            }
+            _ => false,
+        };
+        if unobserved {
+            continue;
+        }
         by_key.entry(entry.op.key()).or_default().push(entry);
     }
     for (key, ops) in by_key {
@@ -654,6 +684,27 @@ mod tests {
             }
         }
         assert_eq!(check_kv(&h), Ok(()));
+    }
+
+    #[test]
+    fn many_open_writes_finish_quickly() {
+        // 40 writes left open, all overlapping hundreds of completed ones.
+        let h = Kv::new();
+        let open: Vec<_> = (0..40)
+            .map(|i| h.invoke(100 + i, KvOp::Write("k", 1000 + i as u32)))
+            .collect();
+        for v in 0..300u32 {
+            h.invoke(1, KvOp::Write("k", v)).complete(KvRet::Write);
+            h.invoke(2, KvOp::Read("k")).complete(KvRet::Read(Some(v)));
+        }
+        // One of them was seen: it stays in, and must fit.
+        h.invoke(2, KvOp::Read("k"))
+            .complete(KvRet::Read(Some(1007)));
+        drop(open);
+        assert_eq!(check_kv(&h), Ok(()));
+        h.invoke(2, KvOp::Read("k"))
+            .complete(KvRet::Read(Some(299)));
+        assert!(check_kv(&h).is_err());
     }
 
     #[test]

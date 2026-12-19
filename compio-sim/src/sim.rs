@@ -323,6 +323,15 @@ pub struct Sim {
     context: compio::driver::sim::SimContext,
 }
 
+impl Drop for Sim {
+    fn drop(&mut self) {
+        let _entered = context::enter(self.shared.clone());
+        #[cfg(compio_sim)]
+        let _world = self.context.enter();
+        self.tear_down();
+    }
+}
+
 impl Sim {
     /// The seed of this simulation.
     pub fn seed(&self) -> u64 {
@@ -416,14 +425,23 @@ impl Sim {
             Err(payload) => {
                 // The guard holds the root runtime too; let it go first.
                 drop(root);
-                // Drop the remaining tasks now that the unwind is over: the
-                // processes', then the root's.
-                let processes = self.shared.cluster.borrow_mut().take_runtimes();
-                drop(processes);
-                drop(self.runtime.take());
+                // Drop the remaining tasks now that the unwind is over.
+                self.tear_down();
                 resume_unwind(payload)
             }
         }
+    }
+
+    /// Drop every runtime of the simulation with the tasks left on it: the
+    /// processes', then the root's.
+    ///
+    /// The simulation keeps the processes' runtimes, and their drivers keep
+    /// its world, which keeps the simulation's state: a cycle that would
+    /// otherwise outlive the simulation, with every socket and fd it holds.
+    fn tear_down(&mut self) {
+        let processes = self.shared.cluster.borrow_mut().take_runtimes();
+        drop(processes);
+        drop(self.runtime.take());
     }
 
     fn drive<F: Future>(&self, runtime: &Runtime, future: F) -> Result<F::Output, Error> {

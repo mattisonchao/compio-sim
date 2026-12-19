@@ -1,4 +1,11 @@
-# compio-sim
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" width="160" alt="compio-sim logo: a die showing one, two and three">
+  </picture>
+</p>
+
+<h2 align="center">compio-sim</h2>
 
 Deterministic simulation testing for [compio].
 

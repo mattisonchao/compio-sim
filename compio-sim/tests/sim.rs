@@ -128,6 +128,8 @@ fn deadlock_is_reported() {
     assert!(err.to_string().contains("deadlock"));
 }
 
+// With `--cfg compio_sim` no real I/O happens, so there is no grace period.
+#[cfg(not(compio_sim))]
 #[test]
 fn deadlock_is_reported_after_the_io_grace_period() {
     let mut sim = Builder::new()

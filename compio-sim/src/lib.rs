@@ -41,6 +41,7 @@ mod buggify;
 mod clock;
 mod cluster;
 mod context;
+pub mod coverage;
 pub mod escape;
 #[cfg(compio_sim)]
 pub mod fs;

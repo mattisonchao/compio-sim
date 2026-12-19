@@ -62,6 +62,8 @@ pub(crate) struct Shared {
     // The incarnation whose process-local values a lifecycle callback sees.
     #[cfg_attr(not(compio_sim), allow(dead_code))]
     locals_tag: Cell<Option<compio::runtime::TaskTag>>,
+    // What `sometimes!` and `always!` recorded in this run.
+    pub(crate) coverage: RefCell<crate::coverage::Report>,
 }
 
 impl Shared {
@@ -92,6 +94,7 @@ impl Shared {
             clients: RefCell::default(),
             root: RefCell::default(),
             locals_tag: Cell::new(None),
+            coverage: RefCell::default(),
         }
     }
 

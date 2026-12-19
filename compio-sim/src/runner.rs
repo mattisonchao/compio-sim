@@ -9,7 +9,7 @@ use std::{
     thread,
 };
 
-use crate::{Builder, Error, Sim, Trace};
+use crate::{Builder, Error, Sim, Trace, coverage};
 
 /// Replays exactly this seed.
 pub const SEED_ENV: &str = "COMPIO_SIM_SEED";
@@ -19,6 +19,9 @@ pub const SEEDS_ENV: &str = "COMPIO_SIM_SEEDS";
 pub const FIRST_SEED_ENV: &str = "COMPIO_SIM_FIRST_SEED";
 /// Set to `1` to run every seed twice and compare the traces.
 pub const CHECK_DETERMINISM_ENV: &str = "COMPIO_SIM_CHECK_DETERMINISM";
+/// Set to `1` to print the coverage of `sometimes!` and `always!` after the
+/// seeds, and to fail if a `sometimes!` was reached but never true.
+pub const COVERAGE_ENV: &str = "COMPIO_SIM_COVERAGE";
 
 /// Seeds run by default.
 const DEFAULT_SEEDS: u64 = 4;
@@ -61,6 +64,7 @@ where
 pub struct Config {
     seeds: Range<u64>,
     check_determinism: bool,
+    check_coverage: bool,
 }
 
 impl Default for Config {
@@ -69,6 +73,7 @@ impl Default for Config {
         Self {
             seeds: 0..DEFAULT_SEEDS,
             check_determinism: false,
+            check_coverage: false,
         }
     }
 }
@@ -80,6 +85,8 @@ impl Config {
     /// - Otherwise `COMPIO_SIM_SEEDS` seeds run (default 4), starting at
     ///   `COMPIO_SIM_FIRST_SEED` (default 0).
     /// - `COMPIO_SIM_CHECK_DETERMINISM=1` runs each seed twice and compares.
+    /// - `COMPIO_SIM_COVERAGE=1` checks the coverage of the sweep; see
+    ///   [`Config::check_coverage`].
     ///
     /// # Panics
     ///
@@ -96,6 +103,7 @@ impl Config {
         Self {
             seeds,
             check_determinism: env_flag(CHECK_DETERMINISM_ENV),
+            check_coverage: env_flag(COVERAGE_ENV),
         }
     }
 
@@ -109,6 +117,14 @@ impl Config {
     /// two [`Trace`]s differ.
     pub fn check_determinism(mut self, check: bool) -> Self {
         self.check_determinism = check;
+        self
+    }
+
+    /// Sets whether the sweep checks its coverage: after the last seed it
+    /// prints how often each `sometimes!` and `always!` was reached and true,
+    /// and fails if a `sometimes!` was reached but never true.
+    pub fn check_coverage(mut self, check: bool) -> Self {
+        self.check_coverage = check;
         self
     }
 
@@ -130,14 +146,17 @@ impl Config {
     ///
     /// # Panics
     ///
-    /// Panics if a seed fails, deadlocks or (when checking) does not replay.
+    /// Panics if a seed fails, deadlocks or (when checking) does not replay,
+    /// or (when checking coverage) if a `sometimes!` was never true.
     /// A panic of the test is printed by the panic hook as usual, followed by
     /// the seed and how to replay it, and is then resumed.
     pub fn run_test<T: Test + Sync + ?Sized>(&self, name: &str, test: &T) {
+        let mut sweep = coverage::Report::default();
         for seed in self.seeds.clone() {
-            let (first, first_datagrams) = run_seed(name, seed, test);
+            let (first, first_datagrams, report) = run_seed(name, seed, test);
+            sweep.merge(&report);
             if self.check_determinism {
-                let (second, second_datagrams) = run_seed(name, seed, test);
+                let (second, second_datagrams, _) = run_seed(name, seed, test);
                 if let Some(divergence) = first.first_divergence(&second) {
                     panic!(
                         "compio-sim: `{name}` is not deterministic with seed {seed}, \
@@ -153,6 +172,17 @@ impl Config {
                     );
                 }
             }
+        }
+        if self.check_coverage && !sweep.is_empty() {
+            eprintln!(
+                "compio-sim: coverage of `{name}` over {} seeds:\n{sweep}",
+                self.seeds.end - self.seeds.start
+            );
+            let never = sweep.never_hit();
+            assert!(
+                never.is_empty(),
+                "compio-sim: `{name}` never made these `sometimes!` true: {never:?}"
+            );
         }
     }
 }
@@ -197,7 +227,11 @@ where
 /// keys of `std`'s hash maps and `rand`'s thread generator. On a new thread
 /// it is made inside the simulation, from the seed, so two runs of a seed
 /// iterate their hash maps in the same order.
-fn run_seed<T: Test + Sync + ?Sized>(name: &str, seed: u64, test: &T) -> (Trace, u64) {
+fn run_seed<T: Test + Sync + ?Sized>(
+    name: &str,
+    seed: u64,
+    test: &T,
+) -> (Trace, u64, coverage::Report) {
     let current = thread::current();
     let mut builder = thread::Builder::new();
     if let Some(thread_name) = current.name() {
@@ -214,9 +248,13 @@ fn run_seed<T: Test + Sync + ?Sized>(name: &str, seed: u64, test: &T) -> (Trace,
     })
 }
 
-/// Runs one seed on this thread. Returns its trace and the digest of the
-/// UDP payloads it sent (zero without `--cfg compio_sim`).
-fn run_seed_here<T: Test + ?Sized>(name: &str, seed: u64, test: &T) -> (Trace, u64) {
+/// Runs one seed on this thread. Returns its trace, the digest of the UDP
+/// payloads it sent (zero without `--cfg compio_sim`) and its coverage.
+fn run_seed_here<T: Test + ?Sized>(
+    name: &str,
+    seed: u64,
+    test: &T,
+) -> (Trace, u64, coverage::Report) {
     let replay = || format!("replay with {SEED_ENV}={seed} cargo test {name}");
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let mut builder = Builder::new();
@@ -231,7 +269,12 @@ fn run_seed_here<T: Test + ?Sized>(name: &str, seed: u64, test: &T) -> (Trace, u
         let datagrams = sim.datagram_digest();
         #[cfg(not(compio_sim))]
         let datagrams = 0;
-        (result, (sim.trace(), datagrams))
+        let report = if result.is_ok() {
+            sim.enter(coverage::take)
+        } else {
+            coverage::Report::default()
+        };
+        (result, (sim.trace(), datagrams, report))
     }));
     match outcome {
         Ok((Ok(()), run)) => run,

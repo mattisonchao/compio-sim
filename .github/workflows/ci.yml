@@ -69,3 +69,24 @@ jobs:
           tool: just@1.40.0
       - uses: Swatinem/rust-cache@v2
       - run: just sim-test 64
+
+  sim:
+    name: simulated I/O (--cfg compio_sim, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The simulation driver is Linux only.
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.40.0
+      - uses: Swatinem/rust-cache@v2
+      - run: just lint-sim
+      - run: just test-sim
+      - run: just conformance-sim

@@ -11,9 +11,16 @@ repository = { workspace = true }
 
 [dependencies]
 compio = { workspace = true, features = ["runtime", "time"] }
+compio-sim-macros = { workspace = true, optional = true }
 
 [features]
-default = ["io-uring"]
+default = ["macros", "io-uring"]
+# The `#[compio_sim::test]` attribute.
+macros = ["dep:compio-sim-macros"]
 # Driver backends of compio; see compio's features of the same names.
 io-uring = ["compio/io-uring"]
 polling = ["compio/polling"]
+
+[[test]]
+name = "attribute"
+required-features = ["macros"]

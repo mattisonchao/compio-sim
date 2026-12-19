@@ -6,7 +6,9 @@
 //! [`rand`], seeded per run, and every time jump and draw is recorded in a
 //! [`Trace`], so a failing seed can be replayed and a lost replay pinpointed.
 //!
-//! Tests run their body once per seed with [`runner::run`]:
+//! Most tests use the `#[compio_sim::test]` attribute (feature `macros`, on
+//! by default), which runs an `async fn` once per seed through
+//! [`runner::run`]. Without the attribute it looks like this:
 //!
 //! ```
 //! use std::time::Duration;
@@ -37,6 +39,9 @@ pub mod runner;
 mod sim;
 pub mod time;
 mod trace;
+
+#[cfg(feature = "macros")]
+pub use compio_sim_macros::test;
 
 pub use crate::{
     sim::{Builder, Error, Sim},

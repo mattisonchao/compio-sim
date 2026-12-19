@@ -385,6 +385,7 @@ name = "compio-sim"
 version = "0.1.0"
 dependencies = [
  "compio",
+ "compio-sim-buggify",
  "compio-sim-macros",
  "fastrand",
  "getrandom 0.4.4",
@@ -395,6 +396,10 @@ dependencies = [
  "socket2",
  "thiserror",
 ]
+
+[[package]]
+name = "compio-sim-buggify"
+version = "0.1.0"
 
 [[package]]
 name = "compio-sim-conformance"

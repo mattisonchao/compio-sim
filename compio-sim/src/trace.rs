@@ -26,6 +26,29 @@ pub enum Event {
         /// How many bytes were handed out.
         len: u64,
     },
+    /// A `buggify!` site was reached for the first time, and was enabled or
+    /// not for this seed.
+    BuggifySite {
+        /// The file of the site.
+        file: &'static str,
+        /// Its line.
+        line: u32,
+        /// Its column.
+        column: u32,
+        /// Whether it may fire in this run.
+        enabled: bool,
+    },
+    /// An enabled `buggify!` site was reached, and fired or not.
+    Buggify {
+        /// The file of the site.
+        file: &'static str,
+        /// Its line.
+        line: u32,
+        /// Its column.
+        column: u32,
+        /// Whether it fired.
+        fired: bool,
+    },
 }
 
 impl fmt::Display for Event {
@@ -34,6 +57,24 @@ impl fmt::Display for Event {
             Self::Advance { to } => write!(f, "advance time to {to:?}"),
             Self::Random { value } => write!(f, "draw random value {value:#018x}"),
             Self::Entropy { len } => write!(f, "hand out {len} bytes of entropy"),
+            Self::BuggifySite {
+                file,
+                line,
+                column,
+                enabled,
+            } => {
+                let state = if *enabled { "enabled" } else { "disabled" };
+                write!(f, "buggify site {file}:{line}:{column} {state}")
+            }
+            Self::Buggify {
+                file,
+                line,
+                column,
+                fired,
+            } => {
+                let state = if *fired { "fired" } else { "did not fire" };
+                write!(f, "buggify at {file}:{line}:{column} {state}")
+            }
         }
     }
 }
@@ -54,6 +95,18 @@ impl Trace {
             Event::Advance { to } => (1, u64::try_from(to.as_nanos()).unwrap_or(u64::MAX)),
             Event::Random { value } => (2, value),
             Event::Entropy { len } => (3, len),
+            Event::BuggifySite {
+                file,
+                line,
+                column,
+                enabled,
+            } => (4, site_hash(file, line, column) ^ u64::from(enabled)),
+            Event::Buggify {
+                file,
+                line,
+                column,
+                fired,
+            } => (5, site_hash(file, line, column) ^ u64::from(fired)),
         };
         self.hash = mix(mix(self.hash ^ tag) ^ value);
         self.events.push(event);
@@ -121,6 +174,15 @@ impl fmt::Display for Divergence {
             show(&self.right)
         )
     }
+}
+
+/// A hash of a source location, the same on every platform.
+fn site_hash(file: &str, line: u32, column: u32) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in file.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    mix(h ^ (u64::from(line) << 32 | u64::from(column))) << 1
 }
 
 /// A 64-bit finalizer that spreads every input bit over the output.

@@ -36,6 +36,8 @@ pub(crate) struct Shared {
     // The calls already warned about, when escapes only warn.
     warned: RefCell<Vec<&'static str>>,
     #[cfg(compio_sim)]
+    pub(crate) buggify: crate::buggify::State,
+    #[cfg(compio_sim)]
     world: RefCell<std::rc::Weak<crate::world::World>>,
     pub(crate) cluster: RefCell<Cluster>,
     pub(crate) scheduling: Scheduling,
@@ -59,6 +61,8 @@ impl Shared {
             escapes: RefCell::new(Escapes::default()),
             escaped: RefCell::new(None),
             warned: RefCell::new(Vec::new()),
+            #[cfg(compio_sim)]
+            buggify: crate::buggify::State::new(seed),
             #[cfg(compio_sim)]
             world: RefCell::new(std::rc::Weak::new()),
             cluster: RefCell::default(),
@@ -215,24 +219,41 @@ thread_local! {
 /// Makes `shared` the current simulation until the guard is dropped, then
 /// restores the previous one (simulations may nest).
 pub(crate) fn enter(shared: Rc<Shared>) -> EnterGuard {
+    #[cfg(compio_sim)]
+    let previous_hook = compio_sim_buggify::hook::install(Some(shared.clone()));
     let previous = CURRENT.with(|current| current.borrow_mut().replace(shared));
-    EnterGuard { previous }
+    EnterGuard {
+        previous,
+        #[cfg(compio_sim)]
+        previous_hook,
+    }
 }
 
 /// Leaves the current simulation, if any, until the guard is dropped.
 pub(crate) fn leave() -> EnterGuard {
+    #[cfg(compio_sim)]
+    let previous_hook = compio_sim_buggify::hook::install(None);
     let previous = CURRENT.with(|current| current.borrow_mut().take());
-    EnterGuard { previous }
+    EnterGuard {
+        previous,
+        #[cfg(compio_sim)]
+        previous_hook,
+    }
 }
 
 pub(crate) struct EnterGuard {
     previous: Option<Rc<Shared>>,
+    // The `buggify!` and `process_local!` hook to restore.
+    #[cfg(compio_sim)]
+    previous_hook: Option<Rc<dyn compio_sim_buggify::hook::Hook>>,
 }
 
 impl Drop for EnterGuard {
     fn drop(&mut self) {
         let previous = self.previous.take();
         CURRENT.with(|current| *current.borrow_mut() = previous);
+        #[cfg(compio_sim)]
+        compio_sim_buggify::hook::install(self.previous_hook.take());
     }
 }
 

@@ -36,6 +36,8 @@
 //!
 //! [compio]: https://docs.rs/compio
 
+#[cfg(compio_sim)]
+mod buggify;
 mod clock;
 mod cluster;
 mod context;
@@ -57,6 +59,7 @@ mod trace;
 #[cfg(compio_sim)]
 mod world;
 
+pub use compio_sim_buggify::{ProcessLocal, buggify, process_local};
 #[cfg(feature = "macros")]
 pub use compio_sim_macros::test;
 

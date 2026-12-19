@@ -122,6 +122,9 @@ pub fn kill(process: Process) {
     });
     if let Some((runtime, tag)) = killed {
         runtime.cancel_tagged(tag);
+        // Its process-local state dies with it.
+        #[cfg(compio_sim)]
+        context::with(|shared| shared.buggify.drop_locals(tag));
         // Its sockets and files close as the OS closes them.
         #[cfg(compio_sim)]
         context::with(|shared| shared.world().with_state(|st| st.close_owned_by(process)));

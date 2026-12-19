@@ -49,6 +49,7 @@ mod host;
 #[cfg(all(compio_sim, target_os = "linux"))]
 mod interpose;
 pub mod lifecycle;
+pub mod linearizability;
 pub mod machine;
 #[cfg(compio_sim)]
 pub mod net;

@@ -1,0 +1,55 @@
+---
+name: determinism
+description: Make a simulated test replay exactly from its seed, including std clocks, hash map order, rand, getrandom and TLS. Use when the determinism check (COMPIO_SIM_CHECK_DETERMINISM=1) fails, or when testing code that reads the clock or the OS random source directly.
+---
+
+# Determinism
+
+A seed must produce the same run every time. `COMPIO_SIM_CHECK_DETERMINISM=1` runs each seed twice and compares the two traces (every time jump, random draw and `buggify!` decision) and, with `--cfg compio_sim`, a hash of every UDP payload sent. The first difference is printed:
+
+```text
+compio-sim: `my_test` is not deterministic with seed 3, at step 41: first run: hand out 48 bytes of entropy; second run: advance time to 12ms
+```
+
+## What compio-sim controls for you
+
+With `RUSTFLAGS="--cfg compio_sim"` on Linux, compio-sim replaces libc's clock and random functions while a simulation runs on the thread. Outside a simulation they forward to the real libc.
+
+| Source | Inside a simulation |
+|---|---|
+| `std::time::Instant::now()` (`CLOCK_MONOTONIC`, `BOOTTIME`, coarse) | virtual time; equal to `compio::time::Instant::now()` |
+| `std::time::SystemTime::now()` (`CLOCK_REALTIME`, `gettimeofday`, `time`) | `Builder::wall_clock` (2025-01-01 by default) plus virtual time |
+| `getrandom`, `getentropy`, `syscall(SYS_getrandom)` | bytes from the seed, recorded as `Event::Entropy` |
+
+So hash map iteration order, `RandomState`, `rand::rng()`, the `getrandom` crate, ring and aws-lc all follow the seed. A start-up self-test fails the run loudly if the standard library stops calling through libc.
+
+The runner runs every seed on a fresh thread. That matters because some state is made once per thread from the OS random source, such as `std`'s hash map keys and `rand`'s thread generator. On a fresh thread, that state is made inside the simulation. Test bodies must therefore be `Sync`. If you build a `Sim` by hand, build it on a new thread for the same reason.
+
+Without `--cfg compio_sim`, only compio's own clock and `compio_sim::rand` are simulated.
+
+## aws-lc (rustls, quinn)
+
+aws-lc seeds itself from CPU timing jitter, which no simulation can replay. Build it to seed from `getrandom` instead, in `.cargo/config.toml`:
+
+```toml
+[env]
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
+```
+
+The first time a process uses aws-lc, it probes the random source. That one-time probe would land in whichever simulation runs first. Do it outside the simulation, on a thread of its own, because aws-lc also keeps a generator per thread:
+
+```rust
+static WARM_UP: std::sync::Once = std::sync::Once::new();
+WARM_UP.call_once(|| {
+    compio_sim::outside_simulation(|| {
+        std::thread::spawn(|| { /* make a key pair, or any aws-lc call */ }).join().unwrap();
+    });
+});
+```
+
+## What still needs your help
+
+- **Process-wide state made once.** A `static` or `OnceLock` filled during the first simulation is still filled during the second one. Fill it up front with `compio_sim::outside_simulation`, or make it a `process_local!` (see [buggify](../buggify/SKILL.md)).
+- **Seeds from thread ids.** `fastrand` (used by h3, for example) seeds itself from the clock and the `ThreadId`, which differs in every run. Seed it from the simulation: `fastrand::seed(compio_sim::rand::u64())`.
+- **CPU-time clocks** (`CLOCK_PROCESS_CPUTIME_ID`, `CLOCK_THREAD_CPUTIME_ID`) and hardware counters (`rdtsc`, `cntvct`) stay real.
+- **Static or musl binaries**, and code that issues the system call itself, bypass libc and are not covered.

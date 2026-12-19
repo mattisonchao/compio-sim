@@ -7,5 +7,8 @@ A skill is a folder holding a `SKILL.md`: a short guide to one task. You can rea
 | Skill | Use it to |
 |---|---|
 | [getting-started](getting-started/SKILL.md) | Add compio-sim to a project, write a simulated test, and replay a failing seed |
+| [determinism](determinism/SKILL.md) | Make a test replay exactly: std clocks, hash maps, `rand`, `getrandom` and TLS under the simulation |
+| [escapes](escapes/SKILL.md) | Find and allow code that goes around compio to the real machine |
+| [buggify](buggify/SKILL.md) | Inject rare behaviour with `buggify!` and keep per-process state with `process_local!` |
 
 The full API documentation is in rustdoc: run `cargo doc --open -p compio-sim`.

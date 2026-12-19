@@ -1,6 +1,9 @@
 //! Without a simulation: `buggify!` never fires and `process_local!` is a
 //! plain static.
 
+// Without the cfg, `buggify!` is the constant `false`: that is the point.
+#![allow(clippy::assertions_on_constants)]
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use compio_sim_buggify::{buggify, process_local};

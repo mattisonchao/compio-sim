@@ -1,0 +1,124 @@
+---
+name: cluster
+description: Simulate a cluster with compio-sim — processes that crash and restart, machines with their own addresses and disks, datacenters, thread-per-core processes, lifecycle callbacks and the scheduling strategies. Use when testing a distributed system, crash recovery or a multi-core server under simulation.
+---
+
+# Processes, machines and cores
+
+A simulation runs a cluster on one thread: datacenters hold machines, machines run processes, and a process has one or more cores. Everything below works in a plain build; with `RUSTFLAGS="--cfg compio_sim"` on Linux each machine also gets its own network stack and disk.
+
+## Quick tests: hosts and clients
+
+```rust
+use std::time::Duration;
+
+let mut sim = compio_sim::Sim::new();
+sim.host("server", || async {
+    // The server's main. It runs again after every restart.
+    serve("0.0.0.0:80").await;
+});
+sim.client("client", async {
+    let reply = call("server:80").await;
+    assert_eq!(reply, "pong");
+});
+sim.run().unwrap(); // returns when every client has finished
+```
+
+`host` adds a machine with one process; `client` adds one that runs its future once. With `--cfg compio_sim`, `"server"` resolves to the server machine's address.
+
+## Processes
+
+```rust
+use compio_sim::process;
+
+let server = process::spawn("server", || async { serve().await });
+process::kill(server);     // a crash: every task of the process is dropped
+process::restart(server);  // a new incarnation runs `main` again
+assert!(process::is_alive(server));
+```
+
+- `main` is a factory (`Fn() -> impl Future`), called at every boot.
+- Every task a process spawns, at any depth, belongs to it. A kill drops them wherever they wait, on every core, before any other task runs. Waiters get `JoinError::Cancelled`.
+- A kill closes what the process opened, as its OS would: peers get a FIN (or a RST with unread data), file locks are released. Its disk stays.
+- `process::current()` tells code which process it runs in; `None` in the test body.
+- A panic in a process fails the whole run.
+- State in `static`s and `thread_local!`s is shared by all processes and survives kills. Use `process_local!` (see the buggify skill) for state a crash must lose.
+
+## Machines and datacenters
+
+```rust
+use compio_sim::{machine, process};
+
+let dc = machine::add_datacenter();
+let db = machine::add("db-1", dc);              // 10.0.1.1
+process::spawn_on(db, "server", || async { /* ... */ });
+process::spawn_on(db, "backup", || async { /* ... */ });
+
+machine::kill(db);    // power loss: all its processes die
+machine::reboot(db);  // boots it and all its processes
+machine::wipe(db);    // replaces its disk with an empty one; it stays down
+machine::kill_datacenter(dc);
+```
+
+`process::spawn` gives a process a machine of its own, named like the process.
+
+With `--cfg compio_sim`, a machine has:
+
+- one IPv4 address, `10.<datacenter>.<n>.1`, and its name in DNS;
+- its own ports, loopback and Unix socket paths, shared by its processes;
+- its own disk (`compio_sim::fs::Disk::of(machine)`), which outlives its processes.
+
+A machine kill is a power loss: its sockets vanish without a FIN, so peers stay half-open until their own timeouts, and its disk loses what was not synced. The code of the test body is a host of its own, with its own disk.
+
+## Cores
+
+A thread-per-core program starts one runtime per core. In a simulation, give the process cores and start the per-core work with `spawn_on_core` instead of threads:
+
+```rust
+use compio_sim::process;
+
+process::Builder::new("server").cores(4).spawn(|| async {
+    for core in 0..4 {
+        process::spawn_on_core(core, async move {
+            let socket = compio::net::TcpSocket::new_v4().await.unwrap();
+            socket.set_reuseport(true).unwrap();
+            socket.bind("0.0.0.0:80".parse().unwrap()).await.unwrap();
+            let listener = socket.listen(128).await.unwrap();
+            serve_on(listener, compio_sim::core_index().unwrap()).await;
+        })
+        .detach();
+    }
+});
+```
+
+- Each core is a compio runtime; `main` runs on core 0. Wakers and channels work across cores.
+- With `SO_REUSEPORT`, new connections spread over the cores' listeners at random, and UDP datagrams of one sender stay on one socket.
+- A kill ends all cores together; a restart reuses them.
+
+## Lifecycle callbacks
+
+Code that keeps its own fakes next to the simulation registers a callback to lose state the same way:
+
+```rust
+use compio_sim::lifecycle::{self, LifecycleEvent};
+
+lifecycle::on_event(move |event| match event {
+    LifecycleEvent::PowerLoss(machine) => fake_store.lose_unsynced(*machine),
+    LifecycleEvent::DiskWipe(machine) => fake_store.erase(*machine),
+    _ => {}
+});
+```
+
+Events: `ProcessKill`, `ProcessBoot`, `PowerLoss`, `MachineBoot`, `DiskWipe`, in causal order (a power loss comes before the kills of its processes). Callbacks run in registration order, outside any process. During a process kill or boot, `process_local!` values read in the callback are that incarnation's.
+
+## Interleavings
+
+`Builder::scheduling` picks the order of runnable tasks, inside each core and between cores and processes:
+
+| Strategy | Use it for |
+|---|---|
+| `Scheduling::Random` (default) | A uniform random choice at every step; each seed explores its own interleaving |
+| `Scheduling::Pct { depth, steps }` | Probabilistic concurrency testing: finds a bug that needs `depth` ordering constraints with known probability; set `steps` near the number of polls a run takes |
+| `Scheduling::Fifo` | compio's own order, the same for every seed; for debugging |
+
+Every choice comes from the seed and replays. Randomness is split into streams (`Stream::User` for `compio_sim::rand`, `Sched`, `Net`, `Disk`), so drawing one more number in a test does not change the network latencies or the task order.

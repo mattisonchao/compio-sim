@@ -10,5 +10,6 @@ A skill is a folder holding a `SKILL.md`: a short guide to one task. You can rea
 | [determinism](determinism/SKILL.md) | Make a test replay exactly: std clocks, hash maps, `rand`, `getrandom` and TLS under the simulation |
 | [escapes](escapes/SKILL.md) | Find and allow code that goes around compio to the real machine |
 | [buggify](buggify/SKILL.md) | Inject rare behaviour with `buggify!` and keep per-process state with `process_local!` |
+| [cluster](cluster/SKILL.md) | Simulate processes that crash and restart, machines, datacenters and multi-core servers, and choose how tasks interleave |
 
 The full API documentation is in rustdoc: run `cargo doc --open -p compio-sim`.

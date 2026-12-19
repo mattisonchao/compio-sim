@@ -44,6 +44,7 @@ use compio::runtime::{JoinError, JoinHandle, Runtime, RuntimeBuilder, TaskTag};
 use crate::{
     cluster::{self, Main},
     context::{self, Shared},
+    lifecycle::{self, LifecycleEvent},
     machine::{self, Machine},
 };
 
@@ -242,12 +243,13 @@ pub fn kill(process: Process) {
         for runtime in runtimes {
             runtime.cancel_tagged(tag);
         }
-        // Its process-local state dies with it.
-        #[cfg(compio_sim)]
-        context::with(|shared| shared.buggify.drop_locals(tag));
         // Its sockets and files close as the OS closes them.
         #[cfg(compio_sim)]
         context::with(|shared| shared.world().with_state(|st| st.close_owned_by(process)));
+        // Callbacks still see its process-local state, which dies after them.
+        lifecycle::emit(LifecycleEvent::ProcessKill(process));
+        #[cfg(compio_sim)]
+        context::with(|shared| shared.buggify.drop_locals(tag));
     }
 }
 
@@ -304,6 +306,7 @@ pub(crate) fn boot(process: Process) {
             runtime.enter(|| boot_on(&runtime, tag, main))
         })
     });
+    lifecycle::emit(LifecycleEvent::ProcessBoot(process));
 }
 
 fn boot_on(rt: &Runtime, tag: TaskTag, main: Main) {

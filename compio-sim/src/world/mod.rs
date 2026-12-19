@@ -190,6 +190,20 @@ impl State {
         self.host = caller;
     }
 
+    /// Replace the disk of `host` with an empty one. Its files are closed.
+    pub(crate) fn wipe(&mut self, host: Host) {
+        let files: Vec<_> = self
+            .owners
+            .iter()
+            .filter(|(h, o)| o.host == host && matches!(self.objects.get(h), Some(Object::File(_))))
+            .map(|(h, _)| *h)
+            .collect();
+        for h in files {
+            self.remove_object(h);
+        }
+        self.disks.insert(host, Disk::new());
+    }
+
     /// `host` boots: its disk serves operations again after a crash.
     pub(crate) fn power_on(&mut self, host: Host) {
         let caller = std::mem::replace(&mut self.host, host);

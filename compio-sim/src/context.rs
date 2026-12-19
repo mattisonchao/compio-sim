@@ -55,6 +55,9 @@ pub(crate) struct Shared {
     active: Cell<Active>,
     // The first panic of a process, until the simulation resumes it.
     panic: RefCell<Option<Panic>>,
+    pub(crate) callbacks: RefCell<crate::lifecycle::Callbacks>,
+    // The runtime of the code outside any process, while the simulation runs.
+    root: RefCell<Option<compio::runtime::Runtime>>,
 }
 
 impl Shared {
@@ -81,6 +84,8 @@ impl Shared {
             scheduling,
             active: Cell::new(None),
             panic: RefCell::default(),
+            callbacks: RefCell::default(),
+            root: RefCell::default(),
         }
     }
 
@@ -221,6 +226,16 @@ impl Shared {
     }
 
     /// Runs `f` on behalf of `process`.
+    /// Runs `f` outside any process: on the root runtime, if the simulation
+    /// runs, with no tag and no active process.
+    pub(crate) fn outside_processes<T>(&self, f: impl FnOnce() -> T) -> T {
+        let root = self.root.borrow().clone();
+        self.as_active(None, || match root {
+            Some(rt) => rt.enter(|| rt.with_tag(compio::runtime::TaskTag::NONE, f)),
+            None => f(),
+        })
+    }
+
     pub(crate) fn as_active<T>(&self, process: Active, f: impl FnOnce() -> T) -> T {
         struct Restore<'a>(&'a Cell<Active>, Active);
 

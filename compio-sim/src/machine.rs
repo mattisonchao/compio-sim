@@ -30,6 +30,7 @@ use std::net::IpAddr;
 
 use crate::{
     context,
+    lifecycle::{self, LifecycleEvent},
     process::{self, Process},
 };
 
@@ -160,6 +161,7 @@ pub fn kill(machine: Machine) {
                 .with_state(|st| st.power_off(crate::world::Host::of(machine)))
         });
     }
+    lifecycle::emit(LifecycleEvent::PowerLoss(machine));
     for process in processes {
         process::kill(process);
     }
@@ -180,9 +182,24 @@ pub fn reboot(machine: Machine) {
             .world()
             .with_state(|st| st.power_on(crate::world::Host::of(machine)))
     });
+    lifecycle::emit(LifecycleEvent::MachineBoot(machine));
     for process in processes {
         process::boot(process);
     }
+}
+
+/// Replaces the disk of `machine` with an empty one, as when a failed machine
+/// is swapped for a new one. Crashes the machine first if it is up; it stays
+/// down until [`reboot`].
+pub fn wipe(machine: Machine) {
+    kill(machine);
+    #[cfg(compio_sim)]
+    context::with(|shared| {
+        shared
+            .world()
+            .with_state(|st| st.wipe(crate::world::Host::of(machine)))
+    });
+    lifecycle::emit(LifecycleEvent::DiskWipe(machine));
 }
 
 /// Crashes every machine of `datacenter`.

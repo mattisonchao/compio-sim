@@ -94,7 +94,9 @@ impl Hook for Shared {
     }
 
     fn local(&self, key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any> {
-        let tag = Runtime::try_with_current(|rt| rt.current_tag()).unwrap_or(TaskTag::NONE);
+        let tag = self.locals_tag().unwrap_or_else(|| {
+            Runtime::try_with_current(|rt| rt.current_tag()).unwrap_or(TaskTag::NONE)
+        });
         let locals = &self.buggify.locals;
         let found = locals
             .borrow()

@@ -59,6 +59,9 @@ pub(crate) struct Shared {
     pub(crate) clients: RefCell<crate::host::Clients>,
     // The runtime of the code outside any process, while the simulation runs.
     root: RefCell<Option<compio::runtime::Runtime>>,
+    // The incarnation whose process-local values a lifecycle callback sees.
+    #[cfg_attr(not(compio_sim), allow(dead_code))]
+    locals_tag: Cell<Option<compio::runtime::TaskTag>>,
 }
 
 impl Shared {
@@ -88,6 +91,7 @@ impl Shared {
             callbacks: RefCell::default(),
             clients: RefCell::default(),
             root: RefCell::default(),
+            locals_tag: Cell::new(None),
         }
     }
 
@@ -240,6 +244,25 @@ impl Shared {
 
     /// Runs `f` outside any process: on the root runtime, if the simulation
     /// runs, with no tag and no active process.
+    /// The incarnation whose `process_local!` values code sees instead of its
+    /// own, while a lifecycle callback about it runs.
+    #[cfg_attr(not(compio_sim), allow(dead_code))]
+    pub(crate) fn locals_tag(&self) -> Option<compio::runtime::TaskTag> {
+        self.locals_tag.get()
+    }
+
+    /// Runs `f` with `tag` as the incarnation of `process_local!` values.
+    pub(crate) fn with_locals_of<T>(
+        &self,
+        tag: Option<compio::runtime::TaskTag>,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let previous = self.locals_tag.replace(tag);
+        let result = f();
+        self.locals_tag.set(previous);
+        result
+    }
+
     pub(crate) fn outside_processes<T>(&self, f: impl FnOnce() -> T) -> T {
         let root = self.root.borrow().clone();
         self.as_active(None, || match root {

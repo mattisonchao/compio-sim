@@ -247,7 +247,7 @@ pub fn kill(process: Process) {
         #[cfg(compio_sim)]
         context::with(|shared| shared.world().with_state(|st| st.close_owned_by(process)));
         // Callbacks still see its process-local state, which dies after them.
-        lifecycle::emit(LifecycleEvent::ProcessKill(process));
+        lifecycle::emit_about(LifecycleEvent::ProcessKill(process), Some(tag));
         #[cfg(compio_sim)]
         context::with(|shared| shared.buggify.drop_locals(tag));
     }
@@ -306,7 +306,7 @@ pub(crate) fn boot(process: Process) {
             runtime.enter(|| boot_on(&runtime, tag, main))
         })
     });
-    lifecycle::emit(LifecycleEvent::ProcessBoot(process));
+    lifecycle::emit_about(LifecycleEvent::ProcessBoot(process), Some(tag));
 }
 
 fn boot_on(rt: &Runtime, tag: TaskTag, main: Main) {

@@ -33,6 +33,8 @@
 
 use std::rc::Rc;
 
+use compio::runtime::TaskTag;
+
 use crate::{context, machine::Machine, process::Process};
 
 /// Something that happened to a process or machine.
@@ -69,22 +71,32 @@ impl std::fmt::Debug for Callbacks {
 /// registered before it.
 ///
 /// `f` runs at the moment of the event, outside any process: tasks it spawns
-/// belong to no process, and its I/O to no machine.
+/// belong to no process, and its I/O to no machine. For a process kill or
+/// boot, `process_local!` values read in `f` are the ones of that
+/// incarnation; a kill drops them after the callbacks.
 pub fn on_event(f: impl Fn(&LifecycleEvent) + 'static) {
     context::with(|shared| shared.callbacks.borrow_mut().0.push(Rc::new(f)));
 }
 
 /// Calls the callbacks with `event`.
 pub(crate) fn emit(event: LifecycleEvent) {
+    emit_about(event, None);
+}
+
+/// Calls the callbacks with `event`, about the incarnation `tag`: while they
+/// run, `process_local!` values are the ones of that incarnation.
+pub(crate) fn emit_about(event: LifecycleEvent, tag: Option<TaskTag>) {
     context::with(|shared| {
         let callbacks = shared.callbacks.borrow().clone();
         if callbacks.0.is_empty() {
             return;
         }
         shared.outside_processes(|| {
-            for callback in &callbacks.0 {
-                callback(&event);
-            }
+            shared.with_locals_of(tag, || {
+                for callback in &callbacks.0 {
+                    callback(&event);
+                }
+            })
         });
     });
 }

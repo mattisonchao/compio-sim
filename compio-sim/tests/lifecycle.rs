@@ -140,3 +140,73 @@ fn tasks_spawned_by_callbacks_outlive_the_process() {
     })
     .unwrap();
 }
+
+#[cfg(compio_sim)]
+mod locals {
+    use std::{
+        sync::atomic::{AtomicU64, Ordering},
+        time::Duration,
+    };
+
+    use compio::time::sleep;
+    use compio_sim::process_local;
+
+    use super::*;
+
+    process_local! {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+    }
+
+    fn bump() -> u64 {
+        COUNT.with(|c| c.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    #[test]
+    fn cores_share_process_locals_and_kill_callbacks_see_them() {
+        let mut sim = Builder::new().build().unwrap();
+        sim.block_on(async {
+            let seen: Rc<RefCell<Vec<(&str, u64)>>> = Rc::default();
+            let s = seen.clone();
+            lifecycle::on_event(move |e| {
+                if matches!(e, E::ProcessKill(_)) {
+                    // The dying incarnation's value, still alive.
+                    let v = COUNT.with(|c| c.load(Ordering::Relaxed));
+                    s.borrow_mut().push(("kill", v));
+                }
+            });
+            let s = seen.clone();
+            let p = process::Builder::new("p").cores(2).spawn(move || {
+                let s = s.clone();
+                async move {
+                    bump();
+                    let s2 = s.clone();
+                    process::spawn_on_core(1, async move {
+                        // Core 1 sees core 0's value.
+                        s2.borrow_mut().push(("core 1", bump()));
+                    })
+                    .await
+                    .unwrap();
+                    s.borrow_mut().push(("core 0", bump()));
+                    std::future::pending::<()>().await;
+                }
+            });
+            sleep(Duration::from_secs(1)).await;
+            process::kill(p);
+            process::restart(p);
+            sleep(Duration::from_secs(1)).await;
+            // The root has a value of its own; the new incarnation starts over.
+            assert_eq!(bump(), 1);
+            assert_eq!(
+                *seen.borrow(),
+                [
+                    ("core 1", 2),
+                    ("core 0", 3),
+                    ("kill", 3),
+                    ("core 1", 2),
+                    ("core 0", 3),
+                ]
+            );
+        })
+        .unwrap();
+    }
+}

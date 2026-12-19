@@ -158,3 +158,46 @@ fn a_cancelled_write_may_still_land() {
         });
     }
 }
+
+#[test]
+fn a_write_cancelled_by_a_kill_from_outside_lands_on_its_machine() {
+    for (p, landed) in [(0.0, false), (1.0, true)] {
+        let mut sim = Builder::new().build().unwrap();
+        sim.block_on(async move {
+            let dc = compio_sim::machine::add_datacenter();
+            let m = compio_sim::machine::add("m", dc);
+            let disk = Disk::of(m);
+            disk.set_faults(
+                DiskFaults::new()
+                    .cancelled_write_lands(p)
+                    .slow(1.0, Duration::from_secs(10)),
+            );
+            let server = compio_sim::process::spawn_on(m, "writer", || async {
+                let mut file = open_rw("/tmp/f").await;
+                file.write_all_at(b"late".to_vec(), 0).await.unwrap();
+                unreachable!("killed before the slow write completes");
+            });
+            // Let the process start its write, then kill it from here.
+            compio::time::sleep(Duration::from_millis(1)).await;
+            while disk
+                .trace("/tmp/f")
+                .iter()
+                .all(|e| e.kind != compio_sim::fs::DiskOp::Write)
+            {
+                compio::time::sleep(Duration::from_micros(10)).await;
+            }
+            compio_sim::process::kill(server);
+            // The process's driver hands the cancel to the world at its next poll.
+            compio::time::sleep(Duration::from_millis(1)).await;
+            let writes: Vec<_> = disk
+                .trace("/tmp/f")
+                .into_iter()
+                .filter(|e| e.kind == compio_sim::fs::DiskOp::Write)
+                .collect();
+            assert_eq!(writes.len(), 1);
+            let expected = if landed { Ok(4) } else { Err(libc::ECANCELED) };
+            assert_eq!(writes[0].result, Some(expected));
+        })
+        .unwrap();
+    }
+}

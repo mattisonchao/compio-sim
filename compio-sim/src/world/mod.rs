@@ -574,8 +574,19 @@ impl SimWorld for World {
 
     fn cancel(&self, op: OpId) {
         self.with_state(|st| {
-            if let Some(gate) = st.disk_mut().gates.remove(&op) {
+            // The op waits on the disk of the machine it was started on, which
+            // need not be the caller's: a kill from outside cancels the ops
+            // of its victim.
+            let host = st
+                .disks
+                .iter()
+                .find(|(_, disk)| disk.gates.contains_key(&op))
+                .map(|(host, _)| *host);
+            if let Some(host) = host {
+                let caller = std::mem::replace(&mut st.host, host);
+                let gate = st.disk_mut().gates.remove(&op).expect("found");
                 st.cancel_disk_op(gate);
+                st.host = caller;
             }
             net::cancel(st, op);
         });

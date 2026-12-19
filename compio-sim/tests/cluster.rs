@@ -11,7 +11,7 @@ use std::{
 };
 
 use compio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     time::sleep,
 };
@@ -180,8 +180,14 @@ fn each_machine_has_its_own_disk() {
         });
         sleep(Duration::from_secs(1)).await;
         let read = |disk: compio_sim::fs::Disk| disk.snapshot().read("/data/x").map(<[u8]>::to_vec);
-        assert_eq!(read(compio_sim::fs::Disk::of(a)).as_deref(), Some(&b"from a"[..]));
-        assert_eq!(read(compio_sim::fs::Disk::of(b)).as_deref(), Some(&b"from b"[..]));
+        assert_eq!(
+            read(compio_sim::fs::Disk::of(a)).as_deref(),
+            Some(&b"from a"[..])
+        );
+        assert_eq!(
+            read(compio_sim::fs::Disk::of(b)).as_deref(),
+            Some(&b"from b"[..])
+        );
         // The code outside any process has a disk of its own.
         assert_eq!(read(compio_sim::fs::Disk::current()), None);
 
@@ -201,7 +207,107 @@ fn each_machine_has_its_own_disk() {
         sleep(Duration::from_secs(1)).await;
         let seen = seen.take();
         assert_eq!(seen.len(), 2);
-        assert!(seen.iter().all(|(_, d)| d.as_deref() == Some(&b"from a"[..])));
+        assert!(
+            seen.iter()
+                .all(|(_, d)| d.as_deref() == Some(&b"from a"[..]))
+        );
     })
     .unwrap();
+}
+
+#[test]
+fn a_killed_process_closes_its_sockets_and_releases_its_locks() {
+    for seed in 0..4 {
+        let mut sim = sim(seed);
+        sim.block_on(async {
+            let host = machine::add("host", machine::add_datacenter());
+            let server = process::spawn_on(host, "server", || async {
+                compio_sim::fs::create_dir_all("/data").unwrap();
+                let file = compio::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .open("/data/lock")
+                    .await
+                    .unwrap();
+                assert!(file.try_lock().await.unwrap());
+                let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                let (conn, _) = listener.accept().await.unwrap();
+                // Hold everything until killed.
+                let _keep = (file, conn);
+                std::future::pending::<()>().await;
+            });
+            let locked: Log<bool> = Rc::default();
+            let l = locked.clone();
+            let neighbour = process::spawn_on(host, "neighbour", move || {
+                let l = l.clone();
+                async move {
+                    sleep(Duration::from_millis(100)).await;
+                    let file = compio::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open("/data/lock")
+                        .await
+                        .unwrap();
+                    let locked = file.try_lock().await.unwrap();
+                    l.borrow_mut().push(locked);
+                }
+            });
+            sleep(Duration::from_millis(100)).await;
+            let mut client = TcpStream::connect("host:80").await.unwrap();
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(*locked.borrow(), [false], "the server holds the lock");
+
+            process::kill(server);
+            // The OS closed the connection: the client reads EOF.
+            let (n, _) = client.read(Vec::with_capacity(8)).await.unwrap();
+            assert_eq!(n, 0);
+            // And released the lock.
+            process::restart(neighbour);
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(*locked.borrow(), [false, true]);
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_machine_power_loss_leaves_peers_half_open_and_keeps_synced_data() {
+    for seed in 0..4 {
+        let mut sim = sim(seed);
+        sim.block_on(async {
+            let host = machine::add("host", machine::add_datacenter());
+            let boots: Log<Option<Vec<u8>>> = Rc::default();
+            let b = boots.clone();
+            let server = process::spawn_on(host, "server", move || {
+                let b = b.clone();
+                async move {
+                    let state = compio::fs::read("/data/state").await.ok();
+                    b.borrow_mut().push(state);
+                    write_durably("/data/state", b"synced").await;
+                    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                    let (conn, _) = listener.accept().await.unwrap();
+                    let _keep = conn;
+                    std::future::pending::<()>().await;
+                }
+            });
+            sleep(Duration::from_millis(100)).await;
+            let mut client = TcpStream::connect("host:80").await.unwrap();
+            sleep(Duration::from_secs(1)).await;
+
+            machine::kill(host);
+            assert!(!machine::is_up(host) && !process::is_alive(server));
+            // No FIN or RST: the read waits until the client gives up.
+            let read =
+                compio::time::timeout(Duration::from_secs(30), client.read(Vec::with_capacity(8)))
+                    .await;
+            assert!(read.is_err(), "the peer is half-open");
+
+            machine::reboot(host);
+            assert!(process::is_alive(server));
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(*boots.borrow(), [None, Some(b"synced".to_vec())]);
+        })
+        .unwrap();
+    }
 }

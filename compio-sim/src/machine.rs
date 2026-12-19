@@ -132,18 +132,34 @@ pub fn current() -> Option<Machine> {
     process::current().map(Process::machine)
 }
 
-/// Crashes `machine`: kills every process on it and keeps it down until
-/// [`reboot`]. Does nothing if it is already down.
+/// Crashes `machine`, as a power loss: kills every process on it and keeps
+/// it down until [`reboot`]. Does nothing if it is already down.
+///
+/// With `--cfg compio_sim`, its sockets vanish without a FIN or RST, so
+/// peers keep half-open connections until their own timeouts, and its disk
+/// loses what was not synced, as `fs::Disk::power_loss` does.
 pub fn kill(machine: Machine) {
-    let processes = context::with(|shared| {
+    let Some(processes) = context::with(|shared| {
         let mut cluster = shared.cluster.borrow_mut();
         let state = cluster.machine_mut(machine);
         if !state.up {
-            return Vec::new();
+            return None;
         }
         state.up = false;
-        state.processes.clone()
-    });
+        Some(state.processes.clone())
+    }) else {
+        return;
+    };
+    // Power goes first, so that the processes' sockets vanish rather than
+    // close.
+    #[cfg(compio_sim)]
+    {
+        context::with(|shared| {
+            shared
+                .world()
+                .with_state(|st| st.power_off(crate::world::Host::of(machine)))
+        });
+    }
     for process in processes {
         process::kill(process);
     }
@@ -157,6 +173,12 @@ pub fn reboot(machine: Machine) {
         let state = cluster.machine_mut(machine);
         state.up = true;
         state.processes.clone()
+    });
+    #[cfg(compio_sim)]
+    context::with(|shared| {
+        shared
+            .world()
+            .with_state(|st| st.power_on(crate::world::Host::of(machine)))
     });
     for process in processes {
         process::boot(process);

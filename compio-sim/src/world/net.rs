@@ -718,6 +718,20 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
     Ok(())
 }
 
+/// Drop a socket without telling anyone, as on a power loss: its address is
+/// free again and its peers keep a half-open connection until they time out.
+/// Connections waiting to be accepted vanish too.
+pub(crate) fn forget(st: &mut State, h: SimHandle, socket: Socket) {
+    if let Some(local) = &socket.local {
+        st.net.unbind(socket.kind, socket.host, local, h);
+    }
+    if let SocketState::Listening { queue, .. } = socket.state {
+        for (conn, _) in queue {
+            st.remove_object(conn);
+        }
+    }
+}
+
 pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
     let unix = socket.is_unix();
     if let Some(local) = &socket.local {

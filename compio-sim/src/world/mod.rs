@@ -145,6 +145,60 @@ impl State {
         }
     }
 
+    /// Close object `h`, if it is still open. A socket sends FIN or RST when
+    /// `announce`, and vanishes silently otherwise, as on a power loss; a file
+    /// releases its lock on its own disk.
+    pub(crate) fn close_object(&mut self, h: SimHandle, announce: bool) {
+        let host = self.owners.get(&h).map_or(self.host, |o| o.host);
+        match self.remove_object(h) {
+            Some(Object::Socket(s)) if announce => net::close(self, h, s),
+            Some(Object::Socket(s)) => net::forget(self, h, s),
+            Some(Object::File(f)) => {
+                let caller = std::mem::replace(&mut self.host, host);
+                self.fs().close(h, f);
+                self.host = caller;
+            }
+            None => {}
+        }
+    }
+
+    /// A process died: close everything it opened, as its OS would.
+    pub(crate) fn close_owned_by(&mut self, process: crate::process::Process) {
+        let owned: Vec<_> = self
+            .owners
+            .iter()
+            .filter(|(_, o)| o.process == Some(process))
+            .map(|(h, _)| *h)
+            .collect();
+        for h in owned {
+            self.close_object(h, true);
+        }
+    }
+
+    /// `host` lost power: every object of its processes vanishes without a
+    /// word to the peers, and its disk loses what was not synced.
+    pub(crate) fn power_off(&mut self, host: Host) {
+        let owned: Vec<_> = self
+            .owners
+            .iter()
+            .filter(|(_, o)| o.host == host && o.process.is_some())
+            .map(|(h, _)| *h)
+            .collect();
+        for h in owned {
+            self.close_object(h, false);
+        }
+        let caller = std::mem::replace(&mut self.host, host);
+        self.power_loss();
+        self.host = caller;
+    }
+
+    /// `host` boots: its disk serves operations again after a crash.
+    pub(crate) fn power_on(&mut self, host: Host) {
+        let caller = std::mem::replace(&mut self.host, host);
+        self.restart(None);
+        self.host = caller;
+    }
+
     /// Forget an object without closing it.
     pub(crate) fn remove_object(&mut self, h: SimHandle) -> Option<Object> {
         self.owners.remove(&h);
@@ -473,11 +527,7 @@ impl SimWorld for World {
     }
 
     fn close(&self, h: SimHandle) {
-        self.with_state(|st| match st.remove_object(h) {
-            Some(Object::Socket(s)) => net::close(st, h, s),
-            Some(Object::File(f)) => st.fs().close(h, f),
-            None => {}
-        });
+        self.with_state(|st| st.close_object(h, true));
     }
 
     fn socket(
@@ -786,8 +836,10 @@ impl SimWorld for World {
             let desc = OpDesc::new(DiskOp::Lock, file.path().to_path_buf());
             let waker = cx.waker().clone();
             st.disk_op(cx, desc, |st| {
-                // TODO(M1): locks belong to the handle's process; for now all
-                // handles share one process, so only open files conflict.
+                // A lock belongs to the open file description, and so to the
+                // process that opened it: other processes and other opens
+                // conflict. A process kill closes its files, which releases
+                // them.
                 if st.fs().lock(h, &file, kind, wait.then_some(&waker)) {
                     Poll::Ready(Ok(()))
                 } else if wait {

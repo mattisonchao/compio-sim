@@ -6,6 +6,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod dir_lock;
 mod dns;
 mod fs;
 mod tcp;

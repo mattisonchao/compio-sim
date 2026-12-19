@@ -1,0 +1,39 @@
+name: Seed sweep (nightly)
+
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Seeds to run
+        default: "10000"
+      first_seed:
+        description: First seed (empty for a new range each run)
+        default: ""
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  sweep:
+    name: seed sweep
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.40.0
+      - uses: Swatinem/rust-cache@v2
+      # Each scheduled run starts where the previous one ended, so the
+      # sweep keeps covering new seeds. A failure prints the seed and the
+      # command that replays it.
+      - name: Sweep
+        env:
+          SEEDS: ${{ inputs.seeds || '10000' }}
+          FIRST: ${{ inputs.first_seed }}
+        run: |
+          first="${FIRST:-$(( GITHUB_RUN_NUMBER * SEEDS ))}"
+          echo "seeds ${first}..$(( first + SEEDS ))"
+          COMPIO_SIM_FIRST_SEED="$first" just sim-test "$SEEDS" --release

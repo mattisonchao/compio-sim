@@ -128,8 +128,11 @@ impl Store {
             // A record of fixed size, written in place from now on: one
             // sector, so a crash keeps it or loses it whole.
             file.write_all_at(current.encode(), 0).await.0?;
-            file.sync_all().await?;
         }
+        // What was read may still be only in the page cache: a crash after a
+        // write and before its sync leaves it there. Make it durable before
+        // serving it, or a value acknowledged on top of it could be lost.
+        file.sync_all().await?;
         File::open(dir).await?.sync_all().await?;
         Ok((Self { file }, current))
     }
@@ -201,9 +204,15 @@ async fn call(server: &str, request: String) -> io::Result<String> {
 
 type Call<'a> = Pin<Box<dyn Future<Output = io::Result<String>> + 'a>>;
 
-/// Sends `request` to every server and returns the first answers of a
-/// majority.
-async fn quorum(servers: &[String], request: &str) -> io::Result<Vec<String>> {
+/// Sends `request` to every server and returns the first valid answers of a
+/// majority. Only an answer `valid` accepts counts: a server that crashed
+/// mid-request closes the connection, and its empty answer acknowledges
+/// nothing.
+async fn quorum(
+    servers: &[String],
+    request: &str,
+    valid: impl Fn(&str) -> bool,
+) -> io::Result<Vec<String>> {
     let need = servers.len() / 2 + 1;
     let mut calls: Vec<Option<Call<'_>>> = servers
         .iter()
@@ -216,7 +225,9 @@ async fn quorum(servers: &[String], request: &str) -> io::Result<Vec<String>> {
                 && let Poll::Ready(res) = call.as_mut().poll(task)
             {
                 *slot = None;
-                if let Ok(answer) = res {
+                if let Ok(answer) = res
+                    && valid(&answer)
+                {
                     answers.borrow_mut().push(answer);
                 }
             }
@@ -235,22 +246,24 @@ async fn quorum(servers: &[String], request: &str) -> io::Result<Vec<String>> {
 
 /// The newest value a majority holds.
 async fn newest(servers: &[String]) -> io::Result<Tagged> {
-    let answers = quorum(servers, "get").await?;
+    let answers = quorum(servers, "get", |a| parse_val(a).is_some()).await?;
     answers
         .iter()
-        .filter_map(
-            |a| match a.split_whitespace().collect::<Vec<_>>().as_slice() {
-                ["val", rest @ ..] => Tagged::parse(rest),
-                _ => None,
-            },
-        )
+        .filter_map(|a| parse_val(a))
         .max()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
 }
 
+fn parse_val(answer: &str) -> Option<Tagged> {
+    match answer.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["val", rest @ ..] => Tagged::parse(rest),
+        _ => None,
+    }
+}
+
 async fn store(servers: &[String], value: Tagged) -> io::Result<()> {
     let request = format!("set {} {} {}", value.version, value.writer, value.value);
-    quorum(servers, &request).await.map(drop)
+    quorum(servers, &request, |a| a == "ok").await.map(drop)
 }
 
 /// Reads the register through `servers`: `None` while nothing was written.

@@ -70,3 +70,5 @@ compio-sim: `the_register_is_linearizable_under_faults` failed with seed 0
 ```
 
 Replay with `just sim-replay 0 the_register` under `--cfg compio_sim`. To see the checker catch a bug, change `quorum` in the example to wait for one answer instead of a majority: seed 0 fails at once.
+
+The sweep found two real bugs in the first version of the example, both fixed in the code: a restarted server served a value it read back from the page cache without syncing it first, so an acknowledgement built on it could be lost on a power loss; and a client counted the empty reply of a server that crashed mid-request as an acknowledgement. Look for the same two mistakes in your own system.

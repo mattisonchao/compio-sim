@@ -13,8 +13,9 @@ categories = ["asynchronous", "development-tools::testing"]
 [workspace.dependencies]
 compio-sim = { path = "./compio-sim", version = "0.1.0" }
 compio-sim-macros = { path = "./compio-sim-macros", version = "0.1.0" }
-# The fork's `dst` branch: upstream master plus the simulation hooks.
-compio = { git = "https://github.com/mattisonchao/compio", rev = "9972bf54c3f19a255d48d6c6fdca39a6f2675077", default-features = false }
+# The fork's `sim/driver` branch (local clone), for read_dir and file locks.
+# TODO: back to a `dst` revision once they are merged there.
+compio = { path = "../cf-driver/compio", default-features = false }
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }

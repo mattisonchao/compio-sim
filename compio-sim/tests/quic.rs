@@ -1,0 +1,321 @@
+//! QUIC with compio-quic on the simulated network, with `--cfg compio_sim`.
+#![cfg(all(compio_sim, target_os = "linux"))]
+
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+
+use compio::{
+    bytes::Bytes,
+    io::AsyncWriteExt,
+    net::UdpSocket,
+    quic::{
+        ClientBuilder, ClientConfig, ConnectionError, Endpoint, EndpointConfig, ServerBuilder,
+        ServerConfig, TimeSource, TransportConfig, VarInt,
+    },
+};
+use compio_sim::{
+    Builder, Sim,
+    runner::{Config, Test},
+};
+
+const SERVER: &str = "10.0.0.2:4433";
+const CLIENT: &str = "10.0.0.1:0";
+
+fn server_addr() -> SocketAddr {
+    SERVER.parse().unwrap()
+}
+
+/// A server and a client configuration that trust a certificate made for this
+/// run, so no key is ever stored.
+///
+/// The key is Ed25519: its signatures always take 64 bytes, while an ECDSA
+/// signature's length varies with its random nonce. TLS draws its randomness
+/// outside the simulation, so with ECDSA the handshake's packet sizes, and
+/// with them the timing, could differ between two runs of a seed.
+fn configs(transport: Option<TransportConfig>, alpn: &[&str]) -> (ServerConfig, ClientConfig) {
+    let signing_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
+        .unwrap()
+        .self_signed(&signing_key)
+        .unwrap();
+    let cert = cert.der().clone();
+    let key = signing_key.serialize_der().try_into().unwrap();
+    let mut server = ServerBuilder::new_with_single_cert(vec![cert.clone()], key)
+        .unwrap()
+        .with_alpn_protocols(alpn)
+        .build();
+    server.time_source(Arc::new(VirtualSystemTime));
+    let mut client = ClientBuilder::new_with_empty_roots()
+        .with_custom_certificate(cert)
+        .unwrap()
+        .with_no_crls()
+        .with_alpn_protocols(alpn)
+        .build();
+    if let Some(transport) = transport {
+        let transport = Arc::new(transport);
+        server.transport_config(transport.clone());
+        client.transport_config(transport);
+    }
+    (server, client)
+}
+
+/// Wall-clock time for quinn's address-validation tokens: a fixed date plus
+/// the virtual time elapsed, instead of the real clock.
+struct VirtualSystemTime;
+
+impl TimeSource for VirtualSystemTime {
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000) + compio_sim::time::elapsed()
+    }
+}
+
+/// An endpoint on a simulated UDP socket, with quinn-proto's generator seeded
+/// from the simulation.
+async fn endpoint(addr: &str, server: Option<ServerConfig>) -> Endpoint {
+    let mut seed = [0; 32];
+    compio_sim::rand::fill(&mut seed);
+    let mut config = EndpointConfig::default();
+    config.rng_seed(Some(seed));
+    let socket = UdpSocket::bind(addr).await.unwrap();
+    Endpoint::new(socket, config, server, None).unwrap()
+}
+
+fn random_bytes(len: usize) -> Vec<u8> {
+    let mut data = vec![0; len];
+    compio_sim::rand::fill(&mut data);
+    data
+}
+
+/// A client and a server on two hosts complete a handshake, echo a
+/// bidirectional stream, pass a unidirectional stream and a datagram, and
+/// close cleanly.
+#[compio_sim::test]
+async fn streams_and_datagrams() {
+    let (server_config, client_config) = configs(None, &[]);
+    let server = endpoint(SERVER, Some(server_config)).await;
+    let client = endpoint(CLIENT, None).await;
+    let client_addr = client.local_addr().unwrap();
+
+    let bi_data = random_bytes(200_000);
+    let uni_data = random_bytes(50_000);
+
+    let expected_uni = uni_data.clone();
+    let server_task = compio::runtime::spawn(async move {
+        let conn = server.wait_incoming().await.unwrap().await.unwrap();
+        assert_eq!(conn.remote_address(), client_addr);
+
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let (n, buf) = recv.read_to_end(Vec::new()).await.unwrap();
+        assert_eq!(n, 200_000);
+        send.write_all(buf).await.unwrap();
+        send.finish().unwrap();
+
+        let mut uni = conn.accept_uni().await.unwrap();
+        let (_, buf) = uni.read_to_end(Vec::new()).await.unwrap();
+        assert_eq!(buf, expected_uni);
+
+        let datagram = conn.recv_datagram().await.unwrap();
+        conn.send_datagram(datagram).unwrap();
+
+        match conn.closed().await {
+            ConnectionError::ApplicationClosed(close) => {
+                assert_eq!(close.error_code, VarInt::from_u32(7));
+                assert_eq!(&close.reason[..], b"done");
+            }
+            e => panic!("unexpected close: {e:?}"),
+        }
+        // Streams keep the connection, and with it the socket, open.
+        drop((send, recv, uni, conn));
+        server.shutdown().await.unwrap();
+    });
+
+    let conn = client
+        .connect(server_addr(), "localhost", Some(client_config))
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(conn.remote_address(), server_addr());
+
+    let (mut send, mut recv) = conn.open_bi().unwrap();
+    send.write_all(bi_data.clone()).await.unwrap();
+    send.finish().unwrap();
+    let (_, echoed) = recv.read_to_end(Vec::new()).await.unwrap();
+    assert!(echoed == bi_data, "the echo differs");
+
+    let mut uni = conn.open_uni().unwrap();
+    uni.write_all(uni_data).await.unwrap();
+    uni.finish().unwrap();
+    // The peer reads the whole stream before it acknowledges the finish.
+    uni.stopped().await.unwrap();
+
+    conn.send_datagram(Bytes::from_static(b"ping")).unwrap();
+    assert_eq!(&conn.recv_datagram().await.unwrap()[..], b"ping");
+
+    conn.close(VarInt::from_u32(7), b"done");
+    drop((send, recv, uni, conn));
+    client.shutdown().await.unwrap();
+    server_task.await.unwrap();
+}
+
+/// An idle connection times out after the configured virtual time.
+#[compio_sim::test]
+async fn idle_timeout_in_virtual_time() {
+    const IDLE: Duration = Duration::from_secs(30);
+
+    let mut transport = TransportConfig::default();
+    transport.max_idle_timeout(Some(IDLE.try_into().unwrap()));
+    let (server_config, client_config) = configs(Some(transport), &[]);
+    let server = endpoint(SERVER, Some(server_config)).await;
+    let client = endpoint(CLIENT, None).await;
+
+    let server_task = compio::runtime::spawn(async move {
+        let conn = server.wait_incoming().await.unwrap().await.unwrap();
+        let err = conn.closed().await;
+        drop(conn);
+        server.shutdown().await.unwrap();
+        err
+    });
+
+    let conn = client
+        .connect(server_addr(), "localhost", Some(client_config))
+        .unwrap()
+        .await
+        .unwrap();
+    let connected = compio_sim::time::elapsed();
+    assert_eq!(conn.closed().await, ConnectionError::TimedOut);
+    let idle = compio_sim::time::elapsed() - connected;
+    // The timer starts at the last packet, which can be a little after the
+    // handshake completes on this side.
+    assert!(idle >= IDLE - Duration::from_millis(100), "{idle:?}");
+    assert!(idle < IDLE + Duration::from_secs(1), "{idle:?}");
+    assert_eq!(server_task.await.unwrap(), ConnectionError::TimedOut);
+    drop(conn);
+    client.shutdown().await.unwrap();
+}
+
+/// A stream crosses a network that loses one datagram in ten: QUIC detects
+/// the losses and sends the data again.
+#[test]
+fn streams_survive_udp_loss() {
+    struct Lossy;
+
+    impl Test for Lossy {
+        fn configure(&self, builder: &mut Builder) {
+            builder.udp_loss(0.1);
+        }
+
+        fn run(&self, sim: &mut Sim) -> Result<(), compio_sim::Error> {
+            sim.block_on(lossy_echo())
+        }
+    }
+
+    Config::from_env().run_test("streams_survive_udp_loss", &Lossy);
+}
+
+async fn lossy_echo() {
+    let (server_config, client_config) = configs(None, &[]);
+    let server = endpoint(SERVER, Some(server_config)).await;
+    let client = endpoint(CLIENT, None).await;
+    let data = random_bytes(300_000);
+
+    let server_task = compio::runtime::spawn(async move {
+        let conn = server.wait_incoming().await.unwrap().await.unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let (_, buf) = recv.read_to_end(Vec::new()).await.unwrap();
+        send.write_all(buf).await.unwrap();
+        send.finish().unwrap();
+        // With loss, the close may never arrive: the idle timeout ends the
+        // connection then.
+        conn.closed().await;
+        drop((send, recv, conn));
+        server.shutdown().await.unwrap();
+    });
+
+    let conn = client
+        .connect(server_addr(), "localhost", Some(client_config))
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut send, mut recv) = conn.open_bi().unwrap();
+    send.write_all(data.clone()).await.unwrap();
+    send.finish().unwrap();
+    let (_, echoed) = recv.read_to_end(Vec::new()).await.unwrap();
+    assert!(echoed == data, "the echo differs");
+    assert!(
+        conn.stats().path.lost_packets > 0,
+        "no packet was lost: {:?}",
+        conn.stats().path
+    );
+
+    conn.close(VarInt::from_u32(0), b"");
+    drop((send, recv, conn));
+    client.shutdown().await.unwrap();
+    server_task.await.unwrap();
+}
+
+/// An HTTP/3 request and response over compio-quic's `h3` support.
+#[compio_sim::test]
+async fn http3_request() {
+    use compio::{bytes::Buf, quic::h3};
+
+    let (server_config, client_config) = configs(None, &["h3"]);
+    let server = endpoint(SERVER, Some(server_config)).await;
+    let client = endpoint(CLIENT, None).await;
+
+    let server_task = compio::runtime::spawn(async move {
+        let conn = server.wait_incoming().await.unwrap().await.unwrap();
+        let mut h3_conn = h3::server::builder().build::<_, Bytes>(conn).await.unwrap();
+        let resolver = h3_conn.accept().await.unwrap().unwrap();
+        let (request, mut stream) = resolver.resolve_request().await.unwrap();
+        assert_eq!(request.uri().path(), "/hello");
+        stream
+            .send_response(http::Response::builder().status(200).body(()).unwrap())
+            .await
+            .unwrap();
+        stream
+            .send_data(Bytes::from_static(b"hello over h3"))
+            .await
+            .unwrap();
+        stream.finish().await.unwrap();
+        // The client closes the connection, without an error, once it has the
+        // response.
+        match h3_conn.accept().await {
+            Ok(None) => {}
+            Err(e) => assert!(e.is_h3_no_error(), "{e:?}"),
+            Ok(Some(_)) => panic!("unexpected second request"),
+        }
+        drop((stream, h3_conn));
+        server.shutdown().await.unwrap();
+    });
+
+    let conn = client
+        .connect(server_addr(), "localhost", Some(client_config))
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut driver, mut send_request) = h3::client::new(conn).await.unwrap();
+    let driver = compio::runtime::spawn(async move { driver.wait_idle().await });
+
+    let request = http::Request::get("https://localhost/hello")
+        .body(())
+        .unwrap();
+    let mut stream = send_request.send_request(request).await.unwrap();
+    stream.finish().await.unwrap();
+    let response = stream.recv_response().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let mut body = Vec::new();
+    while let Some(mut chunk) = stream.recv_data().await.unwrap() {
+        let len = chunk.remaining();
+        body.extend_from_slice(&chunk.copy_to_bytes(len));
+    }
+    assert_eq!(body, b"hello over h3");
+
+    // Dropping the last request sender closes the connection gracefully.
+    drop((stream, send_request));
+    driver.await.unwrap();
+    client.shutdown().await.unwrap();
+    server_task.await.unwrap();
+}

@@ -27,7 +27,9 @@ io-uring = ["compio/io-uring"]
 polling = ["compio/polling"]
 
 [dev-dependencies]
-compio = { workspace = true, features = ["net", "fs", "time"] }
+compio = { workspace = true, features = ["net", "fs", "time", "quic", "h3", "rustls", "bytes"] }
+http.workspace = true
+rcgen.workspace = true
 
 [lints]
 workspace = true

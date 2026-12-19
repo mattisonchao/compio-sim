@@ -19,6 +19,8 @@ proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
 libc = "0.2"
+http = "1"
+rcgen = { version = "0.14.1", default-features = false, features = ["aws_lc_rs"] }
 socket2 = "0.6"
 thiserror = "2"
 

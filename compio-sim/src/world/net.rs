@@ -369,6 +369,8 @@ pub(crate) struct Net {
     addrs: BTreeMap<Host, (Ipv4Addr, Ipv6Addr)>,
     machines: BTreeMap<IpAddr, Host>,
     hosts: BTreeMap<String, Vec<IpAddr>>,
+    // A running hash of every datagram sent on the network, in order.
+    datagram_digest: u64,
 }
 
 impl Net {
@@ -400,6 +402,23 @@ impl Net {
             }
             _ => from,
         }
+    }
+
+    /// A hash of the payload of every UDP datagram sent so far, in order,
+    /// lost ones included.
+    pub(crate) fn datagram_digest(&self) -> u64 {
+        self.datagram_digest
+    }
+
+    fn digest_datagram(&mut self, data: &[u8]) {
+        // FNV-1a over the bytes, then the length, so that a split payload
+        // hashes differently.
+        let mut h = self.datagram_digest ^ 0xcbf2_9ce4_8422_2325;
+        for &b in data {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h = (h ^ data.len() as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        self.datagram_digest = h;
     }
 
     pub(crate) fn add_host(&mut self, name: &str, ip: IpAddr) {
@@ -992,6 +1011,9 @@ fn transmit_from(st: &mut State, unix: bool, after: Duration, packet: Packet) ->
     if unix {
         arrive(st, packet);
         return st.now;
+    }
+    if let Packet::Datagram { data, .. } = &packet {
+        st.net.digest_datagram(data);
     }
     // TODO(faults): drop, duplicate or hold packets here. Only UDP loss is
     // modelled so far.

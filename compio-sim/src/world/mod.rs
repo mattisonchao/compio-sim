@@ -472,6 +472,11 @@ impl World {
     }
 
     /// Virtual time until the next event, if any.
+    /// See [`net::Net::datagram_digest`].
+    pub(crate) fn datagram_digest(&self) -> u64 {
+        self.state.borrow().net.datagram_digest()
+    }
+
     pub(crate) fn next_event_in(&self) -> Option<Duration> {
         self.with_state(|st| {
             st.events

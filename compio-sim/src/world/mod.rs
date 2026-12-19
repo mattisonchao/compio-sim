@@ -12,7 +12,7 @@
 mod cmsg;
 pub(crate) mod disk;
 pub(crate) mod fs;
-mod net;
+pub(crate) mod net;
 
 use std::{
     cell::{Cell, RefCell},
@@ -249,8 +249,14 @@ impl State {
     /// Whether a UDP datagram is lost. Draws only when loss is configured, so
     /// that the latencies of a seed stay the same without it.
     fn lose_datagram(&mut self) -> bool {
-        let p = self.config.udp_loss;
-        p > 0.0 && ((self.shared.draw(Stream::Net) >> 11) as f64) * (1.0 / (1u64 << 53) as f64) < p
+        let p = self.net.faults.udp_loss.unwrap_or(self.config.udp_loss);
+        self.chance(Stream::Net, p)
+    }
+
+    /// Draws `true` with probability `p`. Draws nothing when `p` is zero, so
+    /// that a fault that is off leaves the rest of a seed's draws alone.
+    pub(crate) fn chance(&mut self, stream: Stream, p: f64) -> bool {
+        p > 0.0 && ((self.shared.draw(stream) >> 11) as f64) * (1.0 / (1u64 << 53) as f64) < p
     }
 
     fn net_delay(&mut self) -> Duration {

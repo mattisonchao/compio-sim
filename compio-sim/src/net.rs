@@ -3,10 +3,33 @@
 //! compio's sockets talk to an in-memory network: TCP and Unix streams and
 //! UDP datagrams between the sockets of the simulation, each packet delayed
 //! by a random latency drawn from the seed.
+//!
+//! The functions here also inject network faults between [`Group`]s of
+//! machines. A fault acts on packets as they are sent; packets already on
+//! their way arrive as planned.
+//!
+//! ```no_run
+//! use std::time::Duration;
+//!
+//! use compio_sim::{machine, net};
+//!
+//! # compio_sim::Builder::new().build().unwrap().block_on(async {
+//! let dc = machine::add_datacenter();
+//! let (a, b, c) = (machine::add("a", dc), machine::add("b", dc), machine::add("c", dc));
+//! // Cut `a` off from `b` and `c`; TCP data waits, datagrams are lost.
+//! net::partition(a, [b, c]);
+//! compio::time::sleep(Duration::from_secs(5)).await;
+//! net::heal_all();
+//! # }).unwrap();
+//! ```
 
-use std::net::IpAddr;
+use std::{collections::BTreeSet, net::IpAddr, time::Duration};
 
-use crate::context;
+use crate::{
+    context,
+    machine::{Datacenter, Machine},
+    world::{Host, State, net as world},
+};
 
 /// Registers `ip` as an address of the host `name` for name resolution, as an
 /// entry in `/etc/hosts` would. `localhost` resolves to `127.0.0.1` unless
@@ -16,5 +39,222 @@ use crate::context;
 ///
 /// Panics when called outside a simulation.
 pub fn add_host(name: &str, ip: IpAddr) {
-    context::with(|shared| shared.world().with_state(|st| st.net.add_host(name, ip)));
+    with(|st| st.net.add_host(name, ip));
+}
+
+/// A set of machines that network faults apply to: machines, whole
+/// datacenters, and the code outside any process.
+///
+/// Converts from a [`Machine`], a [`Datacenter`], and arrays, slices and
+/// vectors of machines.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Group {
+    machines: BTreeSet<Machine>,
+    datacenters: BTreeSet<Datacenter>,
+    outside: bool,
+    all: bool,
+}
+
+impl Group {
+    /// The code outside any process: the test body and the workloads that
+    /// run on it.
+    pub fn outside() -> Self {
+        Self {
+            outside: true,
+            ..Self::default()
+        }
+    }
+
+    /// Every machine, those added later included, and the code outside any
+    /// process.
+    pub fn all() -> Self {
+        Self {
+            outside: true,
+            all: true,
+            ..Self::default()
+        }
+    }
+
+    /// This group and `other`.
+    pub fn and(mut self, other: impl Into<Group>) -> Self {
+        let other = other.into();
+        self.machines.extend(other.machines);
+        self.datacenters.extend(other.datacenters);
+        self.outside |= other.outside;
+        self.all |= other.all;
+        self
+    }
+
+    fn hosts(&self) -> BTreeSet<Host> {
+        context::with(|shared| {
+            let mut machines = self.machines.clone();
+            for dc in &self.datacenters {
+                machines.extend(shared.cluster.borrow().machines_of(*dc));
+            }
+            let mut hosts: BTreeSet<Host> = machines.into_iter().map(Host::of).collect();
+            if self.all {
+                shared
+                    .world()
+                    .with_state(|st| hosts.extend(st.net.machine_hosts()));
+            }
+            if self.outside {
+                hosts.insert(Host::ROOT);
+            }
+            hosts
+        })
+    }
+}
+
+impl From<Machine> for Group {
+    fn from(machine: Machine) -> Self {
+        Self {
+            machines: [machine].into(),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<Datacenter> for Group {
+    fn from(datacenter: Datacenter) -> Self {
+        Self {
+            datacenters: [datacenter].into(),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<&[Machine]> for Group {
+    fn from(machines: &[Machine]) -> Self {
+        Self {
+            machines: machines.iter().copied().collect(),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<Vec<Machine>> for Group {
+    fn from(machines: Vec<Machine>) -> Self {
+        machines.as_slice().into()
+    }
+}
+
+impl<const N: usize> From<[Machine; N]> for Group {
+    fn from(machines: [Machine; N]) -> Self {
+        machines.as_slice().into()
+    }
+}
+
+fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+    context::with(|shared| shared.world().with_state(f))
+}
+
+/// Cuts the network between `a` and `b`, both ways.
+///
+/// TCP packets wait, as retransmissions would, and arrive in order once
+/// the partition [heals](heal); a connect waits too. Datagrams are lost.
+/// Machines within `a`, or within `b`, still reach each other.
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn partition(a: impl Into<Group>, b: impl Into<Group>) {
+    let (a, b) = (a.into().hosts(), b.into().hosts());
+    with(|st| world::partition(st, &a, &b, true));
+}
+
+/// Cuts the network from `from` to `to` only: `to` still reaches `from`.
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn partition_oneway(from: impl Into<Group>, to: impl Into<Group>) {
+    let (from, to) = (from.into().hosts(), to.into().hosts());
+    with(|st| world::partition(st, &from, &to, false));
+}
+
+/// Restores the network between `a` and `b`, both ways. What the partition
+/// held is sent, in order.
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn heal(a: impl Into<Group>, b: impl Into<Group>) {
+    let (a, b) = (a.into().hosts(), b.into().hosts());
+    with(|st| world::heal(st, &a, &b));
+}
+
+/// Removes every network fault: partitions heal, clogs and extra latency
+/// end, and datagrams are no longer duplicated or reordered, and lost only
+/// as [`Builder::udp_loss`](crate::Builder::udp_loss) set.
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn heal_all() {
+    with(world::heal_all);
+}
+
+/// Holds what is sent between `a` and `b`, both ways, for `duration`: it
+/// arrives once the clog is over, in order.
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn clog(a: impl Into<Group>, b: impl Into<Group>, duration: Duration) {
+    let (a, b) = (a.into().hosts(), b.into().hosts());
+    let until = crate::time::elapsed() + duration;
+    with(|st| world::clog(st, &a, &b, until));
+}
+
+/// Adds `extra` latency to every packet between `a` and `b`, both ways,
+/// until [`heal_all`]. Zero removes it.
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn add_latency(a: impl Into<Group>, b: impl Into<Group>, extra: Duration) {
+    let (a, b) = (a.into().hosts(), b.into().hosts());
+    with(|st| world::add_latency(st, &a, &b, extra));
+}
+
+/// Resets every TCP connection between `a` and `b`: both ends fail their
+/// next read with `ECONNRESET`, and the bytes they had not read are lost.
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn reset(a: impl Into<Group>, b: impl Into<Group>) {
+    let (a, b) = (a.into().hosts(), b.into().hosts());
+    with(|st| world::reset(st, &a, &b));
+}
+
+/// Loses each UDP datagram with probability `p` from now on, in place of
+/// [`Builder::udp_loss`](crate::Builder::udp_loss) until [`heal_all`].
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn set_udp_loss(p: f64) {
+    with(|st| st.net.faults.udp_loss = Some(p));
+}
+
+/// Sends each UDP datagram twice with probability `p`, the copy with a
+/// latency of its own, until [`heal_all`].
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn set_udp_duplication(p: f64) {
+    with(|st| world::set_udp_faults(st, Some(p), None));
+}
+
+/// Lets each UDP datagram, with probability `p`, keep the latency it drew
+/// instead of arriving after the datagrams its socket sent before, so that
+/// datagrams overtake each other, until [`heal_all`].
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn set_udp_reordering(p: f64) {
+    with(|st| world::set_udp_faults(st, None, Some(p)));
 }

@@ -1,0 +1,244 @@
+//! Network faults, with `--cfg compio_sim`: partitions, clogs, latency,
+//! resets and datagram duplication and reordering.
+#![cfg(all(compio_sim, target_os = "linux"))]
+
+use std::{cell::Cell, io, net::SocketAddr, rc::Rc, time::Duration};
+
+use compio::{
+    BufResult,
+    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::{TcpListener, TcpStream, UdpSocket},
+    time::{sleep, timeout},
+};
+use compio_sim::{
+    Builder, Sim, machine,
+    machine::Machine,
+    net::{self, Group},
+    process, time,
+};
+
+fn sim(seed: u64) -> Sim {
+    Builder::new().seed(seed).build().unwrap()
+}
+
+/// A machine named `echo` that echoes every TCP connection on port 80 once
+/// the client shuts down its write half, and every datagram on port 53.
+async fn echo_machine() -> Machine {
+    let dc = machine::add_datacenter();
+    let m = machine::add("echo", dc);
+    process::spawn_on(m, "echo", || async {
+        let udp = UdpSocket::bind("0.0.0.0:53").await.unwrap();
+        compio::runtime::spawn(async move {
+            loop {
+                let BufResult(res, buf) = udp.recv_from(Vec::with_capacity(64)).await;
+                let (_, from) = res.unwrap();
+                udp.send_to(buf, from).await.unwrap();
+            }
+        })
+        .detach();
+        let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+        loop {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            compio::runtime::spawn(async move {
+                let BufResult(Ok(_), buf) = conn.read_to_end(Vec::new()).await else {
+                    return;
+                };
+                let _ = conn.write_all(buf).await;
+            })
+            .detach();
+        }
+    });
+    sleep(Duration::from_millis(1)).await;
+    m
+}
+
+async fn echo_tcp(data: &'static [u8]) -> Vec<u8> {
+    let mut conn = TcpStream::connect("echo:80").await.unwrap();
+    conn.write_all(data).await.unwrap();
+    conn.shutdown().await.unwrap();
+    conn.read_to_end(Vec::new()).await.unwrap().1
+}
+
+#[test]
+fn a_partition_holds_tcp_until_it_heals() {
+    for seed in 0..4 {
+        sim(seed)
+            .block_on(async {
+                let m = echo_machine().await;
+                let mut conn = TcpStream::connect("echo:80").await.unwrap();
+                net::partition(Group::outside(), m);
+                conn.write_all(b"hello ").await.unwrap();
+                conn.write_all(b"world").await.unwrap();
+                conn.shutdown().await.unwrap();
+                let waited = timeout(Duration::from_secs(30), sleep(Duration::from_secs(60))).await;
+                assert!(waited.is_err());
+                let start = time::elapsed();
+                net::heal(m, Group::outside());
+                let (_, reply) = conn.read_to_end(Vec::new()).await.unwrap();
+                assert_eq!(reply, b"hello world");
+                assert!(time::elapsed() > start);
+
+                // A connect waits for the heal too.
+                net::partition(m, Group::outside());
+                let connect = timeout(Duration::from_secs(10), echo_tcp(b"x")).await;
+                assert!(connect.is_err(), "connected across a partition");
+                net::heal_all();
+                assert_eq!(echo_tcp(b"again").await, b"again");
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_oneway_partition_drops_datagrams_one_way() {
+    sim(0)
+        .block_on(async {
+            let m = echo_machine().await;
+            let to = SocketAddr::new(m.ip(), 53);
+            let socket = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+            // Requests reach the machine; its replies are lost.
+            net::partition_oneway(m, Group::outside());
+            socket.send_to(b"ping".to_vec(), to).await.unwrap();
+            let recv = socket.recv_from(Vec::with_capacity(8));
+            assert!(timeout(Duration::from_secs(1), recv).await.is_err());
+            net::heal_all();
+            socket.send_to(b"ping".to_vec(), to).await.unwrap();
+            let BufResult(res, buf) = socket.recv_from(Vec::with_capacity(8)).await;
+            assert_eq!((res.unwrap().1, &buf[..]), (to, &b"ping"[..]));
+
+            // The other way, requests are lost.
+            net::partition_oneway(Group::outside(), m);
+            socket.send_to(b"lost".to_vec(), to).await.unwrap();
+            net::heal_all();
+            let recv = socket.recv_from(Vec::with_capacity(8));
+            assert!(timeout(Duration::from_secs(1), recv).await.is_err());
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_clog_delays_delivery_until_it_ends() {
+    sim(0)
+        .block_on(async {
+            let m = echo_machine().await;
+            let start = time::elapsed();
+            assert_eq!(echo_tcp(b"fast").await, b"fast");
+            assert!(time::elapsed() - start < Duration::from_millis(100));
+
+            net::clog(Group::outside(), m, Duration::from_secs(10));
+            let start = time::elapsed();
+            assert_eq!(echo_tcp(b"slow").await, b"slow");
+            assert!(time::elapsed() - start >= Duration::from_secs(10));
+        })
+        .unwrap();
+}
+
+#[test]
+fn added_latency_slows_every_packet() {
+    sim(0)
+        .block_on(async {
+            let m = echo_machine().await;
+            net::add_latency(m, Group::outside(), Duration::from_secs(1));
+            let start = time::elapsed();
+            assert_eq!(echo_tcp(b"slow").await, b"slow");
+            // A handshake, the data and the reply cross the link at least
+            // four times.
+            assert!(time::elapsed() - start >= Duration::from_secs(4));
+            net::add_latency(m, Group::outside(), Duration::ZERO);
+            let start = time::elapsed();
+            echo_tcp(b"fast").await;
+            assert!(time::elapsed() - start < Duration::from_millis(100));
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_reset_fails_both_ends() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            let server_saw = Rc::new(Cell::new(None));
+            let saw = server_saw.clone();
+            process::spawn_on(m, "server", move || {
+                let saw = saw.clone();
+                async move {
+                    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                    let (mut conn, _) = listener.accept().await.unwrap();
+                    let BufResult(res, _) = conn.read_to_end(Vec::new()).await;
+                    saw.set(Some(res.unwrap_err().kind()));
+                }
+            });
+            sleep(Duration::from_millis(1)).await;
+            let mut conn = TcpStream::connect("server:80").await.unwrap();
+            conn.write_all(b"unread").await.unwrap();
+            sleep(Duration::from_millis(100)).await;
+            net::reset(m, Group::outside());
+            let BufResult(res, _) = conn.read_to_end(Vec::new()).await;
+            assert_eq!(res.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+            sleep(Duration::from_millis(1)).await;
+            assert_eq!(server_saw.get(), Some(io::ErrorKind::ConnectionReset));
+        })
+        .unwrap();
+}
+
+#[test]
+fn datagrams_can_be_duplicated() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("m", dc);
+            let got = Rc::new(Cell::new(0));
+            let counter = got.clone();
+            process::spawn_on(m, "sink", move || {
+                let got = counter.clone();
+                async move {
+                    let socket = UdpSocket::bind("0.0.0.0:53").await.unwrap();
+                    loop {
+                        let BufResult(res, _) = socket.recv_from(Vec::with_capacity(8)).await;
+                        res.unwrap();
+                        got.set(got.get() + 1);
+                    }
+                }
+            });
+            sleep(Duration::from_millis(1)).await;
+            let socket = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+            net::set_udp_duplication(1.0);
+            socket
+                .send_to(b"twice".to_vec(), SocketAddr::new(m.ip(), 53))
+                .await
+                .unwrap();
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(got.get(), 2);
+        })
+        .unwrap();
+}
+
+#[test]
+fn datagrams_can_be_reordered() {
+    let mut reordered = false;
+    for seed in 0..8 {
+        reordered |= sim(seed)
+            .block_on(async {
+                let m = echo_machine().await;
+                let socket = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+                net::set_udp_reordering(0.5);
+                let to = SocketAddr::new(m.ip(), 53);
+                for i in 0..20u8 {
+                    socket.send_to(vec![i], to).await.unwrap();
+                }
+                let mut order = Vec::new();
+                for _ in 0..20 {
+                    let BufResult(res, buf) = socket.recv_from(Vec::with_capacity(1)).await;
+                    res.unwrap();
+                    order.push(buf[0]);
+                }
+                let mut sorted = order.clone();
+                sorted.sort();
+                assert_eq!(sorted, (0..20).collect::<Vec<_>>(), "a datagram was lost");
+                order != sorted
+            })
+            .unwrap();
+    }
+    assert!(reordered, "no seed reordered a datagram");
+}

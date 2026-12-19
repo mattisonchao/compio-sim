@@ -6,11 +6,12 @@
 //! sockets that pass packets with a random one-way delay. A
 //! stream keeps its bytes in order; datagrams may overtake each other.
 //!
-//! TODO(faults): stream loss, duplication, reordering, partitions and
-//! clogging hook in at `transmit`; only UDP loss exists so far.
+//! Faults act on links, one direction each, as packets are sent: partitions
+//! (which hold stream packets and drop datagrams), clogs, extra latency,
+//! connection resets, and datagram loss, duplication and reordering.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr},
     path::PathBuf,
@@ -383,6 +384,7 @@ pub(crate) struct Net {
     hosts: BTreeMap<String, Vec<IpAddr>>,
     // A running hash of every datagram sent on the network, in order.
     datagram_digest: u64,
+    pub(crate) faults: Faults,
 }
 
 impl Net {
@@ -392,6 +394,11 @@ impl Net {
         self.addrs.insert(host, (v4, v6));
         self.machines.insert(IpAddr::V4(v4), host);
         self.machines.insert(IpAddr::V6(v6), host);
+    }
+
+    /// Every machine host.
+    pub(crate) fn machine_hosts(&self) -> impl Iterator<Item = Host> + '_ {
+        self.addrs.keys().copied()
     }
 
     /// The address `host` sends from to other machines.
@@ -819,26 +826,27 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
             // Connections nobody accepted are reset.
             for (conn, _) in queue {
                 if let Some(Object::Socket(s)) = st.remove_object(conn) {
-                    close_stream(st, unix, s.state, true);
+                    close_stream(st, socket.host, unix, s.state, true);
                 }
             }
         }
-        state @ SocketState::Stream(_) => close_stream(st, unix, state, false),
+        state @ SocketState::Stream(_) => close_stream(st, socket.host, unix, state, false),
         _ => {}
     }
 }
 
-fn close_stream(st: &mut State, unix: bool, state: SocketState, force_reset: bool) {
+fn close_stream(st: &mut State, src: Host, unix: bool, state: SocketState, force_reset: bool) {
     let SocketState::Stream(stream) = state else {
         return;
     };
     let Some(peer) = stream.peer else { return };
     // Closing with unread data resets the connection, as Linux does.
     if force_reset || !stream.inbox.is_empty() {
-        transmit_from(st, unix, stream.last_arrival, Packet::Rst { to: peer });
+        transmit_from(st, src, unix, stream.last_arrival, Packet::Rst { to: peer });
     } else {
         transmit_from(
             st,
+            src,
             unix,
             stream.last_arrival,
             Packet::Fin {
@@ -1046,11 +1054,12 @@ fn flow_hash(from: &Addr) -> u64 {
         })
 }
 
-/// Send a packet from socket `from`. Its packets arrive in the order they were
-/// sent, as on a loopback path. TODO(faults): reordering.
+/// Send a packet from socket `from`. A stream's packets arrive in the order
+/// they were sent; so do a socket's datagrams, unless reordering is on.
 fn transmit(st: &mut State, from: SimHandle, packet: Packet) {
-    let (unix, after) = match st.objects.get(&from) {
+    let (src, unix, after) = match st.objects.get(&from) {
         Some(Object::Socket(s)) => (
+            s.host,
             s.is_unix(),
             match &s.state {
                 SocketState::Stream(x) => x.last_arrival,
@@ -1058,9 +1067,9 @@ fn transmit(st: &mut State, from: SimHandle, packet: Packet) {
                 _ => Duration::ZERO,
             },
         ),
-        _ => (false, Duration::ZERO),
+        _ => (st.host, false, Duration::ZERO),
     };
-    let at = transmit_from(st, unix, after, packet);
+    let at = transmit_from(st, src, unix, after, packet);
     match st.socket_mut(from).map(|s| &mut s.state) {
         Ok(SocketState::Stream(s)) => s.last_arrival = at,
         Ok(SocketState::Dgram(d)) => d.last_arrival = at,
@@ -1072,9 +1081,33 @@ fn is_unix(st: &State, h: SimHandle) -> bool {
     st.socket(h).is_ok_and(Socket::is_unix)
 }
 
-/// Send a packet that arrives no earlier than `after`. A Unix socket packet
-/// is local to the kernel: it arrives at once.
-fn transmit_from(st: &mut State, unix: bool, after: Duration, packet: Packet) -> Duration {
+/// The host a packet is for, if its socket still exists.
+fn dest_host(st: &State, packet: &Packet) -> Option<Host> {
+    match packet {
+        Packet::Syn { to_host, .. } | Packet::Datagram { to_host, .. } => Some(*to_host),
+        Packet::SynAck { client: to, .. }
+        | Packet::Data { to, .. }
+        | Packet::Fin { to, .. }
+        | Packet::Rst { to } => st.socket(*to).ok().map(|s| s.host),
+    }
+}
+
+/// Send a packet from host `src` that arrives no earlier than `after`, and
+/// return when it arrives (`after` if it does not). A Unix socket packet is
+/// local to the kernel: it arrives at once.
+///
+/// The faults of the link apply here, to packets as they are sent: a
+/// partition holds stream packets until it heals and drops datagrams; a
+/// clogged link delays delivery until the clog ends; extra latency adds to
+/// the drawn one; datagrams may be lost, duplicated or reordered. Packets
+/// already on their way are not affected.
+fn transmit_from(
+    st: &mut State,
+    src: Host,
+    unix: bool,
+    after: Duration,
+    packet: Packet,
+) -> Duration {
     if unix {
         arrive(st, packet);
         return st.now;
@@ -1082,15 +1115,209 @@ fn transmit_from(st: &mut State, unix: bool, after: Duration, packet: Packet) ->
     if let Packet::Datagram { data, .. } = &packet {
         st.net.digest_datagram(data);
     }
-    // TODO(faults): drop, duplicate or hold packets here. Only UDP loss is
-    // modelled so far.
-    if matches!(packet, Packet::Datagram { .. }) && st.lose_datagram() {
+    let dst = dest_host(st, &packet).unwrap_or(src);
+    let link = (src, dst);
+    let datagram = matches!(packet, Packet::Datagram { .. });
+    if src != dst && st.net.faults.blocked.contains(&link) {
+        // TCP retransmits until the link heals; a datagram is gone.
+        if !datagram {
+            st.net.faults.held.push((link, packet));
+        }
         return after;
     }
-    let delay = st.net_delay();
-    let at = (st.now + delay).max(after);
+    if datagram && st.lose_datagram() {
+        return after;
+    }
+    let faults = &st.net.faults;
+    let extra = faults.latency.get(&link).copied().unwrap_or_default();
+    let clogged = faults.clogged.get(&link).copied().unwrap_or_default();
+    let floor = faults.floor.get(&link).copied().unwrap_or_default();
+    let (reorder, duplicate) = (faults.udp_reorder, faults.udp_duplicate);
+    let at = (st.now + st.net_delay() + extra).max(clogged).max(floor);
+    let reordered = datagram && st.chance(RandomStream::Net, reorder);
+    if datagram
+        && st.chance(RandomStream::Net, duplicate)
+        && let Packet::Datagram {
+            sender,
+            from,
+            to,
+            to_host,
+            data,
+            tos,
+        } = &packet
+    {
+        let copy = Packet::Datagram {
+            sender: *sender,
+            from: from.clone(),
+            to: to.clone(),
+            to_host: *to_host,
+            data: data.clone(),
+            tos: *tos,
+        };
+        let at = (st.now + st.net_delay() + extra).max(clogged).max(floor);
+        st.schedule(at, Event::Net(copy));
+    }
+    if reordered {
+        // It keeps the time it drew, ahead of or behind the socket's other
+        // datagrams, and does not hold back the ones after it.
+        st.schedule(at, Event::Net(packet));
+        return after;
+    }
+    let at = at.max(after);
     st.schedule(at, Event::Net(packet));
+    let last = st.net.faults.last.entry(link).or_default();
+    *last = (*last).max(at);
     at
+}
+
+/// Send the packets a partition held on `link`, or on every link, in the
+/// order they were sent, after everything already on its way over the link.
+fn release(st: &mut State, link: Option<(Host, Host)>) {
+    let held = std::mem::take(&mut st.net.faults.held);
+    let (now, mut keep) = (st.now, Vec::new());
+    for (l, packet) in held {
+        if link.is_some_and(|link| link != l) || st.net.faults.blocked.contains(&l) {
+            keep.push((l, packet));
+            continue;
+        }
+        let faults = &mut st.net.faults;
+        let at = faults.last.get(&l).copied().unwrap_or_default().max(now);
+        faults.floor.insert(l, at);
+        faults.last.insert(l, at);
+        st.schedule(at, Event::Net(packet));
+    }
+    st.net.faults.held.extend(keep);
+}
+
+/// The faults on the links between hosts. A link is one direction.
+#[derive(Default)]
+pub(crate) struct Faults {
+    blocked: BTreeSet<(Host, Host)>,
+    clogged: BTreeMap<(Host, Host), Duration>,
+    latency: BTreeMap<(Host, Host), Duration>,
+    // Stream packets a partition holds, in the order they were sent.
+    held: Vec<((Host, Host), Packet)>,
+    // When the last packet sent over a link arrives, and the earliest any
+    // new one may: after the packets released by a heal.
+    last: BTreeMap<(Host, Host), Duration>,
+    floor: BTreeMap<(Host, Host), Duration>,
+    pub(crate) udp_loss: Option<f64>,
+    udp_duplicate: f64,
+    udp_reorder: f64,
+}
+
+/// Every link from a host of `a` to a different host of `b`.
+fn links<'a>(
+    a: &'a BTreeSet<Host>,
+    b: &'a BTreeSet<Host>,
+) -> impl Iterator<Item = (Host, Host)> + 'a {
+    a.iter()
+        .flat_map(move |x| b.iter().map(move |y| (*x, *y)))
+        .filter(|(x, y)| x != y)
+}
+
+/// Cut the links from `a` to `b`; with `both`, also from `b` to `a`.
+pub(crate) fn partition(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host>, both: bool) {
+    let mut cut: Vec<_> = links(a, b).collect();
+    if both {
+        cut.extend(links(b, a));
+    }
+    st.net.faults.blocked.extend(cut);
+}
+
+/// Restore the links between `a` and `b`, both ways, and send what they held.
+pub(crate) fn heal(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host>) {
+    let healed: Vec<_> = links(a, b).chain(links(b, a)).collect();
+    for link in healed {
+        if st.net.faults.blocked.remove(&link) {
+            release(st, Some(link));
+        }
+    }
+}
+
+/// Remove every network fault: partitions heal, clogs and extra latency end,
+/// and datagrams are lost as configured and never duplicated or reordered.
+pub(crate) fn heal_all(st: &mut State) {
+    let faults = &mut st.net.faults;
+    faults.blocked.clear();
+    faults.clogged.clear();
+    faults.latency.clear();
+    faults.udp_loss = None;
+    faults.udp_duplicate = 0.0;
+    faults.udp_reorder = 0.0;
+    release(st, None);
+}
+
+/// Hold what is sent between `a` and `b`, both ways, until `until`.
+pub(crate) fn clog(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host>, until: Duration) {
+    let clogged: Vec<_> = links(a, b).chain(links(b, a)).collect();
+    for link in clogged {
+        let end = st.net.faults.clogged.entry(link).or_default();
+        *end = (*end).max(until);
+    }
+}
+
+/// Add `extra` to the latency between `a` and `b`, both ways; zero removes
+/// it.
+pub(crate) fn add_latency(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host>, extra: Duration) {
+    let slowed: Vec<_> = links(a, b).chain(links(b, a)).collect();
+    for link in slowed {
+        if extra.is_zero() {
+            st.net.faults.latency.remove(&link);
+        } else {
+            st.net.faults.latency.insert(link, extra);
+        }
+    }
+}
+
+/// Set the probabilities that a datagram is duplicated or reordered.
+pub(crate) fn set_udp_faults(st: &mut State, duplicate: Option<f64>, reorder: Option<f64>) {
+    if let Some(p) = duplicate {
+        st.net.faults.udp_duplicate = p;
+    }
+    if let Some(p) = reorder {
+        st.net.faults.udp_reorder = p;
+    }
+}
+
+/// Reset every TCP connection between a host of `a` and a host of `b`: both
+/// ends fail with `ECONNRESET`, and what they had not read is lost.
+pub(crate) fn reset(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host>) {
+    let ends: Vec<(SimHandle, Host, SimHandle)> = st
+        .objects
+        .iter()
+        .filter_map(|(h, o)| match o {
+            Object::Socket(Socket {
+                host,
+                state:
+                    SocketState::Stream(Stream {
+                        peer: Some(peer), ..
+                    }),
+                ..
+            }) => Some((*h, *host, *peer)),
+            _ => None,
+        })
+        .collect();
+    for (h, host, peer) in ends {
+        let Some(peer_host) = st.socket(peer).ok().map(|s| s.host) else {
+            continue;
+        };
+        let between = (a.contains(&host) && b.contains(&peer_host))
+            || (b.contains(&host) && a.contains(&peer_host));
+        if !between || host == peer_host {
+            continue;
+        }
+        if let Some(s) = stream_mut(st, h)
+            && !s.reset
+        {
+            s.reset = true;
+            s.peer_closed = true;
+            s.inbox.clear();
+            if let Some(w) = s.reader.take() {
+                w.wake();
+            }
+        }
+    }
 }
 
 fn stream_mut(st: &mut State, h: SimHandle) -> Option<&mut Stream> {
@@ -1182,7 +1409,13 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             };
             let server = result.as_ref().ok().copied();
             let unix = matches!(to, Addr::Unix(_));
-            let at = transmit_from(st, unix, Duration::ZERO, Packet::SynAck { client, result });
+            let at = transmit_from(
+                st,
+                to_host,
+                unix,
+                Duration::ZERO,
+                Packet::SynAck { client, result },
+            );
             // What the server sends goes out after its SYN-ACK.
             if let Some(server) = server
                 && let Some(s) = stream_mut(st, server)
@@ -1229,7 +1462,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 // The client gave up or closed: reset the server side.
                 if let Ok(server) = result {
                     let unix = is_unix(st, server);
-                    transmit_from(st, unix, Duration::ZERO, Packet::Rst { to: server });
+                    let host = st.socket(server).map_or(st.host, |s| s.host);
+                    transmit_from(st, host, unix, Duration::ZERO, Packet::Rst { to: server });
                 }
             }
         },
@@ -1258,7 +1492,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 _ => {
                     // The receiver is gone: answer with a RST.
                     let unix = is_unix(st, from);
-                    transmit_from(st, unix, Duration::ZERO, Packet::Rst { to: from });
+                    let host = st.socket(from).map_or(st.host, |s| s.host);
+                    transmit_from(st, host, unix, Duration::ZERO, Packet::Rst { to: from });
                 }
             }
         }

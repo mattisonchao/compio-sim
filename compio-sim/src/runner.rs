@@ -300,3 +300,17 @@ fn env_u64(name: &str) -> Option<u64> {
 fn env_flag(name: &str) -> bool {
     env::var(name).is_ok_and(|v| !matches!(v.trim(), "" | "0" | "false"))
 }
+
+/// Runs the [`TestSpec`](crate::workload::TestSpec) that `spec` makes, once
+/// per seed, with the [`Config`] taken from the environment. This is what
+/// `#[compio_sim::test]` on a `fn() -> TestSpec` expands to.
+///
+/// # Panics
+///
+/// See [`Config::run_test`] and [`Config::from_env`].
+pub fn run_spec<F>(name: &str, spec: F)
+where
+    F: Fn() -> crate::workload::TestSpec + Sync,
+{
+    Config::from_env().run_test(name, &crate::workload::SpecTest(spec));
+}

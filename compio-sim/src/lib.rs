@@ -60,6 +60,7 @@ mod sched;
 mod sim;
 pub mod time;
 mod trace;
+pub mod workload;
 #[cfg(compio_sim)]
 mod world;
 

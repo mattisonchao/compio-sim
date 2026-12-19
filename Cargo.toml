@@ -15,7 +15,7 @@ compio-sim = { path = "./compio-sim", version = "0.1.0" }
 compio-sim-macros = { path = "./compio-sim-macros", version = "0.1.0" }
 compio-sim-buggify = { path = "./compio-sim-buggify", version = "0.1.0" }
 # The fork's `dst` branch: upstream master plus the simulation hooks.
-compio = { git = "https://github.com/mattisonchao/compio", rev = "6769f4a04dc8d16cfda8ae2cf17bb3d0863bb540", default-features = false }
+compio = { git = "https://github.com/mattisonchao/compio", rev = "b9c404234f46e9f9c71552f9a0296e421519719f", default-features = false }
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }

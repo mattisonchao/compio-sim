@@ -30,6 +30,9 @@ polling = ["compio/polling"]
 compio = { workspace = true, features = ["net", "fs", "time", "quic", "h3", "rustls", "bytes"] }
 http.workspace = true
 rcgen.workspace = true
+rand.workspace = true
+getrandom.workspace = true
+fastrand.workspace = true
 
 [lints]
 workspace = true

@@ -1,13 +1,16 @@
 //! TCP stream and listener semantics.
 
 use std::{
+    cell::Cell,
     io::ErrorKind,
     net::{Ipv4Addr, SocketAddr},
+    rc::Rc,
+    time::Duration,
 };
 
 use compio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpSocket, TcpStream},
 };
 use compio_sim_conformance::conformance;
 
@@ -103,14 +106,15 @@ conformance! {
         let (mut c, mut s) = pair().await;
         c.write_all(b"0123456789").await.0.unwrap();
         // A short buffer gets at most its capacity.
-        let compio::BufResult(n, buf) = s.read(Vec::with_capacity(4)).await;
-        assert_eq!(n.unwrap(), 4);
-        assert_eq!(buf, b"0123");
+        let compio::BufResult(first, buf) = s.read(Vec::with_capacity(4)).await;
+        let first = first.unwrap();
+        assert!((1..=4).contains(&first), "read {first}");
+        assert_eq!(&buf[..], &b"0123"[..first]);
         // A large buffer does not wait to be filled.
         let compio::BufResult(n, buf) = s.read(Vec::with_capacity(100)).await;
         let n = n.unwrap();
-        assert!((1..=6).contains(&n), "read {n}");
-        assert_eq!(&buf[..], &b"456789"[..n]);
+        assert!((1..=10 - first).contains(&n), "read {n}");
+        assert_eq!(&buf[..], &b"0123456789"[first..first + n]);
     }
 
     /// Pins: after the peer closes, buffered data is still readable, then read returns 0 (EOF) repeatedly.
@@ -191,6 +195,46 @@ conformance! {
         let (server, _) = listener.accept().await.unwrap();
         assert_eq!(server.local_addr().unwrap(), SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
         drop(client);
+    }
+
+    /// Pins: the kernel doubles a requested send or receive buffer size and reports the doubled size.
+    async fn buffer_sizes_are_doubled() {
+        let socket = TcpSocket::new_v4().await.unwrap();
+        socket.set_send_buffer_size(8192).unwrap();
+        socket.set_recv_buffer_size(16384).unwrap();
+        assert_eq!(socket.send_buffer_size().unwrap(), 16384);
+        assert_eq!(socket.recv_buffer_size().unwrap(), 32768);
+    }
+
+    /// Pins: a writer waits while the send and receive buffers are full, and finishes once the peer reads.
+    async fn write_waits_for_reader() {
+        const LEN: usize = 256 << 10;
+        // An accepted socket takes the listener's receive buffer size.
+        let listener = TcpSocket::new_v4().await.unwrap();
+        listener.set_recv_buffer_size(4096).unwrap();
+        listener.bind(SocketAddr::from(ANY_LOCAL)).await.unwrap();
+        let listener = listener.listen(16).await.unwrap();
+        let client = TcpSocket::new_v4().await.unwrap();
+        client.set_send_buffer_size(4096).unwrap();
+        let mut c = client.connect(listener.local_addr().unwrap()).await.unwrap();
+        let (mut s, _) = listener.accept().await.unwrap();
+        let done = Rc::new(Cell::new(false));
+        let writer = compio::runtime::spawn({
+            let done = done.clone();
+            async move {
+                let data: Vec<u8> = (0..=255u8).cycle().take(LEN).collect();
+                c.write_all(data).await.0.unwrap();
+                done.set(true);
+                c
+            }
+        });
+        compio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!done.get(), "the write finished with nobody reading");
+        let compio::BufResult(res, got) = s.read_exact(vec![0u8; LEN]).await;
+        res.unwrap();
+        assert!(got.iter().copied().eq((0..=255u8).cycle().take(LEN)));
+        drop(writer.await.unwrap());
+        assert!(done.get());
     }
 
     /// Pins: a listener's port can be reused for a new listener right after the old one closes.

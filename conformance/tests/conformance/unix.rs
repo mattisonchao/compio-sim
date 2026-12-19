@@ -68,17 +68,18 @@ conformance! {
         assert_eq!(s.peer_addr().unwrap().as_pathname(), None);
     }
 
-    /// Pins: bytes round-trip in order and short buffers give partial reads.
+    /// Pins: bytes round-trip in order and a short buffer gets a partial read, never more than it holds.
     async fn send_recv_partial() {
         let dir = Scratch::new();
         let (mut c, mut s) = pair(&dir).await;
         c.write_all(b"0123456789").await.0.unwrap();
         let compio::BufResult(n, buf) = s.read(Vec::with_capacity(4)).await;
-        assert_eq!(n.unwrap(), 4);
-        assert_eq!(buf, b"0123");
-        let compio::BufResult(res, buf) = s.read_exact(vec![0u8; 6]).await;
+        let n = n.unwrap();
+        assert!((1..=4).contains(&n), "read {n}");
+        assert_eq!(&buf[..], &b"0123"[..n]);
+        let compio::BufResult(res, buf) = s.read_exact(vec![0u8; 10 - n]).await;
         res.unwrap();
-        assert_eq!(buf, b"456789");
+        assert_eq!(&buf[..], &b"0123456789"[n..]);
     }
 
     /// Pins: after the peer closes, buffered data is readable and then read returns 0.

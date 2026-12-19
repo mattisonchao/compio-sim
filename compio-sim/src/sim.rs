@@ -51,6 +51,8 @@ pub struct Builder {
     escapes: Escapes,
     #[cfg(compio_sim)]
     udp_loss: f64,
+    #[cfg(compio_sim)]
+    max_read_chunk: usize,
     scheduling: Scheduling,
 }
 
@@ -71,6 +73,8 @@ impl Builder {
             escapes: Escapes::default(),
             #[cfg(compio_sim)]
             udp_loss: 0.0,
+            #[cfg(compio_sim)]
+            max_read_chunk: usize::MAX,
             scheduling: Scheduling::Random,
         }
     }
@@ -133,6 +137,18 @@ impl Builder {
         self
     }
 
+    /// Caps how many bytes one read of a simulated TCP or Unix stream returns
+    /// (`--cfg compio_sim` only). Below the cap, a read returns between one
+    /// byte and what has arrived, as much as the buffer holds; the amount
+    /// follows from the seed. Unlimited by default; zero counts as one.
+    ///
+    /// Small caps exercise code that must cope with short reads.
+    #[cfg(compio_sim)]
+    pub fn max_read_chunk(&mut self, bytes: usize) -> &mut Self {
+        self.max_read_chunk = bytes;
+        self
+    }
+
     /// Sets how runnable tasks are ordered. Defaults to
     /// [`Scheduling::Random`].
     pub fn scheduling(&mut self, scheduling: Scheduling) -> &mut Self {
@@ -162,6 +178,7 @@ impl Builder {
         let (world, context) = {
             let config = world::Config {
                 udp_loss: self.udp_loss,
+                max_read_chunk: self.max_read_chunk,
                 ..world::Config::default()
             };
             let world = Rc::new(World::new(shared.clone(), config));

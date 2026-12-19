@@ -48,6 +48,8 @@ pub(crate) struct Config {
     pub(crate) disk_latency: (Duration, Duration),
     /// Probability that a UDP datagram is lost.
     pub(crate) udp_loss: f64,
+    /// The most bytes one read of a stream returns.
+    pub(crate) max_read_chunk: usize,
 }
 
 impl Default for Config {
@@ -56,6 +58,7 @@ impl Default for Config {
             net_latency: (Duration::from_micros(50), Duration::from_millis(2)),
             disk_latency: (Duration::from_micros(10), Duration::from_micros(500)),
             udp_loss: 0.0,
+            max_read_chunk: usize::MAX,
         }
     }
 }
@@ -631,15 +634,14 @@ impl SimWorld for World {
 
     fn send_msg(
         &self,
-        _: &mut OpCx<'_>,
+        cx: &mut OpCx<'_>,
         h: SimHandle,
         bufs: &[IoSlice<'_>],
         control: &[u8],
         addr: Option<&SockAddr>,
         _: SendFlags,
     ) -> Poll<io::Result<usize>> {
-        let data: Vec<u8> = bufs.iter().flat_map(|b| b.iter().copied()).collect();
-        Poll::Ready(self.with_state(|st| net::send(st, h, data, control, addr)))
+        self.with_state(|st| net::send(st, cx, h, bufs, control, addr))
     }
 
     fn recv_msg(

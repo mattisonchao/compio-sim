@@ -12,7 +12,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    io,
+    io::{self, IoSlice},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr},
     path::PathBuf,
     task::{Poll, Waker},
@@ -125,6 +125,11 @@ struct Stream {
     reset_reported: bool,
     read_shut: bool,
     write_shut: bool,
+    // Bytes sent that the peer has not read yet: on their way or in its
+    // inbox. They fill this socket's send buffer and the peer's receive
+    // buffer; a write waits while both are full.
+    unread: usize,
+    writer: Option<Waker>,
     // When the last packet towards the peer arrives, so that bytes stay in
     // order.
     last_arrival: Duration,
@@ -249,11 +254,43 @@ impl Socket {
         {
             return Err(errno(libc::ENOPROTOOPT));
         }
-        // TODO(model): buffer sizes, linger and keepalive are stored but do
-        // not change behaviour yet.
-        self.options.insert((level, name), value.to_vec());
+        let value = match (level, name) {
+            (libc::SOL_SOCKET, libc::SO_SNDBUF | libc::SO_RCVBUF) => {
+                buffer_size(name, value)?.to_ne_bytes().to_vec()
+            }
+            // TODO(model): linger and keepalive are stored but do not change
+            // behaviour yet.
+            _ => value.to_vec(),
+        };
+        self.options.insert((level, name), value);
         Ok(())
     }
+
+    /// The size of the send (`SO_SNDBUF`) or receive (`SO_RCVBUF`) buffer.
+    fn buffer(&self, name: i32) -> usize {
+        let key = (libc::SOL_SOCKET, name);
+        self.options
+            .get(&key)
+            .cloned()
+            .or_else(|| default_option(key))
+            .and_then(|v| v.try_into().ok())
+            .map_or(0, |v| i32::from_ne_bytes(v).max(0) as usize)
+    }
+}
+
+/// The buffer size Linux keeps for a `SO_SNDBUF` or `SO_RCVBUF` request: the
+/// request capped at the system maximum, doubled for bookkeeping overhead,
+/// and no smaller than the minimum. `getsockopt` reports it.
+fn buffer_size(name: i32, value: &[u8]) -> io::Result<i32> {
+    // The defaults of `net.core.wmem_max`/`rmem_max` and the kernel's
+    // minimums.
+    const MAX: i32 = 212_992;
+    let min = if name == libc::SO_SNDBUF { 4608 } else { 2304 };
+    let requested = match value.len() {
+        4.. => i32::from_ne_bytes(value[..4].try_into().expect("four bytes")),
+        _ => return Err(errno(libc::EINVAL)),
+    };
+    Ok((requested.clamp(0, MAX) * 2).max(min))
 }
 
 /// What Linux reports for an option that was never set.
@@ -859,6 +896,49 @@ fn close_stream(st: &mut State, src: Host, unix: bool, state: SocketState, force
 
 pub(crate) fn send(
     st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+    bufs: &[IoSlice<'_>],
+    control: &[u8],
+    addr: Option<&SockAddr>,
+) -> Poll<io::Result<usize>> {
+    let mut limit = usize::MAX;
+    let len: usize = bufs.iter().map(|b| b.len()).sum();
+    let socket = st.socket(h)?;
+    if let SocketState::Stream(stream) = &socket.state
+        && !(stream.write_shut || stream.reset || (socket.is_unix() && stream.peer_closed))
+        && let Some(peer) = stream.peer
+        && len > 0
+    {
+        // The bytes fit while this socket's send buffer and the peer's
+        // receive buffer have room. Like TCP, a write does not trickle into
+        // a nearly full pair: it waits until the peer has read enough to
+        // free half of it, or all the write needs.
+        let rcvbuf = st.socket(peer).map_or_else(
+            |_| socket.buffer(libc::SO_RCVBUF),
+            |p| p.buffer(libc::SO_RCVBUF),
+        );
+        let capacity = socket.buffer(libc::SO_SNDBUF) + rcvbuf;
+        let room = capacity.saturating_sub(stream.unread);
+        if room < len.min(capacity / 2).max(1) {
+            if let Some(s) = stream_mut(st, h) {
+                s.writer = Some(cx.waker().clone());
+            }
+            return Poll::Pending;
+        }
+        limit = room;
+    }
+    // Copy only what is sent: a large write may be offered many times.
+    let mut data = Vec::with_capacity(len.min(limit));
+    for buf in bufs {
+        let take = buf.len().min(limit - data.len());
+        data.extend_from_slice(&buf[..take]);
+    }
+    Poll::Ready(send_now(st, h, data, control, addr))
+}
+
+fn send_now(
+    st: &mut State,
     h: SimHandle,
     data: Vec<u8>,
     control: &[u8],
@@ -913,6 +993,9 @@ pub(crate) fn send(
                 return Err(errno(libc::ENOTCONN));
             };
             let len = data.len();
+            if let Some(s) = stream_mut(st, h) {
+                s.unread += len;
+            }
             // TCP accepts the first write after the peer closed; the closed
             // peer answers it with a RST, which fails the writes after.
             transmit(
@@ -938,6 +1021,23 @@ pub(crate) fn recv(
     control: &mut [u8],
     flags: RecvFlags,
 ) -> Poll<io::Result<RecvMeta>> {
+    // A stream read returns some of what has arrived, as segments come in:
+    // how much is drawn from the seed.
+    let ready = match &st.socket(h)?.state {
+        SocketState::Stream(stream) => {
+            let room: usize = bufs.iter().map(|b| b.len()).sum();
+            stream
+                .inbox
+                .len()
+                .min(room)
+                .min(st.config.max_read_chunk.max(1))
+        }
+        _ => 0,
+    };
+    let limit = match ready {
+        0 | 1 => ready,
+        n => 1 + st.shared.below(RandomStream::Net, n as u64) as usize,
+    };
     let socket = st.socket_mut(h)?;
     let peek = flags.contains(RecvFlags::PEEK);
     let options = &socket.options;
@@ -945,19 +1045,19 @@ pub(crate) fn recv(
         SocketState::Stream(stream) => {
             if !stream.inbox.is_empty() {
                 let mut n = 0;
-                for buf in bufs.iter_mut() {
+                'fill: for buf in bufs.iter_mut() {
                     for b in buf.iter_mut() {
-                        match stream.inbox.get(n) {
-                            Some(v) => {
-                                *b = *v;
-                                n += 1;
-                            }
-                            None => break,
+                        if n == limit {
+                            break 'fill;
                         }
+                        *b = stream.inbox[n];
+                        n += 1;
                     }
                 }
                 if !peek {
                     stream.inbox.drain(..n);
+                    let peer = stream.peer;
+                    read_by_peer(st, peer, n);
                 }
                 return Poll::Ready(Ok(RecvMeta::new(n)));
             }
@@ -1316,7 +1416,23 @@ pub(crate) fn reset(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host>) {
             if let Some(w) = s.reader.take() {
                 w.wake();
             }
+            wake_writer(s);
         }
+    }
+}
+
+/// The receiver of `sender`'s bytes read (or dropped) `n` of them: they
+/// leave the sender's buffers, and a write waiting for room may go on.
+fn read_by_peer(st: &mut State, sender: Option<SimHandle>, n: usize) {
+    if let Some(s) = sender.and_then(|h| stream_mut(st, h)) {
+        s.unread = s.unread.saturating_sub(n);
+        wake_writer(s);
+    }
+}
+
+fn wake_writer(s: &mut Stream) {
+    if let Some(w) = s.writer.take() {
+        w.wake();
     }
 }
 
@@ -1384,7 +1500,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         protocol: st.socket(l).map(|s| s.protocol).unwrap_or(0),
                         local: Some(local),
                         peer: Some(from.clone()),
-                        options: BTreeMap::new(),
+                        // An accepted socket takes the listener's options,
+                        // buffer sizes included.
+                        options: st.socket(l).map(|s| s.options.clone()).unwrap_or_default(),
                         state: SocketState::Stream(Stream {
                             peer: Some(client),
                             last_arrival: st.now,
@@ -1485,9 +1603,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     state: SocketState::Connecting { .. },
                     ..
                 })) => {
-                    // Data that overtook the handshake: keep it for when the
-                    // connect completes.
-                    let _ = data;
+                    // Data that overtook the handshake is lost; its bytes
+                    // leave the sender's buffers.
+                    read_by_peer(st, Some(from), data.len());
                 }
                 _ => {
                     // The receiver is gone: answer with a RST.
@@ -1513,6 +1631,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 if let Some(w) = s.reader.take() {
                     w.wake();
                 }
+                wake_writer(s);
             }
         }
         Packet::Datagram {

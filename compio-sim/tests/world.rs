@@ -216,3 +216,55 @@ fn udp_loss_drops_datagrams() {
         })
         .unwrap();
 }
+
+#[test]
+fn reads_return_chunks_drawn_from_the_seed() {
+    let sizes = |seed| {
+        Builder::new()
+            .seed(seed)
+            .max_read_chunk(7)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let mut client = TcpStream::connect(addr).await.unwrap();
+                let (mut server, _) = listener.accept().await.unwrap();
+                client.write_all(vec![1u8; 1000]).await.unwrap();
+                let (mut sizes, mut total) = (Vec::new(), 0);
+                while total < 1000 {
+                    let BufResult(n, _) = server.read(Vec::with_capacity(64)).await;
+                    let n = n.unwrap();
+                    sizes.push(n);
+                    total += n;
+                }
+                sizes
+            })
+            .unwrap()
+    };
+    let a = sizes(1);
+    assert!(a.iter().all(|n| (1..=7).contains(n)), "{a:?}");
+    assert!(a.iter().any(|n| *n < 7), "{a:?}");
+    assert_eq!(a, sizes(1));
+    assert_ne!(a, sizes(2));
+}
+
+#[test]
+fn a_writer_blocked_on_full_buffers_fails_when_the_peer_closes() {
+    sim(3)
+        .block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            let (server, _) = listener.accept().await.unwrap();
+            let writer =
+                compio::runtime::spawn(async move { client.write_all(vec![0u8; 1 << 20]).await.0 });
+            compio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!writer.is_finished(), "nobody reads, so the write waits");
+            // Closing with unread data resets the connection.
+            drop(server);
+            let err = writer.await.unwrap().unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+        })
+        .unwrap();
+}

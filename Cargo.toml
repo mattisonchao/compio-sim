@@ -19,6 +19,7 @@ compio = { git = "https://github.com/mattisonchao/compio", rev = "8877a044ddbfe6
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
+libc = "0.2"
 thiserror = "2"
 
 [workspace.lints.rust]

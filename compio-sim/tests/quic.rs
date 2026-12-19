@@ -340,3 +340,67 @@ async fn http3_request() {
     client.shutdown().await.unwrap();
     server_task.await.unwrap();
 }
+
+/// The server answers an HTTP/3 request before the request ends: the client
+/// sends one message and waits for the response headers without finishing its
+/// side, as a bidirectional gRPC call does.
+#[compio_sim::test]
+async fn http3_response_before_request_ends() {
+    use compio::{bytes::Buf, quic::h3};
+
+    fastrand::seed(compio_sim::rand::u64());
+    let (server_config, client_config) = configs(None, &["h3"]);
+    let server = endpoint(SERVER, Some(server_config)).await;
+    let client = endpoint(CLIENT, None).await;
+
+    let server_task = compio::runtime::spawn(async move {
+        let conn = server.wait_incoming().await.unwrap().await.unwrap();
+        let mut h3_conn = h3::server::builder().build::<_, Bytes>(conn).await.unwrap();
+        let resolver = h3_conn.accept().await.unwrap().unwrap();
+        let (_, mut stream) = resolver.resolve_request().await.unwrap();
+        let mut chunk = stream.recv_data().await.unwrap().unwrap();
+        let ping = chunk.copy_to_bytes(chunk.remaining());
+        stream
+            .send_response(http::Response::builder().status(200).body(()).unwrap())
+            .await
+            .unwrap();
+        stream.send_data(ping).await.unwrap();
+        assert!(stream.recv_data().await.unwrap().is_none());
+        stream.finish().await.unwrap();
+        match h3_conn.accept().await {
+            Ok(None) => {}
+            Err(e) => assert!(e.is_h3_no_error(), "{e:?}"),
+            Ok(Some(_)) => panic!("unexpected second request"),
+        }
+        drop((stream, h3_conn));
+        server.shutdown().await.unwrap();
+    });
+
+    let conn = client
+        .connect(server_addr(), "localhost", Some(client_config))
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut driver, mut send_request) = h3::client::new(conn).await.unwrap();
+    let driver = compio::runtime::spawn(async move { driver.wait_idle().await });
+
+    let request = http::Request::post("https://localhost/echo")
+        .body(())
+        .unwrap();
+    let mut stream = send_request.send_request(request).await.unwrap();
+    stream.send_data(Bytes::from_static(b"ping")).await.unwrap();
+    let start = compio_sim::time::elapsed();
+    let response = stream.recv_response().await.unwrap();
+    let took = compio_sim::time::elapsed() - start;
+    assert!(took < Duration::from_secs(1), "the response took {took:?}");
+    assert_eq!(response.status(), 200);
+    let mut chunk = stream.recv_data().await.unwrap().unwrap();
+    assert_eq!(chunk.copy_to_bytes(chunk.remaining()), &b"ping"[..]);
+    stream.finish().await.unwrap();
+    assert!(stream.recv_data().await.unwrap().is_none());
+
+    drop((stream, send_request));
+    driver.await.unwrap();
+    client.shutdown().await.unwrap();
+    server_task.await.unwrap();
+}

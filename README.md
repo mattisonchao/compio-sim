@@ -21,17 +21,21 @@ compio-sim runs a compio program in one thread under a seed. Time is virtual, so
 
 ```rust
 #[compio_sim::test]
-async fn backs_off_for_a_minute() {
-    let jitter = Duration::from_millis(compio_sim::rand::below(100));
-    compio::time::sleep(Duration::from_secs(60) + jitter).await;
-    assert!(compio_sim::time::elapsed() >= Duration::from_secs(60));
+async fn reply_beats_the_timeout() {
+    // The server answers within 150 ms; the client gives up after 100 ms.
+    let reply = async {
+        compio::time::sleep(Duration::from_millis(compio_sim::rand::below(150))).await;
+        "pong"
+    };
+    let answer = compio::time::timeout(Duration::from_millis(100), reply).await;
+    assert_eq!(answer.ok(), Some("pong")); // fails on the seeds where the reply is late
 }
 ```
 
 ```text
-COMPIO_SIM_SEEDS=1000 cargo test                # 1000 seeds
-COMPIO_SIM_SEED=17 cargo test backs_off         # replay seed 17
-COMPIO_SIM_CHECK_DETERMINISM=1 cargo test       # run each seed twice, compare traces
+COMPIO_SIM_SEEDS=1000 cargo test                      # 1000 seeds; a failure prints its seed
+COMPIO_SIM_SEED=2 cargo test reply_beats_the_timeout  # replay seed 2, exactly as it failed
+COMPIO_SIM_CHECK_DETERMINISM=1 cargo test             # run each seed twice, compare traces
 ```
 
 ### Status

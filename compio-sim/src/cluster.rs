@@ -6,7 +6,7 @@
 use std::{
     fmt,
     future::Future,
-    net::{IpAddr, Ipv4Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     pin::Pin,
     rc::Rc,
 };
@@ -38,6 +38,8 @@ pub(crate) struct MachineState {
     pub(crate) name: String,
     pub(crate) datacenter: Datacenter,
     pub(crate) ip: IpAddr,
+    #[cfg_attr(not(compio_sim), allow(dead_code))]
+    pub(crate) ip6: Ipv6Addr,
     pub(crate) up: bool,
     pub(crate) processes: Vec<Process>,
 }
@@ -114,6 +116,7 @@ impl Cluster {
             name,
             datacenter,
             ip: IpAddr::V4(Ipv4Addr::new(10, datacenter.0 as u8, index, 1)),
+            ip6: Ipv6Addr::new(0xfd00, 0, 0, 0, 0, datacenter.0 as u16, u16::from(index), 1),
             up: true,
             processes: Vec::new(),
         });

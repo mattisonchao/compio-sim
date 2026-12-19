@@ -90,17 +90,35 @@ pub fn add_datacenter() -> Datacenter {
 }
 
 /// Adds a machine named `name` to `datacenter`. It starts up, with no
-/// processes.
+/// processes. With `--cfg compio_sim` its name resolves to its address.
 ///
 /// # Panics
 ///
 /// Panics past 254 machines in one datacenter.
 pub fn add(name: impl Into<String>, datacenter: Datacenter) -> Machine {
+    let name = name.into();
     context::with(|shared| {
-        shared
+        let machine = shared
             .cluster
             .borrow_mut()
-            .add_machine(name.into(), datacenter)
+            .add_machine(name.clone(), datacenter);
+        #[cfg(compio_sim)]
+        {
+            let (ip, ip6) = {
+                let cluster = shared.cluster.borrow();
+                let state = cluster.machine(machine);
+                (state.ip, state.ip6)
+            };
+            let IpAddr::V4(ip4) = ip else {
+                unreachable!("machines have IPv4 addresses")
+            };
+            shared.world().with_state(|st| {
+                st.net
+                    .add_machine(crate::world::Host::of(machine), ip4, ip6);
+                st.net.add_host(&name, ip);
+            });
+        }
+        machine
     })
 }
 

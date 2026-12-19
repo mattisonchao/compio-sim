@@ -81,6 +81,13 @@ impl Shared {
             .expect("compio-sim: the simulation has no world")
     }
 
+    /// The process whose runtime is being driven: what it does, from polling
+    /// tasks to completing ops in its driver, is that process's doing.
+    #[cfg(compio_sim)]
+    pub(crate) fn active(&self) -> Option<Process> {
+        self.active.get()
+    }
+
     /// Runs `f` on behalf of `process`.
     pub(crate) fn as_active<T>(&self, process: Option<Process>, f: impl FnOnce() -> T) -> T {
         struct Restore<'a>(&'a Cell<Option<Process>>, Option<Process>);

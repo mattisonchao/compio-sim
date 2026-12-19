@@ -1,8 +1,9 @@
 //! The simulated network: TCP and Unix streams, UDP datagrams and a name
 //! registry.
 //!
-//! One host for now: every socket shares one address space, and a connection
-//! is a pair of sockets that pass packets with a random one-way delay. A
+//! Every machine has its own addresses, ports, loopback and Unix paths; the
+//! code outside any process is one more host. A connection is a pair of
+//! sockets that pass packets with a random one-way delay. A
 //! stream keeps its bytes in order; datagrams may overtake each other.
 //!
 //! TODO(faults): stream loss, duplication, reordering, partitions and
@@ -23,12 +24,12 @@ use compio::driver::{
 };
 use socket2::SockAddr;
 
-use super::{Event, Object, State, cmsg, errno};
+use super::{Event, Host, Object, State, cmsg, errno};
 
 const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 32768..=60999;
 
-/// The address of an IPv4 or IPv6 socket that is not bound to one, as seen by
-/// its peers.
+/// The address of an IPv4 or IPv6 socket of the root host (the code outside
+/// any process) that is not bound to one, as seen by its peers.
 const HOST_V4: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
 const HOST_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
 
@@ -83,6 +84,8 @@ enum Kind {
 /// A socket object of the world.
 pub(crate) struct Socket {
     family: i32,
+    // The machine whose network stack the socket belongs to.
+    pub(crate) host: Host,
     kind: Kind,
     protocol: i32,
     local: Option<Addr>,
@@ -146,7 +149,7 @@ struct Dgram {
 }
 
 impl Socket {
-    pub(crate) fn new(domain: i32, ty: i32, protocol: i32) -> io::Result<Self> {
+    pub(crate) fn new(host: Host, domain: i32, ty: i32, protocol: i32) -> io::Result<Self> {
         if ![libc::AF_INET, libc::AF_INET6, libc::AF_UNIX].contains(&domain) {
             return Err(errno(libc::EAFNOSUPPORT));
         }
@@ -162,6 +165,7 @@ impl Socket {
             (p, ..) => p,
         };
         Ok(Self {
+            host,
             family: domain,
             kind,
             protocol,
@@ -356,14 +360,48 @@ fn recv_control(
 /// Bound addresses and the name registry.
 #[derive(Default)]
 pub(crate) struct Net {
-    // (kind, address) -> socket, for every bound socket.
-    bound: BTreeMap<(Kind, Addr), SimHandle>,
-    listeners: BTreeMap<Addr, SimHandle>,
-    next_port: u16,
+    // (kind, host, address) -> socket, for every bound socket. Each machine
+    // has its own ports, loopback and Unix paths.
+    bound: BTreeMap<(Kind, Host, Addr), SimHandle>,
+    listeners: BTreeMap<(Host, Addr), SimHandle>,
+    next_port: BTreeMap<Host, u16>,
+    // The addresses of every machine, and the machine of every address.
+    addrs: BTreeMap<Host, (Ipv4Addr, Ipv6Addr)>,
+    machines: BTreeMap<IpAddr, Host>,
     hosts: BTreeMap<String, Vec<IpAddr>>,
 }
 
 impl Net {
+    /// Gives `host` its addresses: packets to them reach its sockets, and its
+    /// sockets send from them.
+    pub(crate) fn add_machine(&mut self, host: Host, v4: Ipv4Addr, v6: Ipv6Addr) {
+        self.addrs.insert(host, (v4, v6));
+        self.machines.insert(IpAddr::V4(v4), host);
+        self.machines.insert(IpAddr::V6(v6), host);
+    }
+
+    /// The address `host` sends from to other machines.
+    fn host_ip(&self, host: Host, v4: bool) -> IpAddr {
+        match (self.addrs.get(&host), v4) {
+            (Some((ip, _)), true) => IpAddr::V4(*ip),
+            (Some((_, ip)), false) => IpAddr::V6(*ip),
+            (None, true) => IpAddr::V4(HOST_V4),
+            (None, false) => IpAddr::V6(HOST_V6),
+        }
+    }
+
+    /// The host that receives what `from` sends to `addr`: `from` itself for
+    /// loopback and Unix addresses, the machine with that address, or the
+    /// root host for any other address.
+    fn route(&self, from: Host, addr: &Addr) -> Host {
+        match addr {
+            Addr::Inet(a) if !a.ip().is_loopback() && !a.ip().is_unspecified() => {
+                self.machines.get(&a.ip()).copied().unwrap_or(Host::ROOT)
+            }
+            _ => from,
+        }
+    }
+
     pub(crate) fn add_host(&mut self, name: &str, ip: IpAddr) {
         self.hosts
             .entry(name.to_ascii_lowercase())
@@ -384,12 +422,13 @@ impl Net {
         }
     }
 
-    fn ephemeral_port(&mut self, kind: Kind, ip: IpAddr) -> io::Result<u16> {
+    fn ephemeral_port(&mut self, kind: Kind, host: Host, ip: IpAddr) -> io::Result<u16> {
         let span = EPHEMERAL_PORTS.end() - EPHEMERAL_PORTS.start() + 1;
         for _ in 0..span {
-            let port = EPHEMERAL_PORTS.start() + self.next_port % span;
-            self.next_port = self.next_port.wrapping_add(1);
-            if !self.in_use(kind, &Addr::Inet(SocketAddr::new(ip, port))) {
+            let next = self.next_port.entry(host).or_default();
+            let port = EPHEMERAL_PORTS.start() + *next % span;
+            *next = next.wrapping_add(1);
+            if !self.in_use(kind, host, &Addr::Inet(SocketAddr::new(ip, port))) {
                 return Ok(port);
             }
         }
@@ -398,21 +437,22 @@ impl Net {
 
     /// Whether `addr` clashes with a bound address: the same, or a wildcard
     /// and a specific address on the same port.
-    fn in_use(&self, kind: Kind, addr: &Addr) -> bool {
+    fn in_use(&self, kind: Kind, host: Host, addr: &Addr) -> bool {
         match addr {
-            Addr::Inet(a) => self.bound.keys().any(|(k, b)| {
+            Addr::Inet(a) => self.bound.keys().any(|(k, o, b)| {
                 *k == kind
+                    && *o == host
                     && matches!(b, Addr::Inet(b) if b.port() == a.port()
                         && b.is_ipv4() == a.is_ipv4()
                         && (b.ip() == a.ip() || b.ip().is_unspecified() || a.ip().is_unspecified()))
             }),
-            Addr::Unix(_) => self.bound.contains_key(&(kind, addr.clone())),
+            Addr::Unix(_) => self.bound.contains_key(&(kind, host, addr.clone())),
         }
     }
 
     /// The socket of `kind` bound to receive at `addr`.
-    fn lookup(&self, kind: Kind, addr: &Addr) -> Option<SimHandle> {
-        if let Some(h) = self.bound.get(&(kind, addr.clone())) {
+    fn lookup(&self, kind: Kind, host: Host, addr: &Addr) -> Option<SimHandle> {
+        if let Some(h) = self.bound.get(&(kind, host, addr.clone())) {
             return Some(*h);
         }
         let Addr::Inet(a) = addr else { return None };
@@ -422,30 +462,31 @@ impl Net {
             IpAddr::V6(Ipv6Addr::UNSPECIFIED)
         };
         self.bound
-            .get(&(kind, Addr::Inet(SocketAddr::new(any, a.port()))))
+            .get(&(kind, host, Addr::Inet(SocketAddr::new(any, a.port()))))
             .copied()
     }
 
-    fn unbind(&mut self, kind: Kind, addr: &Addr, h: SimHandle) {
-        if self.bound.get(&(kind, addr.clone())) == Some(&h) {
-            self.bound.remove(&(kind, addr.clone()));
+    fn unbind(&mut self, kind: Kind, host: Host, addr: &Addr, h: SimHandle) {
+        let key = (kind, host, addr.clone());
+        if self.bound.get(&key) == Some(&h) {
+            self.bound.remove(&key);
         }
-        if self.listeners.get(addr) == Some(&h) {
-            self.listeners.remove(addr);
+        let key = (host, addr.clone());
+        if self.listeners.get(&key) == Some(&h) {
+            self.listeners.remove(&key);
         }
     }
 }
 
-/// The source address peers see for a socket bound to `local` (or not
-/// bound) sending to `dest`.
-fn source_ip(local: Option<&Addr>, dest: &SocketAddr) -> IpAddr {
+/// The source address peers see for a socket of `host` bound to `local` (or
+/// not bound) sending to `dest`.
+fn source_ip(net: &Net, host: Host, local: Option<&Addr>, dest: &SocketAddr) -> IpAddr {
     match local {
         Some(Addr::Inet(a)) if !a.ip().is_unspecified() => a.ip(),
         _ => match (dest.ip().is_loopback(), dest.is_ipv4()) {
             (true, true) => IpAddr::V4(Ipv4Addr::LOCALHOST),
             (true, false) => IpAddr::V6(Ipv6Addr::LOCALHOST),
-            (false, true) => IpAddr::V4(HOST_V4),
-            (false, false) => IpAddr::V6(HOST_V6),
+            (false, v4) => net.host_ip(host, v4),
         },
     }
 }
@@ -456,12 +497,16 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
     if socket.local.is_some() {
         return Err(errno(libc::EINVAL));
     }
-    let kind = socket.kind;
+    let (kind, host) = (socket.kind, socket.host);
     let addr = match addr {
         Addr::Inet(mut a) => {
+            // A machine binds only its own addresses; the root host is lenient.
+            if host != Host::ROOT && st.net.route(host, &Addr::Inet(a)) != host {
+                return Err(errno(libc::EADDRNOTAVAIL));
+            }
             if a.port() == 0 {
-                a.set_port(st.net.ephemeral_port(kind, a.ip())?);
-            } else if st.net.in_use(kind, &Addr::Inet(a)) {
+                a.set_port(st.net.ephemeral_port(kind, host, a.ip())?);
+            } else if st.net.in_use(kind, host, &Addr::Inet(a)) {
                 return Err(errno(libc::EADDRINUSE));
             }
             Addr::Inet(a)
@@ -475,7 +520,7 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
         }
         Addr::Unix(None) => Addr::Unix(None),
     };
-    st.net.bound.insert((kind, addr.clone()), h);
+    st.net.bound.insert((kind, host, addr.clone()), h);
     st.socket_mut(h)?.local = Some(addr);
     Ok(())
 }
@@ -489,18 +534,18 @@ fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io::Result<()>
         st.socket_mut(h)?.local = Some(Addr::Unix(None));
         return Ok(());
     }
-    let kind = socket.kind;
+    let (kind, host) = (socket.kind, socket.host);
     let ip = match dest {
         // A connected stream reports the address its peers see.
-        Some(Addr::Inet(d)) if kind == Kind::Stream => source_ip(None, d),
+        Some(Addr::Inet(d)) if kind == Kind::Stream => source_ip(&st.net, host, None, d),
         _ => match socket.family {
             libc::AF_INET6 => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
             _ => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         },
     };
-    let port = st.net.ephemeral_port(kind, ip)?;
+    let port = st.net.ephemeral_port(kind, host, ip)?;
     let addr = Addr::Inet(SocketAddr::new(ip, port));
-    st.net.bound.insert((kind, addr.clone()), h);
+    st.net.bound.insert((kind, host, addr.clone()), h);
     st.socket_mut(h)?.local = Some(addr);
     Ok(())
 }
@@ -516,11 +561,12 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
     autobind(st, h, None)?;
     let socket = st.socket_mut(h)?;
     let local = socket.local.clone().expect("bound");
+    let host = socket.host;
     socket.state = SocketState::Listening {
         queue: VecDeque::new(),
         waker: None,
     };
-    st.net.listeners.insert(local, h);
+    st.net.listeners.insert((host, local), h);
     Ok(())
 }
 
@@ -589,6 +635,9 @@ pub(crate) fn connect(
             let socket = st.socket_mut(h)?;
             socket.peer = Some(dest.clone());
             let from = socket.local.clone().expect("bound");
+            let host = socket.host;
+            let to_host = st.net.route(host, &dest);
+            let socket = st.socket_mut(h)?;
             socket.state = SocketState::Connecting {
                 op: cx.id(),
                 waker: cx.waker().clone(),
@@ -601,6 +650,7 @@ pub(crate) fn connect(
                     client: h,
                     from,
                     to: dest,
+                    to_host,
                 },
             );
             // A Unix connect completes at once.
@@ -671,7 +721,7 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
 pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
     let unix = socket.is_unix();
     if let Some(local) = &socket.local {
-        st.net.unbind(socket.kind, local, h);
+        st.net.unbind(socket.kind, socket.host, local, h);
     }
     match socket.state {
         SocketState::Listening { queue, .. } => {
@@ -729,13 +779,15 @@ pub(crate) fn send(
             autobind(st, h, Some(&dest))?;
             let socket = st.socket(h)?;
             let tos = socket.send_tos(control);
+            let to_host = st.net.route(socket.host, &dest);
             let from = match (&socket.local, &dest) {
                 (local, Addr::Inet(d)) => {
                     let port = match local {
                         Some(Addr::Inet(l)) => l.port(),
                         _ => 0,
                     };
-                    Addr::Inet(SocketAddr::new(source_ip(local.as_ref(), d), port))
+                    let ip = source_ip(&st.net, socket.host, local.as_ref(), d);
+                    Addr::Inet(SocketAddr::new(ip, port))
                 }
                 (local, Addr::Unix(_)) => local.clone().unwrap_or(Addr::Unix(None)),
             };
@@ -747,6 +799,7 @@ pub(crate) fn send(
                     sender: h,
                     from,
                     to: dest,
+                    to_host,
                     data,
                     tos,
                 },
@@ -865,6 +918,7 @@ pub(crate) enum Packet {
         client: SimHandle,
         from: Addr,
         to: Addr,
+        to_host: Host,
     },
     SynAck {
         client: SimHandle,
@@ -886,6 +940,7 @@ pub(crate) enum Packet {
         sender: SimHandle,
         from: Addr,
         to: Addr,
+        to_host: Host,
         data: Vec<u8>,
         tos: u8,
     },
@@ -948,14 +1003,24 @@ fn stream_mut(st: &mut State, h: SimHandle) -> Option<&mut Stream> {
 /// A packet reaches its destination.
 pub(crate) fn arrive(st: &mut State, packet: Packet) {
     match packet {
-        Packet::Syn { client, from, to } => {
-            let listener = st.net.listeners.get(&to).copied().or_else(|| match &to {
-                Addr::Inet(_) => st
-                    .net
-                    .lookup(Kind::Stream, &to)
-                    .filter(|h| st.net.listeners.values().any(|l| l == h)),
-                Addr::Unix(_) => None,
-            });
+        Packet::Syn {
+            client,
+            from,
+            to,
+            to_host,
+        } => {
+            let listener = st
+                .net
+                .listeners
+                .get(&(to_host, to.clone()))
+                .copied()
+                .or_else(|| match &to {
+                    Addr::Inet(_) => st
+                        .net
+                        .lookup(Kind::Stream, to_host, &to)
+                        .filter(|h| st.net.listeners.values().any(|l| l == h)),
+                    Addr::Unix(_) => None,
+                });
             let result = match listener {
                 Some(l) => {
                     let local = match (&to, st.socket(l).ok().and_then(|s| s.local.clone())) {
@@ -963,6 +1028,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         (Addr::Unix(_), local) => local.unwrap_or(Addr::Unix(None)),
                     };
                     let server = Socket {
+                        host: to_host,
                         family: st.socket(l).map(|s| s.family).unwrap_or(libc::AF_INET),
                         kind: Kind::Stream,
                         protocol: st.socket(l).map(|s| s.protocol).unwrap_or(0),
@@ -1094,10 +1160,11 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             sender,
             from,
             to,
+            to_host,
             data,
             tos,
         } => {
-            let Some(receiver) = st.net.lookup(Kind::Dgram, &to) else {
+            let Some(receiver) = st.net.lookup(Kind::Dgram, to_host, &to) else {
                 // Port unreachable: only a connected sender hears about it.
                 if let Ok(Socket {
                     peer: Some(peer),

@@ -76,8 +76,23 @@ pub(crate) enum Event {
     Net(net::Packet),
 }
 
+/// The machine whose network stack and disk an op uses. The root host is the
+/// code outside any process; machine `m` is host `m + 1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub(crate) struct Host(pub(crate) u32);
+
+impl Host {
+    pub(crate) const ROOT: Self = Self(0);
+
+    pub(crate) fn of(machine: crate::machine::Machine) -> Self {
+        Self(machine.id() + 1)
+    }
+}
+
 pub(crate) struct State {
     config: Config,
+    // The host of the code calling into the world right now.
+    pub(crate) host: Host,
     rng: Rng,
     now: Duration,
     seq: u64,
@@ -94,6 +109,7 @@ impl State {
     fn new(seed: u64, config: Config) -> Self {
         Self {
             config,
+            host: Host::ROOT,
             rng: Rng::new(seed ^ WORLD_STREAM),
             now: Duration::ZERO,
             seq: 0,
@@ -354,6 +370,9 @@ impl World {
     pub(crate) fn with_state<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut state = self.state.borrow_mut();
         state.now = self.shared.clock.elapsed();
+        state.host = self.shared.active().map_or(Host::ROOT, |process| {
+            Host::of(self.shared.cluster.borrow().process(process).machine)
+        });
         f(&mut state)
     }
 
@@ -434,7 +453,7 @@ impl SimWorld for World {
         protocol: i32,
     ) -> Poll<io::Result<SimHandle>> {
         Poll::Ready(self.with_state(|st| {
-            let socket = Socket::new(domain, ty, protocol)?;
+            let socket = Socket::new(st.host, domain, ty, protocol)?;
             Ok(st.new_handle(Object::Socket(socket)))
         }))
     }

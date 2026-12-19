@@ -1,7 +1,13 @@
 //! The simulator's side of `compio-sim-buggify`: which `buggify!` sites fire
 //! and the values of `process_local!` statics (`--cfg compio_sim`).
 
-use std::{any::Any, cell::RefCell, collections::BTreeMap, fmt, rc::Rc};
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    fmt,
+    rc::Rc,
+};
 
 use compio::runtime::{Runtime, TaskTag};
 use compio_sim_buggify::hook::{Hook, Site};
@@ -19,6 +25,9 @@ type Locals = Vec<(usize, Rc<dyn Any>)>;
 
 pub(crate) struct State {
     rng: RefCell<Rng>,
+    // Whether sites may fire at all. Off, `buggify!` is false and draws
+    // nothing.
+    enabled: Cell<bool>,
     // Whether each site reached so far is enabled.
     sites: RefCell<BTreeMap<(&'static str, u32, u32), bool>>,
     // The process-local values of each task tag (a process incarnation, or
@@ -30,6 +39,7 @@ impl State {
     pub(crate) fn new(seed: u64) -> Self {
         Self {
             rng: RefCell::new(Rng::new(seed ^ BUGGIFY_STREAM)),
+            enabled: Cell::new(true),
             sites: RefCell::default(),
             locals: RefCell::default(),
         }
@@ -38,6 +48,14 @@ impl State {
     fn chance(&self, p: f64) -> bool {
         let draw = self.rng.borrow_mut().next_u64();
         ((draw >> 11) as f64) * (1.0 / (1u64 << 53) as f64) < p
+    }
+
+    /// Turns every site on or off. On by default; a [`TestSpec`] keeps them
+    /// on only in the start phase, and for some seeds not even there.
+    ///
+    /// [`TestSpec`]: crate::workload::TestSpec
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        self.enabled.set(enabled);
     }
 
     /// Drops the process-local values of the incarnation `tag`, newest first.
@@ -64,6 +82,9 @@ impl fmt::Debug for State {
 impl Hook for Shared {
     fn buggify(&self, site: &'static Site, fire: f64) -> bool {
         let state = &self.buggify;
+        if !state.enabled.get() {
+            return false;
+        }
         let key = (site.file, site.line, site.column);
         let known = state.sites.borrow().get(&key).copied();
         let enabled = match known {

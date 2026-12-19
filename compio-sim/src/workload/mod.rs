@@ -684,11 +684,7 @@ async fn execute(spec: TestSpec) {
     let _current = Current;
     let cx = WorkloadCx { run: run.clone() };
     let fail = |name: &str, phase: Phase, e: WorkloadError| -> ! {
-        panic!(
-            "compio-sim: workload `{name}` failed in the {phase:?} phase: {e}\n\
-             drawn configuration: {}",
-            run.drawn
-        )
+        panic!("compio-sim: workload `{name}` failed in the {phase:?} phase: {e}")
     };
 
     // Setup.
@@ -776,9 +772,8 @@ async fn execute(spec: TestSpec) {
             let stuck: Vec<_> = names.iter().filter(|n| !done.contains(n)).collect();
             panic!(
                 "compio-sim: stuck: the checks of {stuck:?} did not finish within the liveness \
-                 window of {liveness:?} after the faults stopped\n{}\ndrawn configuration: {}",
+                 window of {liveness:?} after the faults stopped\n{}",
                 state_report(),
-                run.drawn
             );
         }
     }

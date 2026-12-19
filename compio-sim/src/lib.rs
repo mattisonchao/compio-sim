@@ -30,8 +30,6 @@
 //!
 //! [compio]: https://docs.rs/compio
 
-#![warn(missing_docs)]
-
 mod clock;
 mod context;
 pub mod rand;

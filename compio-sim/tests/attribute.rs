@@ -1,3 +1,5 @@
+//! Tests of the `#[compio_sim::test]` attribute.
+
 use std::time::Duration;
 
 use compio::time::sleep;

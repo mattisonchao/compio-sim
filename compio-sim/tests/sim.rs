@@ -1,3 +1,5 @@
+//! Tests of `Sim`, `rand`, `Trace` and the runner.
+
 use std::{
     cell::RefCell,
     panic::{AssertUnwindSafe, catch_unwind},

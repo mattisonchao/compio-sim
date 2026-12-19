@@ -67,7 +67,7 @@ pub use crate::{
     escape::Escapes,
     sched::Scheduling,
     sim::{Builder, Error, Sim},
-    trace::{Divergence, Event, Trace},
+    trace::{Divergence, Event, Stream, Trace},
 };
 
 /// Whether this thread is running inside a simulation.

@@ -14,8 +14,10 @@ pub enum Event {
         /// The new virtual time.
         to: Duration,
     },
-    /// A random value was drawn with [`rand`](crate::rand).
+    /// A random value was drawn from one of the simulation's streams.
     Random {
+        /// The stream it came from.
+        stream: Stream,
         /// The raw 64-bit draw.
         value: u64,
     },
@@ -51,11 +53,62 @@ pub enum Event {
     },
 }
 
+/// A named stream of random values.
+///
+/// Each subsystem draws from its own stream, derived from the seed, so that
+/// draws added in one do not shift the values another sees: a test that
+/// draws one more number with [`rand`](crate::rand) keeps the same network
+/// latencies and task order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Stream {
+    /// [`rand`](crate::rand), for the code under test.
+    User,
+    /// The order of tasks and runtimes.
+    Sched,
+    /// Network latencies and losses.
+    Net,
+    /// Disk latencies and what a power loss keeps.
+    Disk,
+}
+
+impl Stream {
+    pub(crate) const ALL: [Self; 4] = [Self::User, Self::Sched, Self::Net, Self::Disk];
+
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Mixed into the seed. `User` keeps the seed itself, so that its values
+    /// stay as they were before streams were split.
+    pub(crate) fn salt(self) -> u64 {
+        match self {
+            Self::User => 0,
+            Self::Sched => 0x7363_6865_645f_7631,
+            Self::Net => 0x6e65_745f_5f5f_7631,
+            Self::Disk => 0x6469_736b_5f5f_7631,
+        }
+    }
+}
+
+impl fmt::Display for Stream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::User => "user",
+            Self::Sched => "sched",
+            Self::Net => "net",
+            Self::Disk => "disk",
+        })
+    }
+}
+
 impl fmt::Display for Event {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Advance { to } => write!(f, "advance time to {to:?}"),
-            Self::Random { value } => write!(f, "draw random value {value:#018x}"),
+            Self::Random { stream, value } => {
+                write!(f, "draw {stream} random value {value:#018x}")
+            }
             Self::Entropy { len } => write!(f, "hand out {len} bytes of entropy"),
             Self::BuggifySite {
                 file,
@@ -93,7 +146,7 @@ impl Trace {
     pub(crate) fn push(&mut self, event: Event) {
         let (tag, value) = match event {
             Event::Advance { to } => (1, u64::try_from(to.as_nanos()).unwrap_or(u64::MAX)),
-            Event::Random { value } => (2, value),
+            Event::Random { stream, value } => (2 | ((stream.index() as u64 + 1) << 8), value),
             Event::Entropy { len } => (3, len),
             Event::BuggifySite {
                 file,
@@ -206,8 +259,14 @@ mod tests {
 
     #[test]
     fn hash_depends_on_order_and_kind() {
-        let a = Event::Random { value: 1 };
-        let b = Event::Random { value: 2 };
+        let a = Event::Random {
+            stream: Stream::User,
+            value: 1,
+        };
+        let b = Event::Random {
+            stream: Stream::User,
+            value: 2,
+        };
         let t = Event::Advance {
             to: Duration::from_nanos(1),
         };
@@ -219,8 +278,14 @@ mod tests {
 
     #[test]
     fn divergence_finds_first_difference() {
-        let a = Event::Random { value: 1 };
-        let b = Event::Random { value: 2 };
+        let a = Event::Random {
+            stream: Stream::User,
+            value: 1,
+        };
+        let b = Event::Random {
+            stream: Stream::User,
+            value: 2,
+        };
         assert_eq!(trace(&[a, b]).first_divergence(&trace(&[a, b])), None);
         assert_eq!(
             trace(&[a, a]).first_divergence(&trace(&[a, b])),

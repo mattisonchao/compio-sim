@@ -14,7 +14,7 @@ use crate::{
     escape::{Escape, Escapes},
     process::{Panic, Process},
     rand::Rng,
-    trace::{Event, Trace},
+    trace::{Event, Stream, Trace},
 };
 
 /// State of one simulation that code inside it can reach.
@@ -22,7 +22,8 @@ use crate::{
 pub(crate) struct Shared {
     pub(crate) seed: u64,
     pub(crate) clock: Arc<VirtualClock>,
-    rng: RefCell<Rng>,
+    // One generator per stream, indexed by `Stream::index`.
+    streams: RefCell<[Rng; Stream::ALL.len()]>,
     // The bytes handed to code that asks the OS for randomness (`getrandom`
     // and friends), from a stream of its own.
     entropy: RefCell<Rng>,
@@ -59,7 +60,7 @@ impl Shared {
         Self {
             seed,
             clock,
-            rng: RefCell::new(Rng::new(seed)),
+            streams: RefCell::new(Stream::ALL.map(|s| Rng::new(seed ^ s.salt()))),
             entropy: RefCell::new(Rng::new(seed ^ ENTROPY_STREAM)),
             setup_entropy: RefCell::new(Rng::new(seed ^ SETUP_ENTROPY_STREAM)),
             in_setup: Cell::new(false),
@@ -80,8 +81,13 @@ impl Shared {
     }
 
     pub(crate) fn next_u64(&self) -> u64 {
-        let value = self.rng.borrow_mut().next_u64();
-        self.record(Event::Random { value });
+        self.draw(Stream::User)
+    }
+
+    /// Draws from `stream` and records the draw.
+    pub(crate) fn draw(&self, stream: Stream) -> u64 {
+        let value = self.streams.borrow_mut()[stream.index()].next_u64();
+        self.record(Event::Random { stream, value });
         value
     }
 
@@ -156,6 +162,11 @@ impl Shared {
     /// The first escape that failed the run, if any.
     pub(crate) fn take_escape(&self) -> Option<Escape> {
         self.escaped.borrow_mut().take()
+    }
+
+    /// A uniform value in `0..n` from `stream`.
+    pub(crate) fn below(&self, stream: Stream, n: u64) -> u64 {
+        crate::rand::below_with(n, || self.draw(stream))
     }
 
     pub(crate) fn advance(&self, by: Duration) {

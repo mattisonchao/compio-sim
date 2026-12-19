@@ -43,12 +43,17 @@ pub fn u32() -> u32 {
 ///
 /// Panics if `n` is zero.
 pub fn below(n: u64) -> u64 {
+    below_with(n, u64)
+}
+
+/// A uniform value in `0..n` from the draws of `draw`.
+pub(crate) fn below_with(n: u64, mut draw: impl FnMut() -> u64) -> u64 {
     assert!(n > 0, "compio_sim::rand::below(0) has no value to return");
     // Values at or above the largest multiple of `n` would favour small
     // results, so draw again in that (rare) case.
     let limit = u64::MAX - u64::MAX % n;
     loop {
-        let x = u64();
+        let x = draw();
         if x < limit {
             return x % n;
         }

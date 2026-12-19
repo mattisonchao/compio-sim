@@ -37,10 +37,7 @@ use self::{
     fs::{Fs, OpenFile},
     net::Socket,
 };
-use crate::{context::Shared, rand::Rng};
-
-/// A salt that separates the world's random stream from the user's.
-const WORLD_STREAM: u64 = 0x776f_726c_645f_7631;
+use crate::{Stream, context::Shared};
 
 /// Latency ranges of the world.
 #[derive(Debug, Clone)]
@@ -102,7 +99,8 @@ pub(crate) struct State {
     pub(crate) host: Host,
     // The process calling into the world right now, if any.
     pub(crate) process: Option<crate::process::Process>,
-    rng: Rng,
+    // Draws go to the simulation's `Net` and `Disk` streams.
+    shared: Rc<Shared>,
     now: Duration,
     seq: u64,
     events: BTreeMap<(Duration, u64), Event>,
@@ -116,12 +114,12 @@ pub(crate) struct State {
 }
 
 impl State {
-    fn new(seed: u64, config: Config) -> Self {
+    fn new(shared: Rc<Shared>, config: Config) -> Self {
         Self {
             config,
             host: Host::ROOT,
             process: None,
-            rng: Rng::new(seed ^ WORLD_STREAM),
+            shared,
             now: Duration::ZERO,
             seq: 0,
             events: BTreeMap::new(),
@@ -224,12 +222,12 @@ impl State {
         self.events.insert((at.max(self.now), self.seq), event);
     }
 
-    fn draw(&mut self, (min, max): (Duration, Duration)) -> Duration {
+    fn draw(&mut self, stream: Stream, (min, max): (Duration, Duration)) -> Duration {
         let span = max.saturating_sub(min).as_nanos() as u64;
         let extra = if span == 0 {
             0
         } else {
-            self.rng.next_u64() % (span + 1)
+            self.shared.draw(stream) % (span + 1)
         };
         min + Duration::from_nanos(extra)
     }
@@ -238,12 +236,12 @@ impl State {
     /// that the latencies of a seed stay the same without it.
     fn lose_datagram(&mut self) -> bool {
         let p = self.config.udp_loss;
-        p > 0.0 && ((self.rng.next_u64() >> 11) as f64) * (1.0 / (1u64 << 53) as f64) < p
+        p > 0.0 && ((self.shared.draw(Stream::Net) >> 11) as f64) * (1.0 / (1u64 << 53) as f64) < p
     }
 
     fn net_delay(&mut self) -> Duration {
         let latency = self.config.net_latency;
-        self.draw(latency)
+        self.draw(Stream::Net, latency)
     }
 
     /// The disk of the machine ops run on.
@@ -257,9 +255,8 @@ impl State {
 
     /// Lose power on the disk: unsynced state is lost or torn, from the seed.
     pub(crate) fn power_loss(&mut self) {
-        let mut rng = std::mem::replace(&mut self.rng, Rng::new(0));
-        self.fs().power_loss(|| rng.next_u64());
-        self.rng = rng;
+        let shared = self.shared.clone();
+        self.fs().power_loss(|| shared.draw(Stream::Disk));
     }
 
     /// A power loss from `crash_at`: the disk fails every op until restart.
@@ -327,7 +324,7 @@ impl State {
                     }
                     Admit::Run { extra, crash_after } => {
                         let latency = self.config.disk_latency;
-                        let ready_at = now + self.draw(latency) + extra;
+                        let ready_at = now + self.draw(Stream::Disk, latency) + extra;
                         self.disk_mut().gates.insert(
                             id,
                             Gate {
@@ -449,7 +446,7 @@ pub(crate) struct World {
 
 impl World {
     pub(crate) fn new(shared: Rc<Shared>, config: Config) -> Self {
-        let state = State::new(shared.seed, config);
+        let state = State::new(shared.clone(), config);
         Self {
             shared,
             state: RefCell::new(state),

@@ -2,7 +2,7 @@
 
 use compio::runtime::{Runnable, Scheduler, SchedulerFactory, TaskKey};
 
-use crate::rand;
+use crate::{Stream, context};
 
 /// How a simulation picks the next task to poll among the runnable ones.
 ///
@@ -47,7 +47,7 @@ impl Scheduler for RandomOrder {
             // No choice to make, so no draw: a run without concurrency keeps
             // the same draws as under FIFO.
             1 => 0,
-            n => rand::below(n as u64) as usize,
+            n => context::with(|shared| shared.below(Stream::Sched, n as u64)) as usize,
         };
         Some(self.runnable.swap_remove(index))
     }

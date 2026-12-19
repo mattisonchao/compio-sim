@@ -13,16 +13,19 @@ categories = ["asynchronous", "development-tools::testing"]
 [workspace.dependencies]
 compio-sim = { path = "./compio-sim", version = "0.1.0" }
 compio-sim-macros = { path = "./compio-sim-macros", version = "0.1.0" }
-# compio master at 8877a044, the first commit with the runtime `Clock` hook.
-compio = { git = "https://github.com/mattisonchao/compio", rev = "8877a044ddbfe6571ac8314dd3df14a6e09fc8e2", default-features = false }
+# The fork with the simulation driver (local clone of branch sim/driver).
+# TODO: point back at a git revision once the hooks are published.
+compio = { path = "../cf-driver/compio", default-features = false }
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
 libc = "0.2"
+socket2 = "0.6"
 thiserror = "2"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }
 missing_docs = "warn"
 
 [workspace.lints.clippy]

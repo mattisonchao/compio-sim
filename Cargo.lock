@@ -50,7 +50,6 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 [[package]]
 name = "compio"
 version = "0.20.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 dependencies = [
  "compio-buf",
  "compio-driver",
@@ -64,7 +63,6 @@ dependencies = [
 [[package]]
 name = "compio-buf"
 version = "0.9.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 dependencies = [
  "arrayvec",
  "bytes",
@@ -73,7 +71,6 @@ dependencies = [
 [[package]]
 name = "compio-driver"
 version = "0.13.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 dependencies = [
  "bitflags",
  "cfg_aliases",
@@ -103,7 +100,6 @@ dependencies = [
 [[package]]
 name = "compio-executor"
 version = "0.2.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 dependencies = [
  "compio-log",
  "compio-send-wrapper",
@@ -116,7 +112,6 @@ dependencies = [
 [[package]]
 name = "compio-fs"
 version = "0.13.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
@@ -134,7 +129,6 @@ dependencies = [
 [[package]]
 name = "compio-io"
 version = "0.11.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 dependencies = [
  "bytemuck",
  "compio-buf",
@@ -150,7 +144,6 @@ dependencies = [
 [[package]]
 name = "compio-log"
 version = "0.3.0-beta.1"
-source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 dependencies = [
  "tracing",
 ]
@@ -158,7 +151,6 @@ dependencies = [
 [[package]]
 name = "compio-net"
 version = "0.13.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 dependencies = [
  "compio-buf",
  "compio-driver",
@@ -178,7 +170,6 @@ dependencies = [
 [[package]]
 name = "compio-runtime"
 version = "0.13.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 dependencies = [
  "compio-buf",
  "compio-driver",
@@ -212,6 +203,8 @@ version = "0.1.0"
 dependencies = [
  "compio",
  "compio-sim-macros",
+ "libc",
+ "socket2",
  "thiserror",
 ]
 
@@ -235,7 +228,6 @@ dependencies = [
 [[package]]
 name = "compio-task"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 
 [[package]]
 name = "concurrent-queue"

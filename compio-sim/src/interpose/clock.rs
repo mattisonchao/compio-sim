@@ -83,7 +83,13 @@ fn virtual_time(clock: clockid_t) -> Option<Duration> {
     let elapsed = shared.clock.elapsed();
     Some(match kind {
         Kind::Monotonic => MONOTONIC_BASE + elapsed,
-        Kind::Wall => shared.wall_epoch() + elapsed,
+        Kind::Wall => {
+            let wall = shared.wall_epoch() + elapsed;
+            match crate::time::active_skew(&shared) {
+                skew @ 0.. => wall + Duration::from_nanos(skew.unsigned_abs()),
+                skew => wall.saturating_sub(Duration::from_nanos(skew.unsigned_abs())),
+            }
+        }
     })
 }
 

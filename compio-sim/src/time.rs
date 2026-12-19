@@ -22,7 +22,9 @@ pub fn elapsed() -> Duration {
 /// when positive, behind when negative. Clocks start without skew.
 ///
 /// Only wall-clock time skews; the monotonic clock and timers run at the
-/// same pace on every machine. Wall-clock reads inside a process add
+/// same pace on every machine. With `--cfg compio_sim` on Linux, wall-clock
+/// reads inside a process of the machine (`SystemTime::now`,
+/// `clock_gettime(CLOCK_REALTIME)`) include the skew; see also
 /// [`current_clock_skew`].
 ///
 /// # Panics
@@ -62,4 +64,23 @@ pub fn current_clock_skew() -> i64 {
     context::try_with(|_| ())
         .and_then(|()| crate::machine::current())
         .map_or(0, clock_skew)
+}
+
+/// The wall-clock skew of the machine whose process `shared` is driving, for
+/// the clock interposer. It must not panic: any code may read the clock.
+#[cfg(all(compio_sim, target_os = "linux"))]
+pub(crate) fn active_skew(shared: &context::Shared) -> i64 {
+    let Some(process) = shared.active() else {
+        return 0;
+    };
+    let Ok(cluster) = shared.cluster.try_borrow() else {
+        return 0;
+    };
+    let machine = cluster.process(process).machine;
+    shared
+        .clock_skews
+        .try_borrow()
+        .ok()
+        .and_then(|skews| skews.get(&machine).copied())
+        .unwrap_or(0)
 }

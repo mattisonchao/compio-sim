@@ -59,6 +59,32 @@ fn system_time_starts_at_the_wall_clock_epoch() {
 }
 
 #[test]
+fn system_time_follows_the_skew_of_the_machine() {
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let mut sim = Builder::new().wall_clock(start).build().unwrap();
+    sim.block_on(async move {
+        let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+        let report = seen.clone();
+        let p = compio_sim::process::spawn("skewed", move || {
+            let report = report.clone();
+            async move {
+                sleep(Duration::from_secs(1)).await;
+                report.set(Some((SystemTime::now(), Instant::now())));
+            }
+        });
+        compio_sim::time::set_clock_skew(p.machine(), -250_000_000);
+        let before = Instant::now();
+        sleep(Duration::from_secs(2)).await;
+        let (wall, mono) = seen.get().unwrap();
+        assert_eq!(wall, start + Duration::from_millis(750));
+        // The monotonic clock does not skew, nor does the code outside.
+        assert_eq!(mono, before + Duration::from_secs(1));
+        assert_eq!(SystemTime::now(), start + Duration::from_secs(2));
+    })
+    .unwrap();
+}
+
+#[test]
 fn system_time_defaults_to_2025() {
     let now = sim(0).block_on(async { SystemTime::now() }).unwrap();
     assert_eq!(

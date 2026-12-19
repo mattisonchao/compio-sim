@@ -13,7 +13,7 @@
 //! TODO(model): the `lenient` (ext4 `data=ordered`) rename knob.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::{CStr, OsStr},
     io,
     os::unix::ffi::OsStrExt,
@@ -390,9 +390,27 @@ impl Fs {
         self.image_of(&self.entries, false)
     }
 
+    /// The entries of `names` reachable from `/`: an entry whose parent is
+    /// missing, or is not a directory, is left out with everything under it.
+    fn reachable<'a>(
+        &'a self,
+        names: &'a BTreeMap<PathBuf, u64>,
+    ) -> impl Iterator<Item = (&'a PathBuf, &'a u64)> {
+        // Paths sort component by component, so a parent comes before its
+        // children.
+        let mut dirs = BTreeSet::new();
+        names.iter().filter(move |(path, ino)| {
+            let kept = path.as_path() == Path::new("/") || dirs.contains(&parent(path));
+            if kept && self.inodes[*ino].kind == Kind::Dir {
+                dirs.insert((*path).clone());
+            }
+            kept
+        })
+    }
+
     fn image_of(&self, names: &BTreeMap<PathBuf, u64>, durable: bool) -> DiskImage {
         let mut image = DiskImage::default();
-        for (path, ino) in names {
+        for (path, ino) in self.reachable(names) {
             let inode = &self.inodes[ino];
             let (data, mode) = if durable {
                 (&inode.durable, inode.durable_mode)
@@ -1012,6 +1030,11 @@ impl Fs {
         for change in self.pending.drain(..).take(keep) {
             apply(&mut self.durable, &change.op);
         }
+        // A name whose directory did not reach the disk is lost with it.
+        self.durable = self
+            .reachable(&self.durable)
+            .map(|(path, ino)| (path.clone(), *ino))
+            .collect();
         self.entries = self.durable.clone();
     }
 }

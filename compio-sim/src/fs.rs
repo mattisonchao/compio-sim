@@ -152,7 +152,8 @@ impl Disk {
     }
 
     /// The durable state, as a power loss now would keep it with every
-    /// unsynced write lost.
+    /// unsynced write lost. A name under a directory whose own name is not
+    /// durable is left out, as a power loss would lose it.
     pub fn snapshot(self) -> DiskImage {
         self.with(|st| st.fs().snapshot())
     }

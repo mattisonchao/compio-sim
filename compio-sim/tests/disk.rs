@@ -399,3 +399,66 @@ fn a_stopped_process_leaves_its_files_readable_in_the_disk_image() {
     })
     .unwrap();
 }
+
+/// A synced file and a synced directory whose own name is not durable:
+/// `/data/d` waits for a sync of `/data`.
+async fn file_in_unsynced_dir() {
+    compio::fs::create_dir("/data/d").await.unwrap();
+    let mut file = open_rw("/data/d/f").await;
+    file.write_all_at(b"abc".to_vec(), 0).await.unwrap();
+    file.sync_all().await.unwrap();
+    sync_dir("/data/d").await;
+}
+
+#[test]
+fn snapshot_leaves_out_files_under_a_directory_that_is_not_durable() {
+    run(4, async |disk| {
+        file_in_unsynced_dir().await;
+        let image = disk.snapshot();
+        assert!(image.entry("/data").is_some());
+        assert!(image.entry("/data/d").is_none());
+        assert!(image.entry("/data/d/f").is_none());
+        // Reads still see both.
+        let live = disk.image();
+        assert!(live.entry("/data/d").is_some());
+        assert_eq!(live.read("/data/d/f"), Some(&b"abc"[..]));
+
+        // The image boots, and holds nothing unreachable.
+        disk.boot(&image);
+        let err = File::open("/data/d/f").await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+        assert_eq!(disk.snapshot(), image);
+        assert_eq!(disk.image(), image);
+
+        // Once `/data` is synced, the directory and its file are durable.
+        disk.boot(&live);
+        assert_eq!(disk.snapshot(), live);
+    });
+}
+
+#[test]
+fn snapshot_and_power_loss_agree_on_unsynced_directories() {
+    let mut outcomes = BTreeSet::new();
+    for seed in 0..32 {
+        outcomes.insert(run(seed, async |disk| {
+            file_in_unsynced_dir().await;
+            let snapshot = disk.snapshot();
+            let live = disk.image();
+            disk.power_loss();
+            // The power loss kept the pending name of `/data/d`, or lost it
+            // and `/data/d/f` with it, as the snapshot does.
+            let after = disk.image();
+            assert_eq!(disk.snapshot(), after);
+            let kept = if after == snapshot {
+                false
+            } else {
+                assert_eq!(after, live);
+                true
+            };
+            let found = File::open("/data/d/f").await.is_ok();
+            assert_eq!(found, kept);
+            kept
+        }));
+    }
+    assert_eq!(outcomes.len(), 2, "both outcomes over the seeds");
+}

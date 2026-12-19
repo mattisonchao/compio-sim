@@ -311,3 +311,119 @@ pub unsafe extern "C" fn clock_nanosleep(
     unsafe { real(clock, flags, req, rem) }
 }
 
+/// Whether a path call may go to libc. With `at = Some((dir, flags))`, a
+/// call on the empty path with `AT_EMPTY_PATH` acts on the fd `dir`, as
+/// `File::metadata` does, and is checked like I/O on that fd.
+fn path_allowed(call: &'static str, path: *const c_char, at: Option<(c_int, c_int)>) -> bool {
+    if let Some((dir, flags)) = at
+        && flags & libc::AT_EMPTY_PATH != 0
+        // SAFETY: libc's callers pass a NUL-terminated string or null.
+        && (path.is_null() || unsafe { *path } == 0)
+    {
+        return fds::io_allowed(call, dir);
+    }
+    allowed(call, || text(path))
+}
+
+/// Defines a path-based libc function whose calls inside a simulation are
+/// escapes named `$call`, reporting the path argument `$path`.
+macro_rules! path_call {
+    ($(#[$doc:meta])* $call:literal, $symbol:literal, fn $name:ident($($arg:ident: $ty:ty),*) -> c_int, path = $path:ident, at = $at:expr) => {
+        $(#[$doc])*
+        ///
+        /// # Safety
+        ///
+        /// As for libc's function.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name($($arg: $ty),*) -> c_int {
+            if !path_allowed($call, $path, $at) {
+                return deny();
+            }
+            let real = real!($symbol as unsafe extern "C" fn($($ty),*) -> c_int);
+            // SAFETY: forwarded unchanged.
+            unsafe { real($($arg),*) }
+        }
+    };
+}
+
+path_call!(
+    /// `stat(2)`.
+    "stat", c"stat", fn stat(path: *const c_char, buf: *mut libc::stat) -> c_int, path = path,
+    at = None
+);
+path_call!(
+    /// `stat64(2)`.
+    "stat", c"stat64", fn stat64(path: *const c_char, buf: *mut libc::stat64) -> c_int, path = path,
+    at = None
+);
+path_call!(
+    /// `lstat(2)`.
+    "stat", c"lstat", fn lstat(path: *const c_char, buf: *mut libc::stat) -> c_int, path = path,
+    at = None
+);
+path_call!(
+    /// `lstat64(2)`.
+    "stat", c"lstat64", fn lstat64(path: *const c_char, buf: *mut libc::stat64) -> c_int, path = path,
+    at = None
+);
+path_call!(
+    /// `fstatat(2)`.
+    "stat", c"fstatat",
+    fn fstatat(dir: c_int, path: *const c_char, buf: *mut libc::stat, flags: c_int) -> c_int,
+    path = path,
+    at = Some((dir, flags))
+);
+path_call!(
+    /// `fstatat64(2)`.
+    "stat", c"fstatat64",
+    fn fstatat64(dir: c_int, path: *const c_char, buf: *mut libc::stat64, flags: c_int) -> c_int,
+    path = path,
+    at = Some((dir, flags))
+);
+path_call!(
+    /// `statx(2)`, which `std::fs::metadata` uses on Linux.
+    "stat", c"statx",
+    fn statx(
+        dir: c_int,
+        path: *const c_char,
+        flags: c_int,
+        mask: libc::c_uint,
+        buf: *mut libc::statx
+    ) -> c_int,
+    path = path,
+    at = Some((dir, flags))
+);
+path_call!(
+    /// `mkdir(2)`.
+    "mkdir", c"mkdir", fn mkdir(path: *const c_char, mode: mode_t) -> c_int, path = path,
+    at = None
+);
+path_call!(
+    /// `mkdirat(2)`.
+    "mkdir", c"mkdirat", fn mkdirat(dir: c_int, path: *const c_char, mode: mode_t) -> c_int,
+    path = path,
+    at = None
+);
+path_call!(
+    /// `unlink(2)`.
+    "unlink", c"unlink", fn unlink(path: *const c_char) -> c_int, path = path,
+    at = None
+);
+path_call!(
+    /// `unlinkat(2)`.
+    "unlink", c"unlinkat", fn unlinkat(dir: c_int, path: *const c_char, flags: c_int) -> c_int,
+    path = path,
+    at = None
+);
+path_call!(
+    /// `rename(2)`.
+    "rename", c"rename", fn rename(from: *const c_char, to: *const c_char) -> c_int, path = from,
+    at = None
+);
+path_call!(
+    /// `renameat(2)`.
+    "rename", c"renameat",
+    fn renameat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char) -> c_int,
+    path = from,
+    at = None
+);

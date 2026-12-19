@@ -1,0 +1,202 @@
+//! TCP stream and listener semantics.
+
+use std::{
+    io::ErrorKind,
+    net::{Ipv4Addr, SocketAddr},
+};
+
+use compio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
+use compio_sim_conformance::conformance;
+
+const ANY_LOCAL: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 0);
+
+/// Returns a connected (client, server) pair. The handshake completes from
+/// the listen backlog, so connecting before accepting does not deadlock.
+async fn pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind(ANY_LOCAL).await.unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+    (client, server)
+}
+/// Writes until the write fails, returning the error.
+async fn write_until_error(stream: &mut TcpStream) -> std::io::Error {
+    for _ in 0..1000 {
+        let compio::BufResult(res, _) = stream.write(vec![7u8; 64 * 1024]).await;
+        if let Err(e) = res {
+            return e;
+        }
+        compio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    panic!("write never failed");
+}
+
+conformance! {
+    /// Pins: binding port 0 assigns a non-zero ephemeral port on the requested IP.
+    async fn bind_port_zero_assigns_port() {
+        let listener = TcpListener::bind(ANY_LOCAL).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
+        assert_ne!(addr.port(), 0);
+    }
+
+    /// Pins: binding a second listener to an address already listening fails with AddrInUse.
+    async fn bind_in_use_is_addr_in_use() {
+        let first = TcpListener::bind(ANY_LOCAL).await.unwrap();
+        let addr = first.local_addr().unwrap();
+        let err = TcpListener::bind(addr).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+    }
+
+    /// Pins: connecting to a port with no listener fails with ConnectionRefused.
+    async fn connect_without_listener_is_refused() {
+        let addr = TcpListener::bind(ANY_LOCAL).await.unwrap().local_addr().unwrap();
+        // The listener is dropped (closed) here; nothing listens on `addr`.
+        let err = TcpStream::connect(addr).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ConnectionRefused);
+    }
+
+    /// Pins: connect completes before the server calls accept (the backlog holds it).
+    async fn connect_completes_before_accept() {
+        let listener = TcpListener::bind(ANY_LOCAL).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
+        let (server, peer) = listener.accept().await.unwrap();
+        assert_eq!(peer, client.local_addr().unwrap());
+        assert_eq!(server.peer_addr().unwrap(), client.local_addr().unwrap());
+    }
+
+    /// Pins: local_addr/peer_addr of the two ends mirror each other; accept returns the client address.
+    async fn addresses_mirror() {
+        let listener = TcpListener::bind(ANY_LOCAL).await.unwrap();
+        let laddr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(laddr).await.unwrap();
+        let (server, from) = listener.accept().await.unwrap();
+        assert_eq!(client.peer_addr().unwrap(), laddr);
+        assert_eq!(server.local_addr().unwrap(), laddr);
+        assert_eq!(server.peer_addr().unwrap(), client.local_addr().unwrap());
+        assert_eq!(from, client.local_addr().unwrap());
+        assert_ne!(client.local_addr().unwrap().port(), 0);
+    }
+
+    /// Pins: bytes arrive in order and intact across the stream.
+    async fn send_recv_roundtrip() {
+        let (mut c, mut s) = pair().await;
+        let data: Vec<u8> = (0..=255u8).cycle().take(100_000).collect();
+        let writer = compio::runtime::spawn(async move {
+            c.write_all(data).await.0.unwrap();
+            c
+        });
+        let compio::BufResult(res, got) = s.read_exact(vec![0u8; 100_000]).await;
+        res.unwrap();
+        let expect: Vec<u8> = (0..=255u8).cycle().take(100_000).collect();
+        assert_eq!(got, expect);
+        drop(writer.await.unwrap());
+    }
+
+    /// Pins: read returns as soon as some bytes are available, never more than the buffer holds.
+    async fn read_is_partial() {
+        let (mut c, mut s) = pair().await;
+        c.write_all(b"0123456789").await.0.unwrap();
+        // A short buffer gets at most its capacity.
+        let compio::BufResult(n, buf) = s.read(Vec::with_capacity(4)).await;
+        assert_eq!(n.unwrap(), 4);
+        assert_eq!(buf, b"0123");
+        // A large buffer does not wait to be filled.
+        let compio::BufResult(n, buf) = s.read(Vec::with_capacity(100)).await;
+        let n = n.unwrap();
+        assert!((1..=6).contains(&n), "read {n}");
+        assert_eq!(&buf[..], &b"456789"[..n]);
+    }
+
+    /// Pins: after the peer closes, buffered data is still readable, then read returns 0 (EOF) repeatedly.
+    async fn peer_close_reads_data_then_eof() {
+        let (mut c, mut s) = pair().await;
+        c.write_all(b"bye").await.0.unwrap();
+        drop(c);
+        let compio::BufResult(res, buf) = s.read_exact(vec![0u8; 3]).await;
+        res.unwrap();
+        assert_eq!(buf, b"bye");
+        for _ in 0..2 {
+            let compio::BufResult(n, _) = s.read(Vec::with_capacity(16)).await;
+            assert_eq!(n.unwrap(), 0);
+        }
+    }
+
+    /// Pins: the first write after the peer closed is accepted; once its RST arrives, writes fail with BrokenPipe.
+    async fn write_after_peer_close_errors() {
+        let (mut c, s) = pair().await;
+        drop(s);
+        let compio::BufResult(n, _) = c.write(b"x".to_vec()).await;
+        assert_eq!(n.unwrap(), 1);
+        let err = write_until_error(&mut c).await;
+        assert_eq!(err.kind(), ErrorKind::BrokenPipe);
+    }
+
+    /// Pins: a peer closing with unread data in its receive buffer resets: our read fails with ConnectionReset.
+    async fn close_with_unread_data_resets() {
+        let (c, mut s) = pair().await;
+        s.write_all(b"never read").await.0.unwrap();
+        // Let the bytes reach the client's receive buffer before it closes.
+        compio::time::sleep(std::time::Duration::from_millis(10)).await;
+        drop(c);
+        let err = s.read(Vec::with_capacity(16)).await.0.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ConnectionReset);
+
+    }
+
+    /// Pins: shutting down the write half gives the peer EOF while the reverse direction keeps working.
+    async fn shutdown_write_half() {
+        let (mut c, mut s) = pair().await;
+        c.write_all(b"req").await.0.unwrap();
+        c.shutdown().await.unwrap();
+        let compio::BufResult(res, buf) = s.read_to_end(Vec::new()).await;
+        assert_eq!(res.unwrap(), 3);
+        assert_eq!(buf, b"req");
+        s.write_all(b"resp").await.0.unwrap();
+        drop(s);
+        let compio::BufResult(res, buf) = c.read_to_end(Vec::new()).await;
+        assert_eq!(res.unwrap(), 4);
+        assert_eq!(buf, b"resp");
+    }
+
+    /// Pins: writing after our own write-half shutdown fails with BrokenPipe.
+    async fn write_after_own_shutdown_is_broken_pipe() {
+        let (mut c, _s) = pair().await;
+        c.shutdown().await.unwrap();
+        let err = c.write(b"x".to_vec()).await.0.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::BrokenPipe);
+    }
+
+    /// Pins: nodelay is off by default and set_nodelay is reflected by nodelay().
+    async fn set_nodelay_roundtrips() {
+        let (c, _s) = pair().await;
+        assert!(!c.nodelay().unwrap());
+        c.set_nodelay(true).unwrap();
+        assert!(c.nodelay().unwrap());
+        c.set_nodelay(false).unwrap();
+        assert!(!c.nodelay().unwrap());
+    }
+
+    /// Pins: a listener bound to the unspecified address accepts loopback connections and reports 0.0.0.0.
+    async fn unspecified_bind_accepts_loopback() {
+        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(listener.local_addr().unwrap().ip(), Ipv4Addr::UNSPECIFIED);
+        let client = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        assert_eq!(server.local_addr().unwrap(), SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+        drop(client);
+    }
+
+    /// Pins: a listener's port can be reused for a new listener right after the old one closes.
+    async fn rebind_after_close() {
+        let addr = TcpListener::bind(ANY_LOCAL).await.unwrap().local_addr().unwrap();
+        let again = TcpListener::bind(addr).await.unwrap();
+        assert_eq!(again.local_addr().unwrap(), addr);
+    }
+}

@@ -196,7 +196,7 @@ dependencies = [
 [[package]]
 name = "compio"
 version = "0.20.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "compio-buf",
  "compio-driver",
@@ -213,7 +213,7 @@ dependencies = [
 [[package]]
 name = "compio-buf"
 version = "0.9.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "arrayvec",
  "bytes",
@@ -222,7 +222,7 @@ dependencies = [
 [[package]]
 name = "compio-driver"
 version = "0.13.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "bitflags",
  "cfg_aliases",
@@ -252,7 +252,7 @@ dependencies = [
 [[package]]
 name = "compio-executor"
 version = "0.2.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "compio-log",
  "compio-send-wrapper",
@@ -265,7 +265,7 @@ dependencies = [
 [[package]]
 name = "compio-fs"
 version = "0.13.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
@@ -283,7 +283,7 @@ dependencies = [
 [[package]]
 name = "compio-io"
 version = "0.11.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "bytemuck",
  "compio-buf",
@@ -299,7 +299,7 @@ dependencies = [
 [[package]]
 name = "compio-log"
 version = "0.3.0-beta.1"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "tracing",
 ]
@@ -307,7 +307,7 @@ dependencies = [
 [[package]]
 name = "compio-net"
 version = "0.13.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "compio-buf",
  "compio-driver",
@@ -327,7 +327,7 @@ dependencies = [
 [[package]]
 name = "compio-quic"
 version = "0.9.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
@@ -352,7 +352,7 @@ dependencies = [
 [[package]]
 name = "compio-runtime"
 version = "0.13.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "compio-buf",
  "compio-driver",
@@ -422,12 +422,12 @@ dependencies = [
 [[package]]
 name = "compio-task"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 
 [[package]]
 name = "compio-tls"
 version = "0.11.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "futures-rustls",
  "futures-util",
@@ -437,7 +437,7 @@ dependencies = [
 [[package]]
 name = "compio-ws"
 version = "0.5.0-beta.2"
-source = "git+https://github.com/mattisonchao/compio?rev=b9c404234f46e9f9c71552f9a0296e421519719f#b9c404234f46e9f9c71552f9a0296e421519719f"
+source = "git+https://github.com/mattisonchao/compio?rev=fa9bd16390b00cd1eada84c1469a36775e2a24db#fa9bd16390b00cd1eada84c1469a36775e2a24db"
 dependencies = [
  "async-tungstenite",
  "compio-buf",

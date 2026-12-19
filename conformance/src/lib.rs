@@ -66,6 +66,20 @@ where
     runtime.block_on(f())
 }
 
+/// Runs `f` to completion in a simulation, on compio's simulated backend
+/// (`--cfg compio_sim`).
+#[cfg(compio_sim)]
+pub fn run_sim<F, Fut>(f: F) -> Fut::Output
+where
+    F: FnOnce() -> Fut,
+    Fut: Future,
+{
+    let mut sim = compio_sim::Builder::new()
+        .build()
+        .expect("build simulation");
+    sim.block_on(f()).expect("simulation finishes")
+}
+
 /// A uniquely named scratch directory, removed on drop.
 pub struct Scratch {
     path: PathBuf,
@@ -78,8 +92,13 @@ impl Scratch {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let path =
             std::env::temp_dir().join(format!("compio-conformance-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir(&path).expect("create scratch dir");
+        #[cfg(compio_sim)]
+        compio_sim::fs::create_dir_all(&path).expect("create scratch dir");
+        #[cfg(not(compio_sim))]
+        {
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir(&path).expect("create scratch dir");
+        }
         Self { path }
     }
 
@@ -102,6 +121,8 @@ impl Default for Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        // A simulated directory disappears with its simulation.
+        #[cfg(not(compio_sim))]
         let _ = std::fs::remove_dir_all(&self.path);
     }
 }
@@ -129,19 +150,26 @@ macro_rules! conformance {
 
             async fn body() $body
 
-            #[cfg(all(target_os = "linux", feature = "io-uring"))]
+            #[cfg(compio_sim)]
+            #[test]
+            fn sim() {
+                $crate::run_sim(body)
+            }
+
+            #[cfg(all(not(compio_sim), target_os = "linux", feature = "io-uring"))]
             #[test]
             fn io_uring() {
                 $crate::run($crate::Backend::IoUring, body)
             }
 
-            #[cfg(feature = "polling")]
+            #[cfg(all(not(compio_sim), feature = "polling"))]
             #[test]
             fn polling() {
                 $crate::run($crate::Backend::Polling, body)
             }
 
             #[cfg(not(any(
+                compio_sim,
                 all(target_os = "linux", feature = "io-uring"),
                 feature = "polling",
             )))]

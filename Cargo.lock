@@ -213,6 +213,7 @@ name = "compio-sim-conformance"
 version = "0.0.0"
 dependencies = [
  "compio",
+ "compio-sim",
  "libc",
 ]
 

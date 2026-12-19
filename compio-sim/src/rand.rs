@@ -112,6 +112,46 @@ pub fn choose<T>(items: &[T]) -> Option<&T> {
     }
 }
 
+/// Draws from one named stream of the running simulation, for the
+/// simulator's own choices.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct In(pub(crate) crate::Stream);
+
+impl In {
+    pub(crate) fn u64(self) -> u64 {
+        context::with(|shared| shared.draw(self.0))
+    }
+
+    pub(crate) fn below(self, n: u64) -> u64 {
+        below_with(n, || self.u64())
+    }
+
+    pub(crate) fn range(self, range: Range<u64>) -> u64 {
+        assert!(range.start < range.end, "empty range {range:?}");
+        range.start + self.below(range.end - range.start)
+    }
+
+    pub(crate) fn f64(self) -> f64 {
+        (self.u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
+    }
+
+    pub(crate) fn chance(self, p: f64) -> bool {
+        self.f64() < p
+    }
+
+    #[cfg_attr(not(compio_sim), allow(dead_code))]
+    pub(crate) fn shuffle<T>(self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            let j = self.below(i as u64 + 1) as usize;
+            items.swap(i, j);
+        }
+    }
+
+    pub(crate) fn choose<T>(self, items: &[T]) -> Option<&T> {
+        (!items.is_empty()).then(|| &items[self.below(items.len() as u64) as usize])
+    }
+}
+
 /// The generator behind a simulation: xoshiro256**, seeded through splitmix64
 /// so that nearby seeds give unrelated streams.
 #[derive(Debug, Clone)]

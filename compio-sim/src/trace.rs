@@ -70,10 +70,21 @@ pub enum Stream {
     Net,
     /// Disk latencies and what a power loss keeps.
     Disk,
+    /// The faults that fault workloads inject.
+    Faults,
+    /// The configuration a test spec draws per seed.
+    Config,
 }
 
 impl Stream {
-    pub(crate) const ALL: [Self; 4] = [Self::User, Self::Sched, Self::Net, Self::Disk];
+    pub(crate) const ALL: [Self; 6] = [
+        Self::User,
+        Self::Sched,
+        Self::Net,
+        Self::Disk,
+        Self::Faults,
+        Self::Config,
+    ];
 
     pub(crate) fn index(self) -> usize {
         self as usize
@@ -87,6 +98,8 @@ impl Stream {
             Self::Sched => 0x7363_6865_645f_7631,
             Self::Net => 0x6e65_745f_5f5f_7631,
             Self::Disk => 0x6469_736b_5f5f_7631,
+            Self::Faults => 0x6661_756c_7473_7631,
+            Self::Config => 0x636f_6e66_6967_7631,
         }
     }
 }
@@ -98,6 +111,8 @@ impl fmt::Display for Stream {
             Self::Sched => "sched",
             Self::Net => "net",
             Self::Disk => "disk",
+            Self::Faults => "faults",
+            Self::Config => "config",
         })
     }
 }

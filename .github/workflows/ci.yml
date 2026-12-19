@@ -55,14 +55,14 @@ jobs:
       - run: just test-polling
 
   msrv:
-    name: msrv (1.91)
+    name: msrv (1.93)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.91
+      - uses: dtolnay/rust-toolchain@1.93
       - uses: Swatinem/rust-cache@v2
-      # `+1.91` takes precedence over rust-toolchain.toml.
-      - run: cargo +1.91 check --workspace --all-targets
+      # `+1.93` takes precedence over rust-toolchain.toml.
+      - run: cargo +1.93 check --workspace --all-targets
 
   seeds:
     name: 64 seeds, replay checked (${{ matrix.os }})

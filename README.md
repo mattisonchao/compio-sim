@@ -39,7 +39,7 @@ Each compio-sim version works with one compio version. Your code must use that s
 |---|---|
 | 0.1 | git `mattisonchao/compio` at `8877a044` (upstream master, with the runtime `Clock` hook) |
 
-Rust 1.91 or newer. Linux (io_uring or polling) and macOS.
+Rust 1.93 or newer. Linux (io_uring or polling) and macOS.
 
 ### Install
 

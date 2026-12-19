@@ -36,7 +36,7 @@ COMPIO_SIM_CHECK_DETERMINISM=1 cargo test       # run each seed twice, compare t
 
 ### Status
 
-Early development; not yet on crates.io. Time and randomness are always simulated. With `RUSTFLAGS="--cfg compio_sim"` (Linux), sockets and files run on an in-memory network and disk; without it, I/O still uses the kernel. QUIC and HTTP/3 (compio-quic) run on the simulated network, with seeded UDP loss. Tests use `#[compio_sim::test]`, replay a seed with `COMPIO_SIM_SEED=<n>` and check that a run replays with `COMPIO_SIM_CHECK_DETERMINISM=1`.
+Early development; not yet on crates.io. Time and randomness are always simulated. With `RUSTFLAGS="--cfg compio_sim"` (Linux), sockets and files run on an in-memory network and disk; without it, I/O still uses the kernel. QUIC and HTTP/3 (compio-quic) run on the simulated network, with seeded UDP loss. On Linux it also replaces libc's clocks and random source, so `std` clocks, hash maps, `rand` and TLS replay from the seed, and it reports calls that go around compio to the real machine. `buggify!` and `process_local!` come in the small `compio-sim-buggify` crate. Tests use `#[compio_sim::test]`, replay a seed with `COMPIO_SIM_SEED=<n>` and check that a run replays with `COMPIO_SIM_CHECK_DETERMINISM=1`.
 
 ### Compatibility
 

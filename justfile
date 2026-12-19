@@ -61,3 +61,7 @@ publish:
 
 # Everything a release must pass: the full check, 1000 seeds and packaging.
 release-check: check (sim-test "1000") publish-check
+
+# Run the op-level conformance suite on both compio drivers.
+conformance *args:
+    cargo test -p compio-sim-conformance --features polling {{args}}

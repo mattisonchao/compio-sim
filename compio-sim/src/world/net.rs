@@ -372,7 +372,7 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
             // A Unix socket lives in the file system; an existing path, even
             // a stale socket file, is in use.
             let now = st.now;
-            st.fs.make_socket_node(&path, now)?;
+            st.fs().make_socket_node(&path, now)?;
             Addr::Unix(Some(path))
         }
         Addr::Unix(None) => Addr::Unix(None),
@@ -483,7 +483,7 @@ pub(crate) fn connect(
                     return Poll::Ready(Err(errno(libc::EINVAL)));
                 };
                 // Missing path: ENOENT now, as the kernel resolves it at once.
-                if !st.fs.exists(path) {
+                if !st.fs().exists(path) {
                     return Poll::Ready(Err(errno(libc::ENOENT)));
                 }
             }

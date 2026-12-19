@@ -1,12 +1,16 @@
-//! The simulated file system: one tree, with a page cache and a durable copy
-//! of every file.
+//! The simulated file system of one machine's disk.
 //!
-//! Writes are visible at once to every reader. Only what `sync` (or
-//! `sync_data`) flushed survives [`Fs::power_loss`].
+//! Each file has durable content and a page cache: the writes and size changes
+//! made since its last sync, in order. Each directory change (create, link,
+//! rename, unlink) is pending until the directory it touches is fsynced; a
+//! rename needs both parents. Readers always see the live state.
 //!
-//! TODO(model): directory entries are durable at once; a crash should also
-//! lose creates, renames and unlinks whose directory was not synced.
-//! TODO(faults): disk errors and torn writes hook in at the op methods.
+//! On a power loss every pending write, independently and from the seed, is
+//! lost, kept, or torn by sector; the pending directory changes are kept as a
+//! prefix in order, possibly empty; and a file whose size grew may keep the
+//! grown size with a zero tail.
+//!
+//! TODO(model): the `lenient` (ext4 `data=ordered`) rename knob.
 
 use std::{
     collections::BTreeMap,
@@ -14,10 +18,14 @@ use std::{
     io,
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
+    task::Waker,
     time::Duration,
 };
 
-use compio::driver::op::{FileAttr, Mode, OFlags, Stat};
+use compio::driver::{
+    op::{FileAttr, Mode, OFlags, Stat},
+    sim::{LockKind, SimDirEntry, SimHandle},
+};
 
 use super::errno;
 
@@ -29,23 +37,83 @@ const UMASK: u32 = 0o022;
 const MAX_SYMLINKS: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     File,
     Dir,
     Symlink,
     Socket,
 }
 
+impl Kind {
+    fn mode_bits(self) -> u32 {
+        match self {
+            Kind::File => libc::S_IFREG,
+            Kind::Dir => libc::S_IFDIR,
+            Kind::Symlink => libc::S_IFLNK,
+            Kind::Socket => libc::S_IFSOCK,
+        }
+    }
+}
+
+/// A change to file content not yet synced.
 #[derive(Debug, Clone)]
+enum Dirty {
+    Write { offset: usize, data: Vec<u8> },
+    SetLen(usize),
+}
+
+#[derive(Debug)]
 struct Inode {
     kind: Kind,
     mode: u32,
-    nlink: u64,
+    durable_mode: u32,
     data: Vec<u8>,
     durable: Vec<u8>,
+    dirty: Vec<Dirty>,
     target: PathBuf,
     mtime: Duration,
     ctime: Duration,
+    locks: Vec<(SimHandle, LockKind)>,
+    lock_waiters: Vec<Waker>,
+}
+
+impl Inode {
+    fn new(kind: Kind, mode: u32, now: Duration) -> Self {
+        Self {
+            kind,
+            mode,
+            durable_mode: mode,
+            data: Vec::new(),
+            durable: Vec::new(),
+            dirty: Vec::new(),
+            target: PathBuf::new(),
+            mtime: now,
+            ctime: now,
+            locks: Vec::new(),
+            lock_waiters: Vec::new(),
+        }
+    }
+
+    fn wake_lock_waiters(&mut self) {
+        for w in self.lock_waiters.drain(..) {
+            w.wake();
+        }
+    }
+}
+
+/// A directory change waiting for its directories to be synced.
+#[derive(Debug, Clone)]
+struct Change {
+    op: ChangeOp,
+    // Directories whose fsync the change still waits for.
+    waiting: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+enum ChangeOp {
+    Add { path: PathBuf, ino: u64 },
+    Remove { path: PathBuf },
+    Rename { from: PathBuf, to: PathBuf },
 }
 
 /// An open file or directory.
@@ -63,6 +131,11 @@ impl OpenFile {
         self.ino
     }
 
+    /// The path the file was opened at.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The path a relative path is resolved against, when this handle is a
     /// directory.
     pub(crate) fn dir_path(&self) -> io::Result<PathBuf> {
@@ -70,10 +143,119 @@ impl OpenFile {
     }
 }
 
+/// An entry of a [`DiskImage`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageEntry {
+    /// A regular file with its content and permission bits.
+    File {
+        /// The content.
+        data: Vec<u8>,
+        /// The permission bits.
+        mode: u32,
+    },
+    /// A directory with its permission bits.
+    Dir {
+        /// The permission bits.
+        mode: u32,
+    },
+    /// A symbolic link.
+    Symlink {
+        /// Where it points.
+        target: PathBuf,
+    },
+}
+
+/// The durable state of a disk, as a power loss right now would keep it with
+/// every unsynced write lost. Taken with
+/// [`Disk::snapshot`](crate::fs::Disk::snapshot), edited, and booted with
+/// [`Disk::boot`](crate::fs::Disk::boot).
+///
+/// Hard links become independent files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiskImage {
+    entries: BTreeMap<PathBuf, ImageEntry>,
+}
+
+impl DiskImage {
+    /// The paths in the image, in order.
+    pub fn list(&self) -> Vec<PathBuf> {
+        self.entries.keys().cloned().collect()
+    }
+
+    /// The entry at `path`.
+    pub fn entry(&self, path: impl AsRef<Path>) -> Option<&ImageEntry> {
+        self.entries.get(path.as_ref())
+    }
+
+    /// The content of the file at `path`.
+    pub fn read(&self, path: impl AsRef<Path>) -> Option<&[u8]> {
+        match self.entries.get(path.as_ref()) {
+            Some(ImageEntry::File { data, .. }) => Some(data),
+            _ => None,
+        }
+    }
+
+    fn file_mut(&mut self, path: &Path) -> &mut Vec<u8> {
+        match self
+            .entries
+            .entry(path.to_path_buf())
+            .or_insert(ImageEntry::File {
+                data: Vec::new(),
+                mode: 0o644,
+            }) {
+            ImageEntry::File { data, .. } => data,
+            _ => panic!("compio-sim: {} is not a file in the image", path.display()),
+        }
+    }
+
+    /// Write `bytes` at `offset` of the file at `path`, creating it (but not
+    /// its directories) and extending it with zeros as needed.
+    pub fn write(&mut self, path: impl AsRef<Path>, offset: usize, bytes: &[u8]) {
+        let data = self.file_mut(path.as_ref());
+        if data.len() < offset + bytes.len() {
+            data.resize(offset + bytes.len(), 0);
+        }
+        data[offset..offset + bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// Cut or extend (with zeros) the file at `path` to `len` bytes.
+    pub fn truncate(&mut self, path: impl AsRef<Path>, len: usize) {
+        self.file_mut(path.as_ref()).resize(len, 0);
+    }
+
+    /// Overwrite `range` of the file at `path` with zeros.
+    pub fn zero(&mut self, path: impl AsRef<Path>, range: std::ops::Range<usize>) {
+        let data = self.file_mut(path.as_ref());
+        let end = range.end.min(data.len());
+        data[range.start.min(end)..end].fill(0);
+    }
+
+    /// Flip every bit of `range` of the file at `path`.
+    pub fn corrupt(&mut self, path: impl AsRef<Path>, range: std::ops::Range<usize>) {
+        let data = self.file_mut(path.as_ref());
+        let end = range.end.min(data.len());
+        for b in &mut data[range.start.min(end)..end] {
+            *b = !*b;
+        }
+    }
+
+    /// Remove `path` and everything under it.
+    pub fn remove(&mut self, path: impl AsRef<Path>) {
+        let path = path.as_ref();
+        self.entries.retain(|p, _| !p.starts_with(path));
+    }
+}
+
+/// The file system of one disk.
 pub(crate) struct Fs {
+    /// The live namespace.
     entries: BTreeMap<PathBuf, u64>,
+    /// The durable namespace.
+    durable: BTreeMap<PathBuf, u64>,
+    pending: Vec<Change>,
     inodes: BTreeMap<u64, Inode>,
     next_ino: u64,
+    sector: usize,
 }
 
 fn cpath(path: &CStr) -> &Path {
@@ -95,52 +277,179 @@ fn absolute(base: &Path, path: &Path) -> PathBuf {
     out
 }
 
+fn parent(path: &Path) -> PathBuf {
+    path.parent().unwrap_or(Path::new("/")).to_path_buf()
+}
+
+/// Apply a directory change to a namespace.
+fn apply(entries: &mut BTreeMap<PathBuf, u64>, op: &ChangeOp) {
+    match op {
+        ChangeOp::Add { path, ino } => {
+            entries.insert(path.clone(), *ino);
+        }
+        ChangeOp::Remove { path } => {
+            entries.remove(path);
+        }
+        ChangeOp::Rename { from, to } => {
+            let Some(ino) = entries.remove(from) else {
+                return;
+            };
+            entries.retain(|p, _| !p.starts_with(to) || p == to);
+            entries.insert(to.clone(), ino);
+            let moved: Vec<_> = entries
+                .keys()
+                .filter(|p| p.starts_with(from) && *p != from)
+                .cloned()
+                .collect();
+            for child in moved {
+                let ino = entries.remove(&child).expect("child");
+                entries.insert(to.join(child.strip_prefix(from).expect("child")), ino);
+            }
+        }
+    }
+}
+
 impl Fs {
     pub(crate) fn new() -> Self {
         let mut fs = Self {
             entries: BTreeMap::new(),
+            durable: BTreeMap::new(),
+            pending: Vec::new(),
             inodes: BTreeMap::new(),
             next_ino: 1,
+            sector: 512,
         };
-        fs.insert(PathBuf::from("/"), Kind::Dir, 0o755, Duration::ZERO);
+        let mut image = DiskImage::default();
+        image
+            .entries
+            .insert(PathBuf::from("/"), ImageEntry::Dir { mode: 0o755 });
         for dir in ["/tmp", "/var", "/var/tmp"] {
-            fs.insert(PathBuf::from(dir), Kind::Dir, 0o1777, Duration::ZERO);
+            image
+                .entries
+                .insert(PathBuf::from(dir), ImageEntry::Dir { mode: 0o1777 });
         }
-        let _ = fs.create_dir_all(&std::env::temp_dir(), Duration::ZERO);
+        let mut cur = PathBuf::from("/");
+        for c in std::env::temp_dir().components().skip(1) {
+            cur.push(c);
+            image
+                .entries
+                .entry(cur.clone())
+                .or_insert(ImageEntry::Dir { mode: 0o755 });
+        }
+        fs.boot(&image);
         fs
     }
 
-    fn insert(&mut self, path: PathBuf, kind: Kind, mode: u32, now: Duration) -> u64 {
-        self.next_ino += 1;
-        let ino = self.next_ino;
-        self.inodes.insert(
-            ino,
-            Inode {
-                kind,
-                mode,
-                nlink: 1,
-                data: Vec::new(),
-                durable: Vec::new(),
-                target: PathBuf::new(),
-                mtime: now,
-                ctime: now,
-            },
-        );
-        self.entries.insert(path, ino);
-        ino
+    /// Replace everything with `image`, durable at once.
+    pub(crate) fn boot(&mut self, image: &DiskImage) {
+        self.entries.clear();
+        self.durable.clear();
+        self.pending.clear();
+        self.inodes.clear();
+        for (path, entry) in &image.entries {
+            let (kind, mode) = match entry {
+                ImageEntry::File { mode, .. } => (Kind::File, *mode),
+                ImageEntry::Dir { mode } => (Kind::Dir, *mode),
+                ImageEntry::Symlink { .. } => (Kind::Symlink, 0o777),
+            };
+            self.next_ino += 1;
+            let ino = self.next_ino;
+            let mut inode = Inode::new(kind, mode, Duration::ZERO);
+            match entry {
+                ImageEntry::File { data, .. } => {
+                    inode.data = data.clone();
+                    inode.durable = data.clone();
+                }
+                ImageEntry::Symlink { target } => inode.target = target.clone(),
+                ImageEntry::Dir { .. } => {}
+            }
+            self.inodes.insert(ino, inode);
+            self.entries.insert(path.clone(), ino);
+        }
+        if !self.entries.contains_key(Path::new("/")) {
+            self.next_ino += 1;
+            self.inodes
+                .insert(self.next_ino, Inode::new(Kind::Dir, 0o755, Duration::ZERO));
+            self.entries.insert(PathBuf::from("/"), self.next_ino);
+        }
+        self.durable = self.entries.clone();
     }
 
-    /// Create a directory and its missing parents.
+    /// The durable state, as a power loss now would keep it with every
+    /// unsynced write lost.
+    pub(crate) fn snapshot(&self) -> DiskImage {
+        let mut image = DiskImage::default();
+        for (path, ino) in &self.durable {
+            let inode = &self.inodes[ino];
+            let entry = match inode.kind {
+                Kind::File => ImageEntry::File {
+                    data: inode.durable.clone(),
+                    mode: inode.durable_mode,
+                },
+                Kind::Dir => ImageEntry::Dir {
+                    mode: inode.durable_mode,
+                },
+                Kind::Symlink => ImageEntry::Symlink {
+                    target: inode.target.clone(),
+                },
+                Kind::Socket => continue,
+            };
+            image.entries.insert(path.clone(), entry);
+        }
+        image
+    }
+
+    fn new_inode(&mut self, kind: Kind, mode: u32, now: Duration) -> u64 {
+        self.next_ino += 1;
+        self.inodes
+            .insert(self.next_ino, Inode::new(kind, mode, now));
+        self.next_ino
+    }
+
+    /// Record a directory change: apply it to the live namespace and queue it
+    /// for the durable one until `dirs` are synced.
+    fn change(&mut self, op: ChangeOp) {
+        let mut waiting = match &op {
+            ChangeOp::Add { path, .. } | ChangeOp::Remove { path } => vec![parent(path)],
+            ChangeOp::Rename { from, to } => vec![parent(from), parent(to)],
+        };
+        waiting.dedup();
+        apply(&mut self.entries, &op);
+        self.pending.push(Change { op, waiting });
+    }
+
+    /// Make the changes of directory `dir` durable.
+    fn sync_dir(&mut self, dir: &Path) {
+        for change in &mut self.pending {
+            change.waiting.retain(|d| d != dir);
+        }
+        // Changes apply in order; one still waiting holds back nothing else,
+        // as each touches its own entries.
+        let mut rest = Vec::new();
+        for change in std::mem::take(&mut self.pending) {
+            if change.waiting.is_empty() {
+                apply(&mut self.durable, &change.op);
+            } else {
+                rest.push(change);
+            }
+        }
+        self.pending = rest;
+    }
+
+    /// Create a directory and its missing parents, durable at once. For test
+    /// setup.
     pub(crate) fn create_dir_all(&mut self, path: &Path, now: Duration) -> io::Result<()> {
         let path = absolute(Path::new("/"), path);
         let mut cur = PathBuf::from("/");
         for c in path.components().skip(1) {
             cur.push(c);
-            match self.entries.get(&cur).map(|ino| self.inodes[ino].kind) {
+            match self.lookup(&cur).map(|ino| self.inodes[&ino].kind) {
                 Some(Kind::Dir) => {}
                 Some(_) => return Err(errno(libc::ENOTDIR)),
                 None => {
-                    self.insert(cur.clone(), Kind::Dir, 0o755, now);
+                    let ino = self.new_inode(Kind::Dir, 0o755, now);
+                    self.entries.insert(cur.clone(), ino);
+                    self.durable.insert(cur.clone(), ino);
                 }
             }
         }
@@ -171,8 +480,7 @@ impl Fs {
                         if hops > MAX_SYMLINKS {
                             return Err(errno(libc::ELOOP));
                         }
-                        let parent = cur.parent().unwrap_or(Path::new("/")).to_path_buf();
-                        let mut next = absolute(&parent, &inode.target);
+                        let mut next = absolute(&parent(&cur), &inode.target);
                         for rest in &comps[i + 1..] {
                             next.push(rest);
                         }
@@ -195,12 +503,16 @@ impl Fs {
 
     /// The parent of a resolved path must be an existing directory.
     fn check_parent(&self, path: &Path) -> io::Result<()> {
-        let parent = path.parent().unwrap_or(Path::new("/"));
-        match self.lookup(parent).map(|ino| self.inodes[&ino].kind) {
+        match self.lookup(&parent(path)).map(|ino| self.inodes[&ino].kind) {
             Some(Kind::Dir) => Ok(()),
             Some(_) => Err(errno(libc::ENOTDIR)),
             None => Err(errno(libc::ENOENT)),
         }
+    }
+
+    /// The absolute path an op names, for the op trace and filters.
+    pub(crate) fn op_path(base: &Path, path: &CStr) -> PathBuf {
+        absolute(base, cpath(path))
     }
 
     pub(crate) fn exists(&self, path: &Path) -> bool {
@@ -214,7 +526,8 @@ impl Fs {
             return Err(errno(libc::EADDRINUSE));
         }
         self.check_parent(&path)?;
-        self.insert(path, Kind::Socket, 0o755 & !UMASK, now);
+        let ino = self.new_inode(Kind::Socket, 0o755 & !UMASK, now);
+        self.change(ChangeOp::Add { path, ino });
         Ok(())
     }
 
@@ -251,6 +564,7 @@ impl Fs {
                 if write && flags.contains(OFlags::TRUNC) {
                     let inode = self.inodes.get_mut(&ino).expect("inode");
                     inode.data.clear();
+                    inode.dirty.push(Dirty::SetLen(0));
                     inode.mtime = now;
                 }
                 ino
@@ -260,12 +574,12 @@ impl Fs {
                     return Err(errno(libc::ENOENT));
                 }
                 self.check_parent(&resolved)?;
-                self.insert(
-                    resolved.clone(),
-                    Kind::File,
-                    mode.as_raw_mode() & 0o7777 & !UMASK,
-                    now,
-                )
+                let ino = self.new_inode(Kind::File, mode.as_raw_mode() & 0o7777 & !UMASK, now);
+                self.change(ChangeOp::Add {
+                    path: resolved.clone(),
+                    ino,
+                });
+                ino
             }
         };
         Ok(OpenFile {
@@ -277,7 +591,19 @@ impl Fs {
         })
     }
 
-    pub(crate) fn close(&mut self, _: OpenFile) {}
+    pub(crate) fn is_dir(&self, file: &OpenFile) -> bool {
+        self.inodes[&file.ino].kind == Kind::Dir
+    }
+
+    /// A handle closed: drop its lock.
+    pub(crate) fn close(&mut self, h: SimHandle, file: OpenFile) {
+        if let Some(inode) = self.inodes.get_mut(&file.ino)
+            && inode.locks.iter().any(|(o, _)| *o == h)
+        {
+            inode.locks.retain(|(o, _)| *o != h);
+            inode.wake_lock_waiters();
+        }
+    }
 
     pub(crate) fn read_at(
         &self,
@@ -323,13 +649,39 @@ impl Fs {
             inode.data.resize(end, 0);
         }
         inode.data[start..end].copy_from_slice(data);
+        inode.dirty.push(Dirty::Write {
+            offset: start,
+            data: data.to_vec(),
+        });
         inode.mtime = now;
         Ok(data.len())
     }
 
-    pub(crate) fn sync(&mut self, file: &OpenFile) {
+    /// `fsync` (`datasync == false`) or `fdatasync`. On a directory it makes
+    /// the directory's entry changes durable.
+    pub(crate) fn sync(&mut self, file: &OpenFile, datasync: bool) {
         let inode = self.inodes.get_mut(&file.ino).expect("inode");
-        inode.durable = inode.data.clone();
+        if inode.kind == Kind::Dir {
+            if !datasync {
+                inode.durable_mode = inode.mode;
+            }
+            let path = file.path.clone();
+            self.sync_dir(&path);
+            return;
+        }
+        let old = std::mem::replace(&mut inode.durable, inode.data.clone());
+        inode.dirty.clear();
+        if datasync {
+            // fdatasync makes the size durable only when it grew: a shrink
+            // stays pending over the old tail.
+            let len = inode.data.len();
+            if len < old.len() {
+                inode.durable.extend_from_slice(&old[len..]);
+                inode.dirty.push(Dirty::SetLen(len));
+            }
+        } else {
+            inode.durable_mode = inode.mode;
+        }
     }
 
     pub(crate) fn truncate(&mut self, file: &OpenFile, size: u64, now: Duration) -> io::Result<()> {
@@ -338,29 +690,25 @@ impl Fs {
         }
         let inode = self.inodes.get_mut(&file.ino).expect("inode");
         inode.data.resize(size as usize, 0);
+        inode.dirty.push(Dirty::SetLen(size as usize));
         inode.mtime = now;
         Ok(())
     }
 
     pub(crate) fn stat_ino(&self, ino: u64) -> FileAttr {
         let inode = &self.inodes[&ino];
-        let kind = match inode.kind {
-            Kind::File => libc::S_IFREG,
-            Kind::Dir => libc::S_IFDIR,
-            Kind::Symlink => libc::S_IFLNK,
-            Kind::Socket => libc::S_IFSOCK,
-        };
         let size = match inode.kind {
             Kind::File => inode.data.len() as u64,
             Kind::Dir => 4096,
             Kind::Symlink => inode.target.as_os_str().len() as u64,
             Kind::Socket => 0,
         };
+        let nlink = self.entries.values().filter(|i| **i == ino).count();
         let mut stat = zeroed_stat();
         stat.st_dev = 1;
         stat.st_ino = ino as _;
-        stat.st_mode = kind | inode.mode;
-        stat.st_nlink = inode.nlink as _;
+        stat.st_mode = inode.kind.mode_bits() | inode.mode;
+        stat.st_nlink = nlink as _;
         stat.st_uid = UID;
         stat.st_gid = GID;
         stat.st_size = size as _;
@@ -393,7 +741,8 @@ impl Fs {
             return Err(errno(libc::EEXIST));
         }
         self.check_parent(&path)?;
-        self.insert(path, Kind::Dir, mode.as_raw_mode() & 0o7777 & !UMASK, now);
+        let ino = self.new_inode(Kind::Dir, mode.as_raw_mode() & 0o7777 & !UMASK, now);
+        self.change(ChangeOp::Add { path, ino });
         Ok(())
     }
 
@@ -406,13 +755,25 @@ impl Fs {
             .collect()
     }
 
-    fn unlink_entry(&mut self, path: &Path) {
-        if let Some(ino) = self.entries.remove(path)
-            && let Some(inode) = self.inodes.get_mut(&ino)
-        {
-            // Open handles keep the inode; it is never reclaimed.
-            inode.nlink = inode.nlink.saturating_sub(1);
+    pub(crate) fn read_dir(&self, base: &Path, path: &CStr) -> io::Result<Vec<SimDirEntry>> {
+        let path = self.resolve(&absolute(base, cpath(path)), true)?;
+        let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
+        if self.inodes[&ino].kind != Kind::Dir {
+            return Err(errno(libc::ENOTDIR));
         }
+        Ok(self
+            .children(&path)
+            .into_iter()
+            .filter(|p| p.parent() == Some(path.as_path()))
+            .map(|p| {
+                let ino = self.entries[&p];
+                SimDirEntry {
+                    name: p.file_name().expect("child").to_os_string(),
+                    file_type: self.inodes[&ino].kind.mode_bits(),
+                    ino,
+                }
+            })
+            .collect())
     }
 
     pub(crate) fn unlink(&mut self, base: &Path, path: &CStr, is_dir: bool) -> io::Result<()> {
@@ -432,7 +793,7 @@ impl Fs {
         } else if kind == Kind::Dir {
             return Err(errno(libc::EISDIR));
         }
-        self.unlink_entry(&path);
+        self.change(ChangeOp::Remove { path });
         Ok(())
     }
 
@@ -464,20 +825,8 @@ impl Fs {
                 (false, true) => return Err(errno(libc::EISDIR)),
                 _ => {}
             }
-            self.unlink_entry(&new);
         }
-        let moved: Vec<PathBuf> = if is_dir {
-            self.children(&old)
-        } else {
-            Vec::new()
-        };
-        self.entries.remove(&old);
-        self.entries.insert(new.clone(), ino);
-        for child in moved {
-            let ino = self.entries.remove(&child).expect("child");
-            let rel = child.strip_prefix(&old).expect("child of old");
-            self.entries.insert(new.join(rel), ino);
-        }
+        self.change(ChangeOp::Rename { from: old, to: new });
         Ok(())
     }
 
@@ -498,8 +847,7 @@ impl Fs {
         if self.inodes[&ino].kind == Kind::Dir {
             return Err(errno(libc::EPERM));
         }
-        self.inodes.get_mut(&ino).expect("inode").nlink += 1;
-        self.entries.insert(dst, ino);
+        self.change(ChangeOp::Add { path: dst, ino });
         Ok(())
     }
 
@@ -515,8 +863,9 @@ impl Fs {
             return Err(errno(libc::EEXIST));
         }
         self.check_parent(&link)?;
-        let ino = self.insert(link, Kind::Symlink, 0o777, now);
+        let ino = self.new_inode(Kind::Symlink, 0o777, now);
         self.inodes.get_mut(&ino).expect("inode").target = cpath(target).to_path_buf();
+        self.change(ChangeOp::Add { path: link, ino });
         Ok(())
     }
 
@@ -538,11 +887,106 @@ impl Fs {
         }
     }
 
-    /// Lose everything not synced: every file falls back to its durable copy.
-    pub(crate) fn power_loss(&mut self) {
-        for inode in self.inodes.values_mut() {
-            inode.data = inode.durable.clone();
+    /// Take or convert the lock of handle `h`. `Ok(false)` on a conflict.
+    pub(crate) fn lock(
+        &mut self,
+        h: SimHandle,
+        file: &OpenFile,
+        kind: LockKind,
+        waker: Option<&Waker>,
+    ) -> bool {
+        let inode = self.inodes.get_mut(&file.ino).expect("inode");
+        let conflict = inode
+            .locks
+            .iter()
+            .any(|(o, k)| *o != h && (kind == LockKind::Exclusive || *k == LockKind::Exclusive));
+        if conflict {
+            if let Some(w) = waker {
+                inode.lock_waiters.push(w.clone());
+            }
+            return false;
         }
+        inode.locks.retain(|(o, _)| *o != h);
+        inode.locks.push((h, kind));
+        // A conversion to shared may let others in.
+        inode.wake_lock_waiters();
+        true
+    }
+
+    pub(crate) fn unlock(&mut self, h: SimHandle, file: &OpenFile) {
+        let inode = self.inodes.get_mut(&file.ino).expect("inode");
+        inode.locks.retain(|(o, _)| *o != h);
+        inode.wake_lock_waiters();
+    }
+
+    /// Lose power. `draw` is the seeded random stream.
+    pub(crate) fn power_loss(&mut self, mut draw: impl FnMut() -> u64) {
+        let sector = self.sector;
+        for inode in self.inodes.values_mut() {
+            let live_len = inode.data.len();
+            let mut data = inode.durable.clone();
+            // The size on disk: writes past it are kept only if the grown size
+            // reached the disk too.
+            let mut size = data.len();
+            for dirty in std::mem::take(&mut inode.dirty) {
+                match dirty {
+                    Dirty::SetLen(len) => {
+                        if draw().is_multiple_of(2) {
+                            data.resize(len, 0);
+                            size = len;
+                        }
+                    }
+                    Dirty::Write {
+                        offset,
+                        data: bytes,
+                    } => {
+                        let end = offset + bytes.len();
+                        let first = offset / sector;
+                        let last = end.div_ceil(sector);
+                        let sectors = last - first;
+                        let keep: Vec<bool> = match draw() % 4 {
+                            0 => vec![false; sectors],
+                            1 => vec![true; sectors],
+                            // Torn: a prefix of the sectors reached the disk.
+                            2 => {
+                                let n = (draw() % (sectors as u64 + 1)) as usize;
+                                (0..sectors).map(|i| i < n).collect()
+                            }
+                            // Torn: any subset of the sectors.
+                            _ => (0..sectors).map(|_| draw().is_multiple_of(2)).collect(),
+                        };
+                        for (i, kept) in keep.into_iter().enumerate() {
+                            if !kept {
+                                continue;
+                            }
+                            let s = ((first + i) * sector).max(offset);
+                            let e = ((first + i + 1) * sector).min(end);
+                            if data.len() < e {
+                                data.resize(e, 0);
+                            }
+                            data[s..e].copy_from_slice(&bytes[s - offset..e - offset]);
+                        }
+                    }
+                }
+            }
+            // A grown size reached the disk, or not; where its data did not,
+            // the file reads zeros.
+            if live_len > size && draw().is_multiple_of(2) {
+                size = live_len;
+            }
+            data.resize(size, 0);
+            inode.data = data.clone();
+            inode.durable = data;
+            inode.mode = inode.durable_mode;
+            inode.locks.clear();
+            inode.wake_lock_waiters();
+        }
+        // Pending directory changes survive as a prefix, possibly empty.
+        let keep = (draw() % (self.pending.len() as u64 + 1)) as usize;
+        for change in self.pending.drain(..).take(keep) {
+            apply(&mut self.durable, &change.op);
+        }
+        self.entries = self.durable.clone();
     }
 }
 

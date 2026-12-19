@@ -140,16 +140,18 @@ fn only_synced_data_survives_power_loss() {
                 .open("/data/log")
                 .await
                 .unwrap();
+            // The new name is durable once its directory is synced.
+            File::open("/data").await.unwrap().sync_all().await.unwrap();
             file.write_all_at(b"durable".to_vec(), 0).await.unwrap();
             file.sync_data().await.unwrap();
             file.write_all_at(b" and lost".to_vec(), 7).await.unwrap();
             let (_, buf) = file.read_to_end_at(Vec::new(), 0).await.unwrap();
             assert_eq!(buf, b"durable and lost");
 
-            compio_sim::fs::power_loss();
-            let file = File::open("/data/log").await.unwrap();
-            let (_, buf) = file.read_to_end_at(Vec::new(), 0).await.unwrap();
-            assert_eq!(buf, b"durable");
+            // The snapshot is what a power loss keeps with every unsynced write
+            // lost.
+            let image = compio_sim::fs::Disk::current().snapshot();
+            assert_eq!(image.read("/data/log"), Some(&b"durable"[..]));
         })
         .unwrap();
 }

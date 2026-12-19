@@ -1,37 +1,163 @@
-//! The simulated file system (`--cfg compio_sim` only).
+//! The simulated disks (`--cfg compio_sim` only).
 //!
-//! compio's file operations work on an in-memory tree. Writes are visible at
-//! once; only what `sync_all` or `sync_data` flushed survives a
-//! [`power_loss`].
+//! compio's file operations work on an in-memory disk with Linux-like,
+//! strict durability:
+//!
+//! - `sync_all` makes a file's content, size and permissions durable;
+//!   `sync_data` makes its content durable, and its size only when it grew.
+//! - A new name, a rename, an unlink or a link is durable only once the
+//!   directory it changes is fsynced (open the directory and call
+//!   `sync_all`); a rename needs both directories.
+//! - On a [power loss](Disk::power_loss) each unsynced write is lost, kept or
+//!   torn by 512-byte sector, the pending directory changes survive as a
+//!   prefix in order, and a file that grew may keep its size with a zero
+//!   tail. Every choice comes from the seed.
+//!
+//! [`Disk`] also counts operations and can fail, crash or pause the n-th one
+//! of those an [`OpFilter`] selects, keeps a per-path op trace, and takes and
+//! boots [`DiskImage`]s.
+//!
+//! ```no_run
+//! use compio_sim::fs::{CrashPoint, Disk, DiskOp, OpFilter};
+//!
+//! # async fn store() {}
+//! # compio_sim::Builder::new().build().unwrap().block_on(async {
+//! let disk = Disk::current();
+//! // Lose power right after the third write under /data.
+//! let writes = OpFilter::any().under("/data").kinds([DiskOp::Write]);
+//! disk.crash_at(3, CrashPoint::After, writes);
+//! store().await;
+//! if disk.crashed() {
+//!     disk.restart();
+//! }
+//! # }).unwrap();
+//! ```
 
-use std::{io, path::Path};
+use std::{io, path::Path, time::Duration};
 
-use crate::context;
+pub use crate::world::{
+    disk::{CrashPoint, DiskOp, OpFilter, TraceEntry},
+    fs::{DiskImage, ImageEntry},
+};
+use crate::{context, world::State};
 
-/// Creates a directory and its missing parents, without waiting for the
-/// simulated disk. For setting up a test.
+/// The disk of a machine in the running simulation.
+///
+/// Until the simulation models machines there is one, machine 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Disk {
+    machine: u32,
+}
+
+impl Disk {
+    /// The disk the code of the running simulation uses.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a simulation.
+    pub fn current() -> Self {
+        context::with(|_| ());
+        Self { machine: 0 }
+    }
+
+    fn with<T>(self, f: impl FnOnce(&mut State) -> T) -> T {
+        context::with(|shared| {
+            shared.world().with_state(|st| {
+                assert_eq!(self.machine, 0, "compio-sim: only machine 0 exists yet");
+                f(st)
+            })
+        })
+    }
+
+    /// Operations started on this disk that `filter` selects. Run once to
+    /// count, then sweep `fail_at` or `crash_at` over `1..=n`.
+    pub fn ops(self, filter: &OpFilter) -> u64 {
+        self.with(|st| st.disk_mut().ops(filter))
+    }
+
+    /// Fail the `n`-th operation from now that `filter` selects with `errno`
+    /// (for example `libc::EIO`), with no effect.
+    pub fn fail_at(self, n: u64, errno: i32, filter: OpFilter) {
+        self.with(|st| st.disk_mut().fail_at(n, errno, filter));
+    }
+
+    /// Lose power before or after the `n`-th operation from now that
+    /// `filter` selects. The disk then fails every operation with `EIO`
+    /// until [`restart`](Self::restart).
+    pub fn crash_at(self, n: u64, point: CrashPoint, filter: OpFilter) {
+        self.with(|st| st.disk_mut().crash_at(n, point, filter));
+    }
+
+    /// Hold the `n`-th operation from now that `filter` selects for `pause`
+    /// of virtual time before it runs.
+    pub fn pause_at(self, n: u64, pause: Duration, filter: OpFilter) {
+        self.with(|st| st.disk_mut().pause_at(n, pause, filter));
+    }
+
+    /// Remove every `fail_at`, `crash_at` and `pause_at` not triggered yet.
+    pub fn stop_failing(self) {
+        self.with(|st| st.disk_mut().stop_failing());
+    }
+
+    /// The operations that named `path`, in order.
+    pub fn trace(self, path: impl AsRef<Path>) -> Vec<TraceEntry> {
+        self.with(|st| st.disk_mut().trace(path.as_ref()))
+    }
+
+    /// Lose power now. Unsynced state is lost, kept or torn as the seed
+    /// decides; file locks are released. Open files stay usable.
+    pub fn power_loss(self) {
+        self.with(|st| st.power_loss());
+    }
+
+    /// Whether a `crash_at` lost power and the disk waits for a restart.
+    pub fn crashed(self) -> bool {
+        self.with(|st| st.disk_mut().crashed)
+    }
+
+    /// Restart after a crash: every file open on the disk is closed (its
+    /// handles fail with `EBADF`), and the disk serves operations again.
+    pub fn restart(self) {
+        self.with(|st| st.restart(None));
+    }
+
+    /// The durable state, as a power loss now would keep it with every
+    /// unsynced write lost.
+    pub fn snapshot(self) -> DiskImage {
+        self.with(|st| st.fs().snapshot())
+    }
+
+    /// Replace the disk with `image`, as a restart onto another disk: open
+    /// files are closed and everything in the image is durable.
+    pub fn boot(self, image: &DiskImage) {
+        self.with(|st| st.restart(Some(image)));
+    }
+
+    /// Create a directory and its missing parents, durable at once and not
+    /// counted as operations. For test setup.
+    pub fn create_dir_all(self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.with(|st| {
+            let now = st.now();
+            st.fs().create_dir_all(path.as_ref(), now)
+        })
+    }
+}
+
+/// Create a directory and its missing parents on the current disk, durable
+/// at once. For test setup.
 ///
 /// # Panics
 ///
 /// Panics when called outside a simulation.
 pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
-    context::with(|shared| {
-        let world = shared.world();
-        world.with_state(|st| {
-            let now = st.now();
-            st.fs.create_dir_all(path.as_ref(), now)
-        })
-    })
+    Disk::current().create_dir_all(path)
 }
 
-/// Simulates a power loss of the disk: every file falls back to the
-/// contents it had at its last sync.
-///
-/// Open files stay open. TODO(model): directory changes are kept.
+/// Lose power on the current disk; see [`Disk::power_loss`].
 ///
 /// # Panics
 ///
 /// Panics when called outside a simulation.
 pub fn power_loss() {
-    context::with(|shared| shared.world().with_state(|st| st.fs.power_loss()));
+    Disk::current().power_loss();
 }

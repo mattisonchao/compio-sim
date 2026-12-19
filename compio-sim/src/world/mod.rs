@@ -9,15 +9,17 @@
 //! Latencies come from a random stream of their own, derived from the seed,
 //! so the same seed delivers the same bytes at the same virtual instants.
 
-mod fs;
+pub(crate) mod disk;
+pub(crate) mod fs;
 mod net;
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     ffi::CStr,
     io::{self, IoSlice},
     net::{Shutdown, SocketAddr},
+    path::PathBuf,
     rc::Rc,
     task::{Poll, Waker},
     time::Duration,
@@ -25,12 +27,15 @@ use std::{
 
 use compio::driver::{
     op::{FileAttr, Mode, OFlags, RecvFlags, SendFlags},
-    sim::{OpCx, OpId, RecvMeta, SimHandle, SimWorld},
+    sim::{LockKind, OpCx, OpId, RecvMeta, SimDirEntry, SimHandle, SimWorld},
 };
 use socket2::SockAddr;
 
-pub(crate) use self::fs::Fs;
-use self::{fs::OpenFile, net::Socket};
+use self::{
+    disk::{Admit, Disk, DiskOp, Gate},
+    fs::{Fs, OpenFile},
+    net::Socket,
+};
 use crate::{context::Shared, rand::Rng};
 
 /// A salt that separates the world's random stream from the user's.
@@ -75,10 +80,10 @@ pub(crate) struct State {
     events: BTreeMap<(Duration, u64), Event>,
     next_handle: u64,
     objects: BTreeMap<SimHandle, Object>,
-    // Ops waiting out a simulated delay: when the delay ends.
-    delays: HashMap<OpId, Duration>,
     pub(crate) net: net::Net,
-    pub(crate) fs: Fs,
+    // The disk of each machine. TODO(M1): ops go to machine 0's disk until
+    // processes carry their machine.
+    pub(crate) disks: BTreeMap<u32, Disk>,
 }
 
 impl State {
@@ -91,9 +96,8 @@ impl State {
             events: BTreeMap::new(),
             next_handle: 0,
             objects: BTreeMap::new(),
-            delays: HashMap::new(),
             net: net::Net::default(),
-            fs: Fs::new(),
+            disks: BTreeMap::from([(0, Disk::new())]),
         }
     }
 
@@ -128,22 +132,157 @@ impl State {
         self.draw(latency)
     }
 
-    /// Hold an op for a simulated disk delay. `Ready` once the delay is over.
-    fn disk_delay(&mut self, cx: &OpCx<'_>) -> Poll<()> {
-        match self.delays.get(&cx.id()) {
-            Some(&at) if at <= self.now => {
-                self.delays.remove(&cx.id());
-                Poll::Ready(())
-            }
-            Some(_) => Poll::Pending,
-            None => {
-                let latency = self.config.disk_latency;
-                let at = self.now + self.draw(latency);
-                self.delays.insert(cx.id(), at);
-                self.schedule(at, Event::Wake(cx.waker().clone()));
-                Poll::Pending
-            }
+    /// The disk of the machine ops run on.
+    pub(crate) fn disk_mut(&mut self) -> &mut Disk {
+        self.disks.get_mut(&0).expect("machine 0 has a disk")
+    }
+
+    pub(crate) fn fs(&mut self) -> &mut Fs {
+        &mut self.disk_mut().fs
+    }
+
+    /// Lose power on the disk: unsynced state is lost or torn, from the seed.
+    pub(crate) fn power_loss(&mut self) {
+        let mut rng = std::mem::replace(&mut self.rng, Rng::new(0));
+        self.fs().power_loss(|| rng.next_u64());
+        self.rng = rng;
+    }
+
+    /// A power loss from `crash_at`: the disk fails every op until restart.
+    fn crash(&mut self) {
+        self.power_loss();
+        self.disk_mut().crashed = true;
+    }
+
+    /// Bring the disk back after a crash, or onto a new image: every open
+    /// file of it is gone, and it serves ops again.
+    pub(crate) fn restart(&mut self, image: Option<&fs::DiskImage>) {
+        let files: Vec<_> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| matches!(o, Object::File(_)))
+            .map(|(h, _)| *h)
+            .collect();
+        for h in files {
+            self.objects.remove(&h);
         }
+        let disk = self.disk_mut();
+        disk.crashed = false;
+        disk.gates.clear();
+        if let Some(image) = image {
+            disk.fs.boot(image);
+        }
+    }
+
+    /// Run a disk op: count it, apply the disk's controls and latency, run
+    /// `f` once the latency is over, and trace the result. `f` may return
+    /// `Pending` (after storing the waker) to wait without being counted
+    /// again.
+    fn disk_op<T>(
+        &mut self,
+        cx: &OpCx<'_>,
+        desc: OpDesc,
+        f: impl FnOnce(&mut State) -> Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>>
+    where
+        T: OpSize,
+    {
+        let id = cx.id();
+        let gate = match self.disk_mut().gates.get(&id).cloned() {
+            Some(gate) => gate,
+            None => {
+                if self.disk_mut().crashed {
+                    return Poll::Ready(Err(errno(libc::EIO)));
+                }
+                let now = self.now;
+                let (entry, admit) =
+                    self.disk_mut()
+                        .admit(desc.kind, desc.paths, desc.offset, desc.len, now);
+                match admit {
+                    Admit::Fail(e) => {
+                        self.disk_mut().finish(entry, Err(e));
+                        return Poll::Ready(Err(errno(e)));
+                    }
+                    Admit::CrashBefore => {
+                        self.crash();
+                        self.disk_mut().finish(entry, Err(libc::EIO));
+                        return Poll::Ready(Err(errno(libc::EIO)));
+                    }
+                    Admit::Run { extra, crash_after } => {
+                        let latency = self.config.disk_latency;
+                        let ready_at = now + self.draw(latency) + extra;
+                        self.disk_mut().gates.insert(
+                            id,
+                            Gate {
+                                ready_at,
+                                entry,
+                                crash_after,
+                            },
+                        );
+                        self.schedule(ready_at, Event::Wake(cx.waker().clone()));
+                        return Poll::Pending;
+                    }
+                }
+            }
+        };
+        if gate.ready_at > self.now {
+            return Poll::Pending;
+        }
+        self.disk_mut().gates.remove(&id);
+        if self.disk_mut().crashed {
+            self.disk_mut().finish(gate.entry, Err(libc::EIO));
+            return Poll::Ready(Err(errno(libc::EIO)));
+        }
+        let res = match f(self) {
+            Poll::Pending => {
+                // Waiting (for a lock): keep the admission.
+                self.disk_mut().gates.insert(id, gate);
+                return Poll::Pending;
+            }
+            Poll::Ready(res) => res,
+        };
+        let traced = res
+            .as_ref()
+            .map(OpSize::size)
+            .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
+        self.disk_mut().finish(gate.entry, traced);
+        if gate.crash_after {
+            self.crash();
+        }
+        Poll::Ready(res)
+    }
+
+    /// A disk op that completes in the call: counted and traced, without
+    /// latency. `pause_at` does not apply.
+    fn disk_op_now<T: OpSize>(
+        &mut self,
+        desc: OpDesc,
+        f: impl FnOnce(&mut State) -> io::Result<T>,
+    ) -> io::Result<T> {
+        if self.disk_mut().crashed {
+            return Err(errno(libc::EIO));
+        }
+        let now = self.now;
+        let (entry, admit) =
+            self.disk_mut()
+                .admit(desc.kind, desc.paths, desc.offset, desc.len, now);
+        let (res, crash_after) = match admit {
+            Admit::Fail(e) => (Err(errno(e)), false),
+            Admit::CrashBefore => {
+                self.crash();
+                (Err(errno(libc::EIO)), false)
+            }
+            Admit::Run { crash_after, .. } => (f(self), crash_after),
+        };
+        let traced = res
+            .as_ref()
+            .map(OpSize::size)
+            .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
+        self.disk_mut().finish(entry, traced);
+        if crash_after {
+            self.crash();
+        }
+        res
     }
 
     fn socket_mut(&mut self, h: SimHandle) -> io::Result<&mut Socket> {
@@ -252,7 +391,7 @@ impl SimWorld for World {
 
     fn cancel(&self, op: OpId) {
         self.with_state(|st| {
-            st.delays.remove(&op);
+            st.disk_mut().gates.remove(&op);
             net::cancel(st, op);
         });
     }
@@ -260,7 +399,7 @@ impl SimWorld for World {
     fn close(&self, h: SimHandle) {
         self.with_state(|st| match st.objects.remove(&h) {
             Some(Object::Socket(s)) => net::close(st, h, s),
-            Some(Object::File(f)) => st.fs.close(f),
+            Some(Object::File(f)) => st.fs().close(h, f),
             None => {}
         });
     }
@@ -331,11 +470,13 @@ impl SimWorld for World {
         mode: Mode,
     ) -> Poll<io::Result<SimHandle>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
             let base = st.dir_path(dir)?;
-            let now = st.now;
-            let file = st.fs.open(&base, path, flags, mode, now)?;
-            Poll::Ready(Ok(st.new_handle(Object::File(file))))
+            let desc = OpDesc::new(DiskOp::Open, Fs::op_path(&base, path));
+            st.disk_op(cx, desc, |st| {
+                let now = st.now;
+                let file = st.fs().open(&base, path, flags, mode, now)?;
+                Poll::Ready(Ok(st.new_handle(Object::File(file))))
+            })
         })
     }
 
@@ -346,11 +487,7 @@ impl SimWorld for World {
         offset: u64,
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
-            let file = st.file(h)?;
-            Poll::Ready(st.fs.read_at(file, offset, buf))
-        })
+        self.read_vectored_at(cx, h, offset, &mut [buf])
     }
 
     fn read_vectored_at(
@@ -361,17 +498,20 @@ impl SimWorld for World {
         bufs: &mut [&mut [u8]],
     ) -> Poll<io::Result<usize>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
-            let file = st.file(h)?;
-            let mut total = 0;
-            for buf in bufs.iter_mut() {
-                let n = st.fs.read_at(file, offset + total as u64, buf)?;
-                total += n;
-                if n < buf.len() {
-                    break;
+            let file = st.file(h)?.clone();
+            let len = bufs.iter().map(|b| b.len()).sum();
+            let desc = OpDesc::new(DiskOp::Read, file.path().to_path_buf()).range(offset, len);
+            st.disk_op(cx, desc, |st| {
+                let mut total = 0;
+                for buf in bufs.iter_mut() {
+                    let n = st.fs().read_at(&file, offset + total as u64, buf)?;
+                    total += n;
+                    if n < buf.len() {
+                        break;
+                    }
                 }
-            }
-            Poll::Ready(Ok(total))
+                Poll::Ready(Ok(total))
+            })
         })
     }
 
@@ -393,28 +533,40 @@ impl SimWorld for World {
         bufs: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
-            let data: Vec<u8> = bufs.iter().flat_map(|b| b.iter().copied()).collect();
             let file = st.file(h)?.clone();
-            let now = st.now;
-            Poll::Ready(st.fs.write_at(&file, offset, &data, now))
+            let data: Vec<u8> = bufs.iter().flat_map(|b| b.iter().copied()).collect();
+            let desc =
+                OpDesc::new(DiskOp::Write, file.path().to_path_buf()).range(offset, data.len());
+            st.disk_op(cx, desc, |st| {
+                let now = st.now;
+                Poll::Ready(st.fs().write_at(&file, offset, &data, now))
+            })
         })
     }
 
-    fn sync(&self, cx: &mut OpCx<'_>, h: SimHandle, _: bool) -> Poll<io::Result<()>> {
+    fn sync(&self, cx: &mut OpCx<'_>, h: SimHandle, datasync: bool) -> Poll<io::Result<()>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
             let file = st.file(h)?.clone();
-            st.fs.sync(&file);
-            Poll::Ready(Ok(()))
+            let kind = if st.fs().is_dir(&file) {
+                DiskOp::DirSync
+            } else if datasync {
+                DiskOp::DataSync
+            } else {
+                DiskOp::Sync
+            };
+            let desc = OpDesc::new(kind, file.path().to_path_buf());
+            st.disk_op(cx, desc, |st| {
+                st.fs().sync(&file, datasync);
+                Poll::Ready(Ok(()))
+            })
         })
     }
 
     fn stat(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<FileAttr>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
-            let file = st.file(h)?;
-            Poll::Ready(Ok(st.fs.stat_ino(file.ino())))
+            let file = st.file(h)?.clone();
+            let desc = OpDesc::new(DiskOp::Stat, file.path().to_path_buf());
+            st.disk_op(cx, desc, |st| Poll::Ready(Ok(st.fs().stat_ino(file.ino()))))
         })
     }
 
@@ -426,18 +578,22 @@ impl SimWorld for World {
         follow_symlink: bool,
     ) -> Poll<io::Result<FileAttr>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
             let base = st.dir_path(dir)?;
-            Poll::Ready(st.fs.path_stat(&base, path, follow_symlink))
+            let desc = OpDesc::new(DiskOp::Stat, Fs::op_path(&base, path));
+            st.disk_op(cx, desc, |st| {
+                Poll::Ready(st.fs().path_stat(&base, path, follow_symlink))
+            })
         })
     }
 
     fn truncate(&self, cx: &mut OpCx<'_>, h: SimHandle, size: u64) -> Poll<io::Result<()>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
             let file = st.file(h)?.clone();
-            let now = st.now;
-            Poll::Ready(st.fs.truncate(&file, size, now))
+            let desc = OpDesc::new(DiskOp::Truncate, file.path().to_path_buf()).range(size, 0);
+            st.disk_op(cx, desc, |st| {
+                let now = st.now;
+                Poll::Ready(st.fs().truncate(&file, size, now))
+            })
         })
     }
 
@@ -449,10 +605,12 @@ impl SimWorld for World {
         mode: Mode,
     ) -> Poll<io::Result<()>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
             let base = st.dir_path(dir)?;
-            let now = st.now;
-            Poll::Ready(st.fs.mkdir(&base, path, mode, now))
+            let desc = OpDesc::new(DiskOp::Mkdir, Fs::op_path(&base, path));
+            st.disk_op(cx, desc, |st| {
+                let now = st.now;
+                Poll::Ready(st.fs().mkdir(&base, path, mode, now))
+            })
         })
     }
 
@@ -465,10 +623,13 @@ impl SimWorld for World {
         new_path: &CStr,
     ) -> Poll<io::Result<()>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
             let old_base = st.dir_path(old_dir)?;
             let new_base = st.dir_path(new_dir)?;
-            Poll::Ready(st.fs.rename(&old_base, old_path, &new_base, new_path))
+            let desc = OpDesc::new(DiskOp::Rename, Fs::op_path(&old_base, old_path))
+                .and(Fs::op_path(&new_base, new_path));
+            st.disk_op(cx, desc, |st| {
+                Poll::Ready(st.fs().rename(&old_base, old_path, &new_base, new_path))
+            })
         })
     }
 
@@ -480,9 +641,11 @@ impl SimWorld for World {
         is_dir: bool,
     ) -> Poll<io::Result<()>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
             let base = st.dir_path(dir)?;
-            Poll::Ready(st.fs.unlink(&base, path, is_dir))
+            let desc = OpDesc::new(DiskOp::Unlink, Fs::op_path(&base, path));
+            st.disk_op(cx, desc, |st| {
+                Poll::Ready(st.fs().unlink(&base, path, is_dir))
+            })
         })
     }
 
@@ -495,10 +658,13 @@ impl SimWorld for World {
         dst: &CStr,
     ) -> Poll<io::Result<()>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
             let src_base = st.dir_path(src_dir)?;
             let dst_base = st.dir_path(dst_dir)?;
-            Poll::Ready(st.fs.hard_link(&src_base, src, &dst_base, dst))
+            let desc = OpDesc::new(DiskOp::Link, Fs::op_path(&src_base, src))
+                .and(Fs::op_path(&dst_base, dst));
+            st.disk_op(cx, desc, |st| {
+                Poll::Ready(st.fs().hard_link(&src_base, src, &dst_base, dst))
+            })
         })
     }
 
@@ -510,10 +676,61 @@ impl SimWorld for World {
         link: &CStr,
     ) -> Poll<io::Result<()>> {
         self.with_state(|st| {
-            std::task::ready!(st.disk_delay(cx));
             let base = st.dir_path(dir)?;
-            let now = st.now;
-            Poll::Ready(st.fs.symlink(target, &base, link, now))
+            let desc = OpDesc::new(DiskOp::Symlink, Fs::op_path(&base, link));
+            st.disk_op(cx, desc, |st| {
+                let now = st.now;
+                Poll::Ready(st.fs().symlink(target, &base, link, now))
+            })
+        })
+    }
+
+    fn read_dir(
+        &self,
+        cx: &mut OpCx<'_>,
+        dir: Option<SimHandle>,
+        path: &CStr,
+    ) -> Poll<io::Result<Vec<SimDirEntry>>> {
+        self.with_state(|st| {
+            let base = st.dir_path(dir)?;
+            let desc = OpDesc::new(DiskOp::ReadDir, Fs::op_path(&base, path));
+            st.disk_op(cx, desc, |st| Poll::Ready(st.fs().read_dir(&base, path)))
+        })
+    }
+
+    fn lock(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        kind: LockKind,
+        wait: bool,
+    ) -> Poll<io::Result<()>> {
+        self.with_state(|st| {
+            let file = st.file(h)?.clone();
+            let desc = OpDesc::new(DiskOp::Lock, file.path().to_path_buf());
+            let waker = cx.waker().clone();
+            st.disk_op(cx, desc, |st| {
+                // TODO(M1): locks belong to the handle's process; for now all
+                // handles share one process, so only open files conflict.
+                if st.fs().lock(h, &file, kind, wait.then_some(&waker)) {
+                    Poll::Ready(Ok(()))
+                } else if wait {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Err(errno(libc::EWOULDBLOCK)))
+                }
+            })
+        })
+    }
+
+    fn unlock(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<()>> {
+        self.with_state(|st| {
+            let file = st.file(h)?.clone();
+            let desc = OpDesc::new(DiskOp::Lock, file.path().to_path_buf());
+            st.disk_op(cx, desc, |st| {
+                st.fs().unlock(h, &file);
+                Poll::Ready(Ok(()))
+            })
         })
     }
 
@@ -540,15 +757,19 @@ impl SimWorld for World {
     fn set_permissions(&self, dir: Option<SimHandle>, path: &CStr, mode: u32) -> io::Result<()> {
         self.with_state(|st| {
             let base = st.dir_path(dir)?;
-            st.fs.set_permissions(&base, path, mode)
+            let desc = OpDesc::new(DiskOp::Chmod, Fs::op_path(&base, path));
+            st.disk_op_now(desc, |st| st.fs().set_permissions(&base, path, mode))
         })
     }
 
     fn set_file_permissions(&self, h: SimHandle, mode: u32) -> io::Result<()> {
         self.with_state(|st| {
-            let ino = st.file(h)?.ino();
-            st.fs.set_mode(ino, mode);
-            Ok(())
+            let file = st.file(h)?.clone();
+            let desc = OpDesc::new(DiskOp::Chmod, file.path().to_path_buf());
+            st.disk_op_now(desc, |st| {
+                st.fs().set_mode(file.ino(), mode);
+                Ok(())
+            })
         })
     }
 }
@@ -556,5 +777,58 @@ impl SimWorld for World {
 impl std::fmt::Debug for World {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("World").finish_non_exhaustive()
+    }
+}
+
+/// What an op names, for the disk's controls and trace.
+struct OpDesc {
+    kind: DiskOp,
+    paths: Vec<PathBuf>,
+    offset: Option<u64>,
+    len: Option<usize>,
+}
+
+impl OpDesc {
+    fn new(kind: DiskOp, path: PathBuf) -> Self {
+        Self {
+            kind,
+            paths: vec![path],
+            offset: None,
+            len: None,
+        }
+    }
+
+    fn and(mut self, path: PathBuf) -> Self {
+        self.paths.push(path);
+        self
+    }
+
+    fn range(mut self, offset: u64, len: usize) -> Self {
+        self.offset = Some(offset);
+        self.len = Some(len);
+        self
+    }
+}
+
+/// The byte count an op result shows in the trace.
+trait OpSize {
+    fn size(&self) -> usize {
+        0
+    }
+}
+
+impl OpSize for usize {
+    fn size(&self) -> usize {
+        *self
+    }
+}
+
+impl OpSize for () {}
+impl OpSize for SimHandle {}
+impl OpSize for FileAttr {}
+
+impl OpSize for Vec<SimDirEntry> {
+    fn size(&self) -> usize {
+        self.len()
     }
 }

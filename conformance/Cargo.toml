@@ -8,7 +8,9 @@ publish = false
 
 [dependencies]
 compio = { workspace = true, features = ["runtime", "net", "fs", "time"] }
+
 # The simulated backend, used with `--cfg compio_sim`.
+[target.'cfg(compio_sim)'.dependencies]
 compio-sim = { workspace = true, default-features = false }
 
 [features]

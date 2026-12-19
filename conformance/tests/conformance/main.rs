@@ -1,4 +1,10 @@
 //! Conformance tests grouped by area. See the crate docs.
+//!
+//! The tests pin Linux kernel behaviour, which the simulator models, so they
+//! build only on Linux. Other kernels differ in places, for example when
+//! unlinking a directory or writing at an offset to an `O_APPEND` file.
+
+#![cfg(target_os = "linux")]
 
 mod dns;
 mod fs;

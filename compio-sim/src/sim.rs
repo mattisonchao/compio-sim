@@ -271,6 +271,16 @@ impl Sim {
                     (t, e) => match t.or(e) {
                         Some(next) => next,
                         None => {
+                            // `run` only reports whether tasks are still
+                            // queued, so the tasks it last ran may have
+                            // submitted ops the driver has not offered to the
+                            // world yet. Poll once more without a timeout: the
+                            // driver asks the world to wait only when it has
+                            // nothing to do.
+                            runtime.poll_with(None);
+                            if self.world.driver_was_busy() || runtime.run() || root.is_woken() {
+                                continue;
+                            }
                             return Err(Error::Deadlock {
                                 elapsed: self.elapsed(),
                             });

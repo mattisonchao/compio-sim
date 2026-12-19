@@ -15,7 +15,7 @@ pub(crate) mod fs;
 mod net;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     ffi::CStr,
     io::{self, IoSlice},
@@ -327,6 +327,8 @@ pub(crate) fn errno(code: i32) -> io::Error {
 pub(crate) struct World {
     shared: Rc<Shared>,
     state: RefCell<State>,
+    // Whether the driver had work of its own at its last poll.
+    driver_busy: Cell<bool>,
 }
 
 impl World {
@@ -335,6 +337,7 @@ impl World {
         Self {
             shared,
             state: RefCell::new(state),
+            driver_busy: Cell::new(false),
         }
     }
 
@@ -342,6 +345,12 @@ impl World {
         let mut state = self.state.borrow_mut();
         state.now = self.shared.clock.elapsed();
         f(&mut state)
+    }
+
+    /// Whether the driver had work of its own — ops to offer, results to
+    /// deliver — when it last polled the world.
+    pub(crate) fn driver_was_busy(&self) -> bool {
+        self.driver_busy.get()
     }
 
     /// Virtual time until the next event, if any.
@@ -375,6 +384,8 @@ impl World {
 
 impl SimWorld for World {
     fn poll(&self, timeout: Option<Duration>) -> io::Result<()> {
+        // The driver passes zero exactly when it has work of its own.
+        self.driver_busy.set(timeout == Some(Duration::ZERO));
         let now = self.shared.clock.elapsed();
         let next = self.state.borrow().events.keys().next().map(|(at, _)| *at);
         let target = match (timeout.map(|t| now.saturating_add(t)), next) {

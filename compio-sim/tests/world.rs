@@ -179,3 +179,20 @@ fn a_pending_accept_with_nothing_else_is_a_deadlock() {
         .unwrap_err();
     assert!(matches!(err, compio_sim::Error::Deadlock { .. }), "{err}");
 }
+
+#[test]
+fn an_op_submitted_by_the_last_task_to_run_completes() {
+    sim(11)
+        .block_on(async {
+            let task = compio::runtime::spawn(async {
+                let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let recv = socket.recv_from(Vec::with_capacity(8));
+                let _ = compio::time::timeout(Duration::from_millis(1), recv).await;
+                // The close waits for the cancelled receive to let go of the
+                // socket, then is the only op left when its task yields.
+                socket.close().await.unwrap();
+            });
+            task.await.unwrap();
+        })
+        .unwrap();
+}

@@ -281,6 +281,7 @@ impl Sim {
         let _entered = context::enter(self.shared.clone());
         #[cfg(compio_sim)]
         let _world = self.context.enter();
+        let _root = self.shared.root_guard(runtime);
         runtime.enter(f)
     }
 
@@ -307,6 +308,7 @@ impl Sim {
         let _entered = context::enter(self.shared.clone());
         #[cfg(compio_sim)]
         let _world = self.context.enter();
+        let root = self.shared.root_guard(runtime);
         let result = catch_unwind(AssertUnwindSafe(|| {
             runtime.enter(|| self.drive(runtime, future))
         }));
@@ -316,6 +318,8 @@ impl Sim {
                 None => result,
             },
             Err(payload) => {
+                // The guard holds the root runtime too; let it go first.
+                drop(root);
                 // Drop the remaining tasks now that the unwind is over: the
                 // processes', then the root's.
                 let processes = self.shared.cluster.borrow_mut().take_runtimes();

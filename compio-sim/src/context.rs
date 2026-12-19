@@ -226,6 +226,16 @@ impl Shared {
     }
 
     /// Runs `f` on behalf of `process`.
+    /// Makes `root` the runtime of the code outside any process until the
+    /// guard drops, which restores the one before.
+    pub(crate) fn root_guard(&self, root: &compio::runtime::Runtime) -> RootGuard<'_> {
+        let previous = self.root.replace(Some(root.clone()));
+        RootGuard {
+            shared: self,
+            previous,
+        }
+    }
+
     /// Runs `f` outside any process: on the root runtime, if the simulation
     /// runs, with no tag and no active process.
     pub(crate) fn outside_processes<T>(&self, f: impl FnOnce() -> T) -> T {
@@ -267,6 +277,18 @@ pub(crate) const DEFAULT_WALL_EPOCH: Duration = Duration::from_secs(1_735_689_60
 const ENTROPY_STREAM: u64 = 0x656e_7472_6f70_7931;
 /// A salt for the entropy handed out while a simulation is built.
 const SETUP_ENTROPY_STREAM: u64 = 0x7365_7475_705f_6531;
+
+/// Restores the root runtime from before [`Shared::root_guard`].
+pub(crate) struct RootGuard<'a> {
+    shared: &'a Shared,
+    previous: Option<compio::runtime::Runtime>,
+}
+
+impl Drop for RootGuard<'_> {
+    fn drop(&mut self) {
+        *self.shared.root.borrow_mut() = self.previous.take();
+    }
+}
 
 thread_local! {
     static CURRENT: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };

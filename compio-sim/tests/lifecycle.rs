@@ -84,3 +84,59 @@ fn a_wipe_erases_the_disk() {
     })
     .unwrap();
 }
+
+#[test]
+fn callbacks_run_in_order_outside_any_process() {
+    use std::time::Duration;
+
+    use compio::time::sleep;
+
+    let mut sim = Builder::new().build().unwrap();
+    sim.block_on(async {
+        let log: Rc<RefCell<Vec<(u8, Option<_>)>>> = Rc::default();
+        for n in 0..2u8 {
+            let log = log.clone();
+            lifecycle::on_event(move |e| {
+                if matches!(e, E::ProcessKill(_)) {
+                    log.borrow_mut().push((n, process::current()));
+                }
+            });
+        }
+        // The process kills itself; the callbacks still run outside it.
+        process::spawn("p", || async {
+            process::kill(process::current().unwrap());
+        });
+        sleep(Duration::from_millis(1)).await;
+        assert_eq!(*log.borrow(), [(0, None), (1, None)]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn tasks_spawned_by_callbacks_outlive_the_process() {
+    use std::{cell::Cell, time::Duration};
+
+    use compio::time::sleep;
+
+    let mut sim = Builder::new().build().unwrap();
+    sim.block_on(async {
+        let ran = Rc::new(Cell::new(false));
+        let r = ran.clone();
+        lifecycle::on_event(move |e| {
+            if matches!(e, E::ProcessKill(_)) {
+                let r = r.clone();
+                compio::runtime::spawn(async move {
+                    sleep(Duration::from_millis(5)).await;
+                    r.set(process::current().is_none());
+                })
+                .detach();
+            }
+        });
+        process::spawn("p", || async {
+            process::kill(process::current().unwrap());
+        });
+        sleep(Duration::from_millis(50)).await;
+        assert!(ran.get());
+    })
+    .unwrap();
+}

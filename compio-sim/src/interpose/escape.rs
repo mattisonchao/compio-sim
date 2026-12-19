@@ -1,0 +1,275 @@
+//! Calls that would reach the real machine from inside a simulation.
+//!
+//! See [`crate::escape`] for the list and what happens to them.
+
+use std::{backtrace::Backtrace, ffi::CStr};
+
+use libc::{
+    addrinfo, c_char, c_int, c_void, clockid_t, mode_t, pthread_attr_t, pthread_t, sockaddr,
+    socklen_t, timespec,
+};
+
+use crate::{
+    context,
+    escape::Escape,
+    interpose::{internal, is_internal, real, set_errno},
+};
+
+/// Whether `call` may go to libc. `detail` describes its argument.
+fn allowed(call: &'static str, detail: impl FnOnce() -> String) -> bool {
+    if is_internal() || std::thread::panicking() {
+        return true;
+    }
+    let Some(shared) = context::current() else {
+        return true;
+    };
+    // Formatting the report and resolving the backtrace open files of their
+    // own; those are compio-sim's, not the program's.
+    internal(|| {
+        shared.escape(call, || Escape {
+            call,
+            detail: detail(),
+            backtrace: Backtrace::force_capture().to_string(),
+        })
+    })
+}
+
+/// A C string argument for a report.
+fn text(s: *const c_char) -> String {
+    if s.is_null() {
+        return String::new();
+    }
+    // SAFETY: libc's callers pass a NUL-terminated string.
+    let s = unsafe { CStr::from_ptr(s) };
+    format!("{:?}", s.to_string_lossy())
+}
+
+fn deny() -> c_int {
+    set_errno(libc::EPERM);
+    -1
+}
+
+/// `socket(2)`.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn socket(domain: c_int, ty: c_int, protocol: c_int) -> c_int {
+    if !allowed("socket", String::new) {
+        return deny();
+    }
+    let real = real!(c"socket" as unsafe extern "C" fn(c_int, c_int, c_int) -> c_int);
+    // SAFETY: forwarded unchanged.
+    unsafe { real(domain, ty, protocol) }
+}
+
+/// `socketpair(2)`.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn socketpair(
+    domain: c_int,
+    ty: c_int,
+    protocol: c_int,
+    fds: *mut c_int,
+) -> c_int {
+    if !allowed("socketpair", String::new) {
+        return deny();
+    }
+    let real =
+        real!(c"socketpair" as unsafe extern "C" fn(c_int, c_int, c_int, *mut c_int) -> c_int);
+    // SAFETY: forwarded unchanged.
+    unsafe { real(domain, ty, protocol, fds) }
+}
+
+/// `bind(2)`.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bind(fd: c_int, addr: *const sockaddr, len: socklen_t) -> c_int {
+    if !allowed("bind", String::new) {
+        return deny();
+    }
+    let real = real!(c"bind" as unsafe extern "C" fn(c_int, *const sockaddr, socklen_t) -> c_int);
+    // SAFETY: forwarded unchanged.
+    unsafe { real(fd, addr, len) }
+}
+
+/// `connect(2)`.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn connect(fd: c_int, addr: *const sockaddr, len: socklen_t) -> c_int {
+    if !allowed("connect", String::new) {
+        return deny();
+    }
+    let real =
+        real!(c"connect" as unsafe extern "C" fn(c_int, *const sockaddr, socklen_t) -> c_int);
+    // SAFETY: forwarded unchanged.
+    unsafe { real(fd, addr, len) }
+}
+
+// `open` and `openat` are variadic in C: the mode is read only when a file
+// is created. On the Linux targets compio-sim supports, a variadic integer
+// argument travels in the same register as a fixed one, so a fixed `mode`
+// parameter receives it, and forwarding it is harmless when it is unused.
+
+/// `open64(2)`.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn open64(path: *const c_char, flags: c_int, mode: mode_t) -> c_int {
+    if !allowed("open", || text(path)) {
+        return deny();
+    }
+    let real = real!(c"open64" as unsafe extern "C" fn(*const c_char, c_int, ...) -> c_int);
+    // SAFETY: forwarded unchanged.
+    unsafe { real(path, flags, mode) }
+}
+
+/// `openat(2)`.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn openat(
+    dir: c_int,
+    path: *const c_char,
+    flags: c_int,
+    mode: mode_t,
+) -> c_int {
+    if !allowed("open", || text(path)) {
+        return deny();
+    }
+    let real = real!(c"openat" as unsafe extern "C" fn(c_int, *const c_char, c_int, ...) -> c_int);
+    // SAFETY: forwarded unchanged.
+    unsafe { real(dir, path, flags, mode) }
+}
+
+/// `openat64(2)`.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn openat64(
+    dir: c_int,
+    path: *const c_char,
+    flags: c_int,
+    mode: mode_t,
+) -> c_int {
+    if !allowed("open", || text(path)) {
+        return deny();
+    }
+    let real =
+        real!(c"openat64" as unsafe extern "C" fn(c_int, *const c_char, c_int, ...) -> c_int);
+    // SAFETY: forwarded unchanged.
+    unsafe { real(dir, path, flags, mode) }
+}
+
+type StartRoutine = extern "C" fn(*mut c_void) -> *mut c_void;
+
+/// `pthread_create(3)`.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pthread_create(
+    thread: *mut pthread_t,
+    attr: *const pthread_attr_t,
+    start: StartRoutine,
+    arg: *mut c_void,
+) -> c_int {
+    if !allowed("pthread_create", String::new) {
+        return libc::EPERM;
+    }
+    let real = real!(
+        c"pthread_create"
+            as unsafe extern "C" fn(
+                *mut pthread_t,
+                *const pthread_attr_t,
+                StartRoutine,
+                *mut c_void,
+            ) -> c_int
+    );
+    // SAFETY: forwarded unchanged.
+    unsafe { real(thread, attr, start, arg) }
+}
+
+/// `getaddrinfo(3)`.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getaddrinfo(
+    node: *const c_char,
+    service: *const c_char,
+    hints: *const addrinfo,
+    res: *mut *mut addrinfo,
+) -> c_int {
+    if !allowed("getaddrinfo", || text(node)) {
+        set_errno(libc::EPERM);
+        return libc::EAI_SYSTEM;
+    }
+    let real = real!(
+        c"getaddrinfo"
+            as unsafe extern "C" fn(
+                *const c_char,
+                *const c_char,
+                *const addrinfo,
+                *mut *mut addrinfo,
+            ) -> c_int
+    );
+    // SAFETY: forwarded unchanged.
+    unsafe { real(node, service, hints, res) }
+}
+
+/// `nanosleep(2)`. A denied sleep returns at once.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nanosleep(req: *const timespec, rem: *mut timespec) -> c_int {
+    if !allowed("nanosleep", String::new) {
+        return 0;
+    }
+    let real = real!(c"nanosleep" as unsafe extern "C" fn(*const timespec, *mut timespec) -> c_int);
+    // SAFETY: forwarded unchanged.
+    unsafe { real(req, rem) }
+}
+
+/// `clock_nanosleep(2)`. A denied sleep returns at once.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn clock_nanosleep(
+    clock: clockid_t,
+    flags: c_int,
+    req: *const timespec,
+    rem: *mut timespec,
+) -> c_int {
+    if !allowed("nanosleep", String::new) {
+        return 0;
+    }
+    let real = real!(
+        c"clock_nanosleep"
+            as unsafe extern "C" fn(clockid_t, c_int, *const timespec, *mut timespec) -> c_int
+    );
+    // SAFETY: forwarded unchanged.
+    unsafe { real(clock, flags, req, rem) }
+}

@@ -11,6 +11,7 @@ use crate::{
     Scheduling,
     clock::VirtualClock,
     cluster::Cluster,
+    escape::{Escape, Escapes},
     process::{Panic, Process},
     rand::Rng,
     trace::{Event, Trace},
@@ -22,7 +23,18 @@ pub(crate) struct Shared {
     pub(crate) seed: u64,
     pub(crate) clock: Arc<VirtualClock>,
     rng: RefCell<Rng>,
+    // The bytes handed to code that asks the OS for randomness (`getrandom`
+    // and friends), from a stream of its own.
+    entropy: RefCell<Rng>,
     trace: RefCell<Trace>,
+    // What the wall clock reads when the simulation starts, since the Unix
+    // epoch.
+    wall_epoch: Cell<Duration>,
+    escapes: RefCell<Escapes>,
+    // The first escape, when escapes fail the run.
+    escaped: RefCell<Option<Escape>>,
+    // The calls already warned about, when escapes only warn.
+    warned: RefCell<Vec<&'static str>>,
     #[cfg(compio_sim)]
     world: RefCell<std::rc::Weak<crate::world::World>>,
     pub(crate) cluster: RefCell<Cluster>,
@@ -35,11 +47,18 @@ pub(crate) struct Shared {
 
 impl Shared {
     pub(crate) fn new(seed: u64, clock: Arc<VirtualClock>, scheduling: Scheduling) -> Self {
+        #[cfg(all(compio_sim, target_os = "linux"))]
+        crate::interpose::self_test();
         Self {
             seed,
             clock,
             rng: RefCell::new(Rng::new(seed)),
+            entropy: RefCell::new(Rng::new(seed ^ ENTROPY_STREAM)),
             trace: RefCell::new(Trace::default()),
+            wall_epoch: Cell::new(DEFAULT_WALL_EPOCH),
+            escapes: RefCell::new(Escapes::default()),
+            escaped: RefCell::new(None),
+            warned: RefCell::new(Vec::new()),
             #[cfg(compio_sim)]
             world: RefCell::new(std::rc::Weak::new()),
             cluster: RefCell::default(),
@@ -53,6 +72,67 @@ impl Shared {
         let value = self.rng.borrow_mut().next_u64();
         self.record(Event::Random { value });
         value
+    }
+
+    /// Fills `buf` from the entropy stream, for code that asks the OS for
+    /// random bytes, and records how many were taken.
+    #[cfg_attr(not(all(compio_sim, target_os = "linux")), allow(dead_code))]
+    pub(crate) fn fill_entropy(&self, buf: &mut [u8]) {
+        let mut rng = self.entropy.borrow_mut();
+        for chunk in buf.chunks_mut(8) {
+            let bytes = rng.next_u64().to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+        drop(rng);
+        self.record(Event::Entropy {
+            len: buf.len() as u64,
+        });
+    }
+
+    /// What the wall clock read when the simulation started, since the Unix
+    /// epoch.
+    #[cfg_attr(not(all(compio_sim, target_os = "linux")), allow(dead_code))]
+    pub(crate) fn wall_epoch(&self) -> Duration {
+        self.wall_epoch.get()
+    }
+
+    pub(crate) fn set_wall_epoch(&self, epoch: Duration) {
+        self.wall_epoch.set(epoch);
+    }
+
+    pub(crate) fn set_escapes(&self, escapes: Escapes) {
+        *self.escapes.borrow_mut() = escapes;
+    }
+
+    /// Decides what an escaping `call` does: `true` lets it reach the
+    /// kernel. `report` builds the escape and is called only when it is
+    /// reported.
+    #[cfg_attr(not(all(compio_sim, target_os = "linux")), allow(dead_code))]
+    pub(crate) fn escape(&self, call: &'static str, report: impl FnOnce() -> Escape) -> bool {
+        let escapes = self.escapes.borrow();
+        if escapes.allows(call) {
+            return true;
+        }
+        if escapes.warns() {
+            let mut warned = self.warned.borrow_mut();
+            if !warned.contains(&call) {
+                warned.push(call);
+                eprintln!("compio-sim: warning: {}", report());
+            }
+            return true;
+        }
+        let mut escaped = self.escaped.borrow_mut();
+        if escaped.is_none() {
+            let escape = report();
+            eprintln!("compio-sim: {escape}");
+            *escaped = Some(escape);
+        }
+        false
+    }
+
+    /// The first escape that failed the run, if any.
+    pub(crate) fn take_escape(&self) -> Option<Escape> {
+        self.escaped.borrow_mut().take()
     }
 
     pub(crate) fn advance(&self, by: Duration) {
@@ -121,6 +201,13 @@ impl Shared {
     }
 }
 
+/// The wall clock of a simulation starts at 2025-01-01 00:00:00 UTC unless
+/// set otherwise.
+pub(crate) const DEFAULT_WALL_EPOCH: Duration = Duration::from_secs(1_735_689_600);
+
+/// A salt that separates the entropy stream from the user's.
+const ENTROPY_STREAM: u64 = 0x656e_7472_6f70_7931;
+
 thread_local! {
     static CURRENT: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
 }
@@ -129,6 +216,12 @@ thread_local! {
 /// restores the previous one (simulations may nest).
 pub(crate) fn enter(shared: Rc<Shared>) -> EnterGuard {
     let previous = CURRENT.with(|current| current.borrow_mut().replace(shared));
+    EnterGuard { previous }
+}
+
+/// Leaves the current simulation, if any, until the guard is dropped.
+pub(crate) fn leave() -> EnterGuard {
+    let previous = CURRENT.with(|current| current.borrow_mut().take());
     EnterGuard { previous }
 }
 
@@ -146,6 +239,16 @@ impl Drop for EnterGuard {
 pub(crate) fn try_with<T>(f: impl FnOnce(&Shared) -> T) -> Option<T> {
     let shared = CURRENT.with(|current| current.borrow().clone())?;
     Some(f(&shared))
+}
+
+/// The current simulation, if any, without ever panicking: libc calls made
+/// while the thread is torn down land here too.
+#[cfg(all(compio_sim, target_os = "linux"))]
+pub(crate) fn current() -> Option<Rc<Shared>> {
+    CURRENT
+        .try_with(|current| current.try_borrow().ok().and_then(|c| c.clone()))
+        .ok()
+        .flatten()
 }
 
 #[track_caller]

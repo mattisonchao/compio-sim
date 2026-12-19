@@ -19,6 +19,13 @@ pub enum Event {
         /// The raw 64-bit draw.
         value: u64,
     },
+    /// Code asked the operating system for random bytes (`getrandom`,
+    /// `getentropy`), for example to seed a hash map or a TLS library, and got
+    /// them from the simulation's entropy stream instead.
+    Entropy {
+        /// How many bytes were handed out.
+        len: u64,
+    },
 }
 
 impl fmt::Display for Event {
@@ -26,6 +33,7 @@ impl fmt::Display for Event {
         match self {
             Self::Advance { to } => write!(f, "advance time to {to:?}"),
             Self::Random { value } => write!(f, "draw random value {value:#018x}"),
+            Self::Entropy { len } => write!(f, "hand out {len} bytes of entropy"),
         }
     }
 }
@@ -45,6 +53,7 @@ impl Trace {
         let (tag, value) = match event {
             Event::Advance { to } => (1, u64::try_from(to.as_nanos()).unwrap_or(u64::MAX)),
             Event::Random { value } => (2, value),
+            Event::Entropy { len } => (3, len),
         };
         self.hash = mix(mix(self.hash ^ tag) ^ value);
         self.events.push(event);

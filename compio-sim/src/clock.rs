@@ -20,6 +20,11 @@ pub(crate) struct VirtualClock {
 impl VirtualClock {
     pub(crate) fn new() -> Self {
         Self {
+            // With libc interposed, the origin is a fixed instant, the one the
+            // monotonic clocks read inside a simulation at virtual time zero.
+            #[cfg(all(compio_sim, target_os = "linux"))]
+            origin: crate::interpose::clock::origin(),
+            #[cfg(not(all(compio_sim, target_os = "linux")))]
             origin: Instant::now(),
             elapsed_nanos: AtomicU64::new(0),
         }

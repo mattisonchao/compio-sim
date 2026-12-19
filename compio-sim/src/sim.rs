@@ -10,7 +10,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use compio::runtime::{Runtime, RuntimeBuilder};
@@ -18,7 +18,14 @@ use compio::runtime::{Runtime, RuntimeBuilder};
 #[cfg(compio_sim)]
 use crate::world::{self, World};
 use crate::{
-    Scheduling, clock::VirtualClock, context, context::Shared, process::Process, rand, trace::Trace,
+    Scheduling,
+    clock::VirtualClock,
+    context,
+    context::{DEFAULT_WALL_EPOCH, Shared},
+    escape::{Escape, Escapes},
+    process::Process,
+    rand,
+    trace::Trace,
 };
 
 /// How long, in real time, an idle simulation waits for real I/O by default.
@@ -41,6 +48,8 @@ pub struct Builder {
     seed: u64,
     io_grace: Duration,
     time_limit: Option<Duration>,
+    wall_clock: SystemTime,
+    escapes: Escapes,
     #[cfg(compio_sim)]
     udp_loss: f64,
     scheduling: Scheduling,
@@ -59,6 +68,8 @@ impl Builder {
             seed: 0,
             io_grace: DEFAULT_IO_GRACE,
             time_limit: None,
+            wall_clock: SystemTime::UNIX_EPOCH + DEFAULT_WALL_EPOCH,
+            escapes: Escapes::default(),
             #[cfg(compio_sim)]
             udp_loss: 0.0,
             scheduling: Scheduling::Random,
@@ -96,6 +107,24 @@ impl Builder {
         self
     }
 
+    /// Sets what the wall clock reads when the simulation starts. It then
+    /// moves with virtual time. Defaults to 2025-01-01 00:00:00 UTC.
+    ///
+    /// With `--cfg compio_sim` on Linux, `std::time::SystemTime::now()` and
+    /// other wall-clock reads inside the simulation follow it.
+    pub fn wall_clock(&mut self, start: SystemTime) -> &mut Self {
+        self.wall_clock = start;
+        self
+    }
+
+    /// Sets what happens when code inside the simulation reaches the real
+    /// machine around compio (`--cfg compio_sim` on Linux): by default the
+    /// run fails. See [`escape`](crate::escape).
+    pub fn escapes(&mut self, escapes: Escapes) -> &mut Self {
+        self.escapes = escapes;
+        self
+    }
+
     /// Loses each UDP datagram on the simulated network with probability `p`
     /// (`--cfg compio_sim` only). Which datagrams are lost follows from the
     /// seed. Off by default.
@@ -119,6 +148,16 @@ impl Builder {
     pub fn build(&self) -> io::Result<Sim> {
         let clock = Arc::new(VirtualClock::new());
         let shared = Rc::new(Shared::new(self.seed, clock.clone(), self.scheduling));
+        shared.set_wall_epoch(
+            self.wall_clock
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default(),
+        );
+        shared.set_escapes(self.escapes.clone());
+        // Build inside the simulation: the runtime makes hash maps, and on a
+        // new thread the first one draws the thread's hash keys from the
+        // simulation's entropy.
+        let entered_sim = context::enter(shared.clone());
         #[cfg(compio_sim)]
         let (world, context) = {
             let config = world::Config {
@@ -141,6 +180,7 @@ impl Builder {
         let runtime = runtime.build()?;
         #[cfg(compio_sim)]
         drop(entered);
+        drop(entered_sim);
         Ok(Sim {
             runtime: Some(runtime),
             shared,
@@ -204,6 +244,15 @@ impl Sim {
         self.shared.trace()
     }
 
+    /// A hash of the payload of every UDP datagram sent on the simulated
+    /// network so far, in order, lost ones included (`--cfg compio_sim`
+    /// only). Two runs of a seed send the same bytes when their digests
+    /// agree; the runner's determinism check compares them.
+    #[cfg(compio_sim)]
+    pub fn datagram_digest(&self) -> u64 {
+        self.world.datagram_digest()
+    }
+
     /// Runs `f` inside the simulation without driving it.
     ///
     /// compio sets up some futures when they are made rather than when they
@@ -261,7 +310,10 @@ impl Sim {
             runtime.enter(|| self.drive(runtime, future))
         }));
         match result {
-            Ok(result) => result,
+            Ok(result) => match self.shared.take_escape() {
+                Some(escape) => Err(Error::Escape(Box::new(escape))),
+                None => result,
+            },
             Err(payload) => {
                 // Drop the remaining tasks now that the unwind is over: the
                 // processes', then the root's.
@@ -505,4 +557,8 @@ pub enum Error {
         /// The configured limit.
         limit: Duration,
     },
+    /// Code inside the simulation reached the real machine around compio.
+    /// See [`escape`](crate::escape).
+    #[error("{0}")]
+    Escape(Box<Escape>),
 }

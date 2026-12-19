@@ -4,12 +4,15 @@ use std::{
     cell::RefCell,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use compio::time::{sleep, timeout};
-use compio_sim::{Builder, Error, Event, Sim, runner};
+use compio_sim::{Builder, Error, Escapes, Event, Sim, runner};
 
 fn sim(seed: u64) -> Sim {
     Builder::new().seed(seed).build().unwrap()
@@ -179,7 +182,12 @@ fn time_limit_stops_endless_timers() {
 
 #[test]
 fn real_blocking_work_finishes_within_the_grace_period() {
-    let mut sim = sim(0);
+    // Sleeping a real thread is an escape under `--cfg compio_sim`; this test
+    // sleeps on purpose.
+    let mut sim = Builder::new()
+        .escapes(Escapes::fail().allow("nanosleep"))
+        .build()
+        .unwrap();
     let value = sim
         .block_on(async {
             compio::runtime::spawn_blocking(|| {
@@ -252,14 +260,14 @@ fn rand_outside_a_simulation_panics() {
 
 #[test]
 fn runner_runs_each_seed() {
-    let seen = RefCell::new(Vec::new());
+    let seen = Mutex::new(Vec::new());
     let seen_ref = &seen;
     runner::Config::default()
         .seeds(5..8)
         .run("runner_runs_each_seed", move || async move {
-            seen_ref.borrow_mut().push(compio_sim::seed().unwrap());
+            seen_ref.lock().unwrap().push(compio_sim::seed().unwrap());
         });
-    assert_eq!(seen.into_inner(), [5, 6, 7]);
+    assert_eq!(seen.into_inner().unwrap(), [5, 6, 7]);
 }
 
 #[test]

@@ -22,19 +22,28 @@
 //!
 //! # Limitations
 //!
-//! Only time and randomness are simulated so far. Sockets, files, blocking
-//! tasks and other threads still use the kernel and real time, and
-//! [`std::time::Instant`] and [`std::time::SystemTime`] read the real clock.
-//! Code that uses them still runs, but is not guaranteed to replay from its
-//! seed. See [`Builder::io_grace`].
+//! Without `--cfg compio_sim`, only compio's time and [`rand`] are
+//! simulated. Sockets, files, blocking tasks and other threads use the kernel
+//! and real time, and [`std::time::Instant`], [`std::time::SystemTime`] and
+//! the OS random source are real. Code that uses them still runs, but is not
+//! guaranteed to replay from its seed. See [`Builder::io_grace`].
+//!
+//! With `--cfg compio_sim` on Linux, sockets and files run on an in-memory
+//! world, and compio-sim replaces libc's clock and random functions: `std`
+//! clocks read virtual time, and the OS random source (behind hash map keys,
+//! `rand`, `getrandom`, TLS libraries) is seeded from the simulation. Calls
+//! that go around compio to the real machine are reported; see [`escape`].
 //!
 //! [compio]: https://docs.rs/compio
 
 mod clock;
 mod cluster;
 mod context;
+pub mod escape;
 #[cfg(compio_sim)]
 pub mod fs;
+#[cfg(all(compio_sim, target_os = "linux"))]
+mod interpose;
 pub mod machine;
 #[cfg(compio_sim)]
 pub mod net;
@@ -52,6 +61,7 @@ mod world;
 pub use compio_sim_macros::test;
 
 pub use crate::{
+    escape::Escapes,
     sched::Scheduling,
     sim::{Builder, Error, Sim},
     trace::{Divergence, Event, Trace},
@@ -65,4 +75,30 @@ pub fn is_simulation() -> bool {
 /// The seed of the simulation running on this thread, if any.
 pub fn seed() -> Option<u64> {
     context::try_with(|shared| shared.seed)
+}
+
+/// Runs `f` as if no simulation ran on this thread.
+///
+/// With `--cfg compio_sim` on Linux, clocks and the OS random source are then
+/// real again and calls that reach the real machine are not escapes. Use it
+/// for one-time, process-wide setup that would otherwise happen inside
+/// whichever simulation comes first and make it differ from its replay: for
+/// example the first use of a TLS library, which probes the OS random
+/// source once per process.
+///
+/// ```
+/// use std::sync::Once;
+///
+/// static WARM_UP: Once = Once::new();
+///
+/// let mut sim = compio_sim::Builder::new().build().unwrap();
+/// sim.block_on(async {
+///     WARM_UP.call_once(|| compio_sim::outside_simulation(|| { /* init a library */ }));
+///     assert!(compio_sim::is_simulation());
+/// })
+/// .unwrap();
+/// ```
+pub fn outside_simulation<T>(f: impl FnOnce() -> T) -> T {
+    let _left = context::leave();
+    f()
 }

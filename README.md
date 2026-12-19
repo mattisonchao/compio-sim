@@ -36,7 +36,7 @@ COMPIO_SIM_CHECK_DETERMINISM=1 cargo test       # run each seed twice, compare t
 
 ### Status
 
-Early development; not yet on crates.io. Version 0.1 simulates time and randomness only; I/O still uses the kernel. Tests use `#[compio_sim::test]`, replay a seed with `COMPIO_SIM_SEED=<n>` and check that a run replays with `COMPIO_SIM_CHECK_DETERMINISM=1`.
+Early development; not yet on crates.io. Time and randomness are always simulated. With `RUSTFLAGS="--cfg compio_sim"` (Linux), sockets and files run on an in-memory network and disk; without it, I/O still uses the kernel. Tests use `#[compio_sim::test]`, replay a seed with `COMPIO_SIM_SEED=<n>` and check that a run replays with `COMPIO_SIM_CHECK_DETERMINISM=1`.
 
 ### Compatibility
 
@@ -44,7 +44,7 @@ Each compio-sim version works with one compio version. Your code must use that s
 
 | compio-sim | compio |
 |---|---|
-| 0.1 | git `mattisonchao/compio` at `8877a044` (upstream master, with the runtime `Clock` hook) |
+| 0.1 | git `mattisonchao/compio` at `9972bf54` (branch `dst`: upstream master with the simulation hooks) |
 
 Recent stable Rust (follows compio). Linux (io_uring or polling) and macOS.
 

@@ -302,6 +302,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "getting-started"
+version = "0.0.0"
+dependencies = [
+ "compio",
+ "compio-sim",
+]
+
+[[package]]
 name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

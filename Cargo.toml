@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["compio-sim", "compio-sim-macros"]
+members = ["compio-sim", "compio-sim-macros", "skills/getting-started"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ keywords = ["simulation", "deterministic", "testing", "compio", "async"]
 categories = ["asynchronous", "development-tools::testing"]
 
 [workspace.dependencies]
+compio-sim = { path = "./compio-sim", version = "0.1.0" }
 compio-sim-macros = { path = "./compio-sim-macros", version = "0.1.0" }
 # compio master at 8877a044, the first commit with the runtime `Clock` hook.
 compio = { git = "https://github.com/mattisonchao/compio", rev = "8877a044ddbfe6571ac8314dd3df14a6e09fc8e2", default-features = false }

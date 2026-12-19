@@ -1,0 +1,11 @@
+# compio-sim skills
+
+A skill is a folder holding a `SKILL.md`: a short guide to one task. You can read it here on GitHub, and coding agents can load it. When a skill has code, the code sits next to the guide as a workspace crate, so CI builds and tests it.
+
+## Start here
+
+| Skill | Use it to |
+|---|---|
+| [getting-started](getting-started/SKILL.md) | Add compio-sim to a project, write a simulated test, and replay a failing seed |
+
+The full API documentation is in rustdoc: run `cargo doc --open -p compio-sim`.

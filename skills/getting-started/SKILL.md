@@ -1,0 +1,105 @@
+---
+name: getting-started
+description: Add compio-sim to a compio project, write a test that runs under virtual time with seeded randomness, replay a failing seed and check that a test is deterministic. Use when writing or debugging a simulated test.
+---
+
+# Getting started
+
+compio-sim runs your compio code on a runtime whose clock is virtual. When nothing can run, time jumps straight to the next timer, so a test that waits an hour finishes in microseconds. Every random choice comes from one generator, seeded per run. A failing seed therefore fails again the same way when you replay it.
+
+## Install
+
+compio-sim depends on one exact compio source, and your code must use that same compio. With two copies of compio, your timers would not register with the simulated runtime. For compio-sim 0.1, that source is:
+
+```toml
+[dependencies]
+compio = { git = "https://github.com/mattisonchao/compio", rev = "8877a044ddbfe6571ac8314dd3df14a6e09fc8e2", features = ["time"] }
+
+[dev-dependencies]
+compio-sim = { git = "https://github.com/mattisonchao/compio-sim" }
+```
+
+The `macros` feature (on by default) provides `#[compio_sim::test]`. By default compio-sim uses compio's io_uring driver; for the polling driver, set `default-features = false, features = ["macros", "polling"]`.
+
+## Write a test
+
+The example in this folder retries an operation with exponential backoff and jitter ([`src/lib.rs`](src/lib.rs)). The test in [`tests/retry.rs`](tests/retry.rs) draws the jitter from the simulation:
+
+```rust
+fn jitter(_attempt: u32) -> Duration {
+    Duration::from_millis(compio_sim::rand::below(100))
+}
+
+#[compio_sim::test]
+async fn gives_up_after_the_last_attempt() {
+    let calls = Cell::new(0);
+    let result: Result<(), &str> = retry(5, Duration::from_secs(1), jitter, || async {
+        calls.set(calls.get() + 1);
+        Err("down")
+    })
+    .await;
+
+    assert_eq!(result, Err("down"));
+    assert_eq!(calls.get(), 5);
+    // 1 + 2 + 4 + 8 seconds of backoff, plus up to 99 ms of jitter each.
+    let waited = compio_sim::time::elapsed();
+    assert!(waited >= Duration::from_secs(15), "{waited:?}");
+}
+```
+
+The attribute runs the body once for each seed. Inside it, compio's own time API — `sleep`, `timeout`, `interval` and `Instant::now` — follows the virtual clock. `compio_sim::rand` provides `u64`, `below`, `range`, `f64`, `chance`, `fill`, `shuffle` and `choose`. The body may return `()` or `Result<(), E>`.
+
+## How a run proceeds
+
+```mermaid
+flowchart TD
+  poll["poll the test body and every ready task"] --> ready{"anything ready?"}
+  ready -- yes --> poll
+  ready -- no --> timer{"a timer pending?"}
+  timer -- yes --> jump["jump virtual time to the earliest deadline"] --> poll
+  timer -- no --> io{"real I/O finished within 100 ms?"}
+  io -- yes --> poll
+  io -- no --> deadlock["fail: deadlock"]
+```
+
+Every time jump and every random draw is recorded in the run's trace.
+
+## Seeds, replay and determinism
+
+| Variable | Effect |
+|---|---|
+| `COMPIO_SIM_SEEDS=<n>` | Run `n` seeds (default 4) |
+| `COMPIO_SIM_FIRST_SEED=<n>` | Start the seeds at `n` (default 0) |
+| `COMPIO_SIM_SEED=<n>` | Run seed `n` alone |
+| `COMPIO_SIM_CHECK_DETERMINISM=1` | Run each seed twice and fail at the first event where the traces differ |
+
+When a seed fails, the test prints that seed and the command that replays it:
+
+```text
+compio-sim: `gives_up_after_the_last_attempt` failed with seed 17
+replay with COMPIO_SIM_SEED=17 cargo test gives_up_after_the_last_attempt
+```
+
+In this repository, `just sim-test 1000` runs 1000 seeds with the determinism check, and `just sim-replay 17 gives_up` replays one seed.
+
+If the determinism check fails, the test reads something the simulation does not control. Typical causes are `std::time::Instant`, `SystemTime`, a thread-local RNG, `HashMap` iteration order, or state left over from an earlier run. The message names the first step where the two runs differ.
+
+## Without the attribute
+
+`Builder` and `Sim` drive a simulation by hand:
+
+```rust
+let mut sim = compio_sim::Builder::new().seed(7).build()?;
+let nap = sim.enter(|| compio::time::sleep(Duration::from_secs(5)));
+sim.block_on(nap)?;
+assert_eq!(sim.elapsed(), Duration::from_secs(5));
+let hash = sim.trace().hash(); // the same for every run of seed 7
+```
+
+compio sets up some futures, such as `sleep`, when they are created, so create them inside `sim.enter(..)` or inside an `async` block passed to `block_on`. `runner::Test` lets a test configure its `Builder` and call `block_on` several times, and `runner::Config` runs such a test over a range of seeds.
+
+`block_on` returns `Error::Deadlock` when the body is pending, no task can run and no timer is pending. It returns `Error::TimeLimit` once virtual time would pass `Builder::time_limit`.
+
+## Limits of 0.1
+
+The simulation controls only time and randomness. Sockets, files, `spawn_blocking` and other threads still use the kernel and real time. The simulation waits up to `Builder::io_grace` (100 ms) of real time for them before it reports a deadlock. Tests that use them run, but are not guaranteed to replay from their seed.

@@ -259,6 +259,35 @@ impl State {
         p > 0.0 && ((self.shared.draw(stream) >> 11) as f64) * (1.0 / (1u64 << 53) as f64) < p
     }
 
+    /// A disk op was cancelled before it completed. A write may still land,
+    /// as the kernel may already have taken it.
+    fn cancel_disk_op(&mut self, gate: Gate) {
+        let p = self.disk_mut().faults.cancelled_write_lands;
+        let result = match gate.landing {
+            Some(landing) if self.chance(Stream::Disk, p) => {
+                let now = self.now;
+                self.fs()
+                    .write_at(&landing.file, landing.offset, &landing.data, now)
+                    .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
+            }
+            _ => Err(libc::ECANCELED),
+        };
+        self.disk_mut().finish(gate.entry, result);
+    }
+
+    /// The extra latency of a disk op, when the disk is slow.
+    fn slow_disk(&mut self) -> Duration {
+        let (p, max) = {
+            let faults = &self.disk_mut().faults;
+            (faults.slow, faults.slow_latency)
+        };
+        if self.chance(Stream::Disk, p) {
+            self.draw(Stream::Disk, (Duration::ZERO, max))
+        } else {
+            Duration::ZERO
+        }
+    }
+
     fn net_delay(&mut self) -> Duration {
         let latency = self.config.net_latency;
         self.draw(Stream::Net, latency)
@@ -344,13 +373,15 @@ impl State {
                     }
                     Admit::Run { extra, crash_after } => {
                         let latency = self.config.disk_latency;
-                        let ready_at = now + self.draw(Stream::Disk, latency) + extra;
+                        let slow = self.slow_disk();
+                        let ready_at = now + self.draw(Stream::Disk, latency) + extra + slow;
                         self.disk_mut().gates.insert(
                             id,
                             Gate {
                                 ready_at,
                                 entry,
                                 crash_after,
+                                landing: None,
                             },
                         );
                         self.schedule(ready_at, Event::Wake(cx.waker().clone()));
@@ -543,7 +574,9 @@ impl SimWorld for World {
 
     fn cancel(&self, op: OpId) {
         self.with_state(|st| {
-            st.disk_mut().gates.remove(&op);
+            if let Some(gate) = st.disk_mut().gates.remove(&op) {
+                st.cancel_disk_op(gate);
+            }
             net::cancel(st, op);
         });
     }
@@ -650,12 +683,28 @@ impl SimWorld for World {
             let len = bufs.iter().map(|b| b.len()).sum();
             let desc = OpDesc::new(DiskOp::Read, file.path().to_path_buf()).range(offset, len);
             st.disk_op(cx, desc, |st| {
+                let p = st.disk_mut().faults.read_error;
+                if st.chance(Stream::Disk, p) {
+                    st.fs().mark_bad(file.ino(), offset, len as u64);
+                }
                 let mut total = 0;
                 for buf in bufs.iter_mut() {
                     let n = st.fs().read_at(&file, offset + total as u64, buf)?;
                     total += n;
                     if n < buf.len() {
                         break;
+                    }
+                }
+                let p = st.disk_mut().faults.bit_flip;
+                if total > 0 && st.chance(Stream::Disk, p) {
+                    let bit = st.shared.draw(Stream::Disk) % (total as u64 * 8);
+                    let (mut byte, mask) = ((bit / 8) as usize, 1u8 << (bit % 8));
+                    for buf in bufs.iter_mut() {
+                        if byte < buf.len() {
+                            buf[byte] ^= mask;
+                            break;
+                        }
+                        byte -= buf.len();
                     }
                 }
                 Poll::Ready(Ok(total))
@@ -685,10 +734,29 @@ impl SimWorld for World {
             let data: Vec<u8> = bufs.iter().flat_map(|b| b.iter().copied()).collect();
             let desc =
                 OpDesc::new(DiskOp::Write, file.path().to_path_buf()).range(offset, data.len());
-            st.disk_op(cx, desc, |st| {
+            let id = cx.id();
+            let res = st.disk_op(cx, desc, |st| {
                 let now = st.now;
+                if let Some(capacity) = st.disk_mut().capacity {
+                    let growth = st.fs().growth(&file, offset, data.len());
+                    if growth > 0 && st.fs().used() + growth > capacity {
+                        return Poll::Ready(Err(errno(libc::ENOSPC)));
+                    }
+                }
                 Poll::Ready(st.fs().write_at(&file, offset, &data, now))
-            })
+            });
+            // Remember the bytes, should the op be cancelled but land anyway.
+            if res.is_pending()
+                && let Some(gate) = st.disk_mut().gates.get_mut(&id)
+                && gate.landing.is_none()
+            {
+                gate.landing = Some(disk::Landing {
+                    file: file.clone(),
+                    offset,
+                    data: data.clone(),
+                });
+            }
+            res
         })
     }
 
@@ -704,6 +772,11 @@ impl SimWorld for World {
             };
             let desc = OpDesc::new(kind, file.path().to_path_buf());
             st.disk_op(cx, desc, |st| {
+                let p = st.disk_mut().faults.fsync_failure;
+                if kind != DiskOp::DirSync && st.chance(Stream::Disk, p) {
+                    st.fs().drop_dirty(file.ino());
+                    return Poll::Ready(Err(errno(libc::EIO)));
+                }
                 st.fs().sync(&file, datasync);
                 Poll::Ready(Ok(()))
             })

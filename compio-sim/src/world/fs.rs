@@ -75,6 +75,8 @@ struct Inode {
     ctime: Duration,
     locks: Vec<(SimHandle, LockKind)>,
     lock_waiters: Vec<Waker>,
+    // Byte ranges with a latent error: reads fail until they are rewritten.
+    bad: Vec<(usize, usize)>,
 }
 
 impl Inode {
@@ -91,6 +93,7 @@ impl Inode {
             ctime: now,
             locks: Vec::new(),
             lock_waiters: Vec::new(),
+            bad: Vec::new(),
         }
     }
 
@@ -620,6 +623,10 @@ impl Fs {
         }
         let data = inode.data.get(offset as usize..).unwrap_or_default();
         let n = data.len().min(buf.len());
+        let (start, end) = (offset as usize, offset as usize + n);
+        if inode.bad.iter().any(|&(s, e)| s < end && start < e) {
+            return Err(errno(libc::EIO));
+        }
         buf[..n].copy_from_slice(&data[..n]);
         Ok(n)
     }
@@ -649,6 +656,12 @@ impl Fs {
             inode.data.resize(end, 0);
         }
         inode.data[start..end].copy_from_slice(data);
+        // A rewrite clears a latent error under it.
+        inode.bad = std::mem::take(&mut inode.bad)
+            .into_iter()
+            .flat_map(|(s, e)| [(s, e.min(start)), (s.max(end), e)])
+            .filter(|(s, e)| s < e)
+            .collect();
         inode.dirty.push(Dirty::Write {
             offset: start,
             data: data.to_vec(),
@@ -994,4 +1007,54 @@ impl Fs {
 fn zeroed_stat() -> Stat {
     // SAFETY: `struct stat` is plain old data; all zeroes is a valid value.
     unsafe { std::mem::zeroed() }
+}
+
+impl Fs {
+    /// Give `len` bytes of `file` from `offset` a latent error: reads that
+    /// touch them fail with `EIO` until they are written again.
+    pub(crate) fn mark_bad(&mut self, ino: u64, offset: u64, len: u64) {
+        if let Some(inode) = self.inodes.get_mut(&ino)
+            && len > 0
+        {
+            let start = offset as usize;
+            inode.bad.push((start, start + len as usize));
+        }
+    }
+
+    /// An fsync that failed: the unsynced writes are dropped as if written,
+    /// so the file reads its durable content again and a later sync has
+    /// nothing to make durable.
+    pub(crate) fn drop_dirty(&mut self, ino: u64) {
+        if let Some(inode) = self.inodes.get_mut(&ino) {
+            inode.data = inode.durable.clone();
+            inode.dirty.clear();
+        }
+    }
+
+    /// The bytes all regular files hold.
+    pub(crate) fn used(&self) -> u64 {
+        self.inodes
+            .values()
+            .filter(|i| i.kind == Kind::File)
+            .map(|i| i.data.len() as u64)
+            .sum()
+    }
+
+    /// How many bytes writing `len` at `offset` of `file` adds to it.
+    pub(crate) fn growth(&self, file: &OpenFile, offset: u64, len: usize) -> u64 {
+        let Some(inode) = self.inodes.get(&file.ino) else {
+            return 0;
+        };
+        let start = if file.append {
+            inode.data.len()
+        } else {
+            offset as usize
+        };
+        (start + len).saturating_sub(inode.data.len()) as u64
+    }
+
+    /// The inode of the live file named `path`, if any.
+    pub(crate) fn ino_of(&self, path: &Path) -> Option<u64> {
+        self.entries.get(path).copied()
+    }
 }

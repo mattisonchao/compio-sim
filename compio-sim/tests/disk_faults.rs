@@ -1,0 +1,160 @@
+//! Random disk faults and the capacity limit, with `--cfg compio_sim`.
+#![cfg(all(compio_sim, target_os = "linux"))]
+
+use std::{io::ErrorKind, time::Duration};
+
+use compio::{
+    BufResult,
+    fs::{File, OpenOptions},
+    io::{AsyncReadAt, AsyncReadAtExt, AsyncWriteAtExt},
+};
+use compio_sim::{
+    Builder,
+    fs::{Disk, DiskFaults},
+};
+
+fn run<T>(seed: u64, f: impl AsyncFnOnce(Disk) -> T) -> T {
+    let mut sim = Builder::new().seed(seed).build().unwrap();
+    sim.block_on(async {
+        let disk = Disk::current();
+        disk.create_dir_all("/data").unwrap();
+        f(disk).await
+    })
+    .unwrap()
+}
+
+async fn open_rw(path: &str) -> File {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(path)
+        .await
+        .unwrap()
+}
+
+async fn read(file: &File) -> std::io::Result<Vec<u8>> {
+    let BufResult(res, buf) = file.read_to_end_at(Vec::new(), 0).await;
+    res.map(|_| buf)
+}
+
+/// A durable file `/data/f` holding `old`.
+async fn durable_file(disk: Disk) -> File {
+    let mut file = open_rw("/data/f").await;
+    file.write_all_at(b"old".to_vec(), 0).await.unwrap();
+    file.sync_all().await.unwrap();
+    File::open("/data").await.unwrap().sync_all().await.unwrap();
+    assert_eq!(disk.snapshot().read("/data/f"), Some(&b"old"[..]));
+    file
+}
+
+#[test]
+fn a_failed_fsync_drops_the_dirty_pages() {
+    run(0, async |disk| {
+        let mut file = durable_file(disk).await;
+        file.write_all_at(b"new".to_vec(), 0).await.unwrap();
+        disk.set_faults(DiskFaults::new().fsync_failure(1.0));
+        let err = file.sync_data().await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EIO));
+        // The write is gone, and a retried sync succeeds with nothing to
+        // make durable.
+        assert_eq!(read(&file).await.unwrap(), b"old");
+        disk.set_faults(DiskFaults::new());
+        file.sync_all().await.unwrap();
+        disk.power_loss();
+        assert_eq!(read(&file).await.unwrap(), b"old");
+    });
+}
+
+#[test]
+fn writes_past_the_capacity_fail_with_enospc() {
+    run(0, async |disk| {
+        let mut file = open_rw("/data/f").await;
+        disk.set_capacity(Some(disk.usage() + 10));
+        file.write_all_at(vec![1; 8], 0).await.unwrap();
+        // Overwriting needs no space.
+        file.write_all_at(vec![2; 8], 0).await.unwrap();
+        let err = file.write_all_at(vec![3; 8], 8).await.unwrap_err();
+        assert_eq!(err.0.kind(), ErrorKind::StorageFull);
+        assert_eq!(disk.usage(), 8);
+        disk.set_capacity(None);
+        file.write_all_at(vec![3; 8], 8).await.unwrap();
+    });
+}
+
+#[test]
+fn a_latent_error_lasts_until_the_range_is_rewritten() {
+    run(0, async |disk| {
+        let mut file = durable_file(disk).await;
+        disk.latent_error("/data/f", 1, 1).unwrap();
+        let err = read(&file).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EIO));
+        // Bytes outside the range still read.
+        let BufResult(res, buf) = file.read_at(Vec::with_capacity(1), 0).await;
+        assert_eq!((res.unwrap(), &buf[..]), (1, &b"o"[..]));
+        file.write_all_at(b"L".to_vec(), 1).await.unwrap();
+        assert_eq!(read(&file).await.unwrap(), b"oLd");
+
+        // A random latent error stays after the faults are off.
+        disk.set_faults(DiskFaults::new().read_error(1.0));
+        assert!(read(&file).await.is_err());
+        disk.set_faults(DiskFaults::new());
+        assert!(read(&file).await.is_err());
+        file.write_all_at(b"new".to_vec(), 0).await.unwrap();
+        assert_eq!(read(&file).await.unwrap(), b"new");
+        assert!(disk.latent_error("/data/missing", 0, 1).is_err());
+    });
+}
+
+#[test]
+fn a_bit_flip_corrupts_what_a_read_returns() {
+    run(0, async |disk| {
+        let file = durable_file(disk).await;
+        disk.set_faults(DiskFaults::new().bit_flip(1.0));
+        let flipped = read(&file).await.unwrap();
+        let differing: u32 = flipped
+            .iter()
+            .zip(b"old")
+            .map(|(a, b)| (a ^ b).count_ones())
+            .sum();
+        assert_eq!(differing, 1);
+        disk.set_faults(DiskFaults::new());
+        assert_eq!(read(&file).await.unwrap(), b"old");
+    });
+}
+
+#[test]
+fn a_slow_disk_takes_longer() {
+    run(0, async |disk| {
+        let mut file = open_rw("/data/f").await;
+        let start = compio_sim::time::elapsed();
+        for i in 0..20 {
+            file.write_all_at(vec![i], u64::from(i)).await.unwrap();
+        }
+        let fast = compio_sim::time::elapsed() - start;
+        disk.set_faults(DiskFaults::new().slow(1.0, Duration::from_secs(10)));
+        let start = compio_sim::time::elapsed();
+        for i in 0..20 {
+            file.write_all_at(vec![i], u64::from(i)).await.unwrap();
+        }
+        let slow = compio_sim::time::elapsed() - start;
+        assert!(fast < Duration::from_millis(20), "{fast:?}");
+        assert!(slow > Duration::from_secs(20), "{slow:?}");
+    });
+}
+
+#[test]
+fn a_cancelled_write_may_still_land() {
+    for (p, landed) in [(0.0, false), (1.0, true)] {
+        run(0, async |disk| {
+            let mut file = open_rw("/data/f").await;
+            disk.set_faults(DiskFaults::new().cancelled_write_lands(p));
+            let write = file.write_all_at(b"late".to_vec(), 0);
+            let res = compio::time::timeout(Duration::from_nanos(1), write).await;
+            assert!(res.is_err(), "the write finished first");
+            compio::time::sleep(Duration::from_secs(1)).await;
+            let data = read(&file).await.unwrap();
+            assert_eq!(data == b"late", landed, "{data:?}");
+        });
+    }
+}

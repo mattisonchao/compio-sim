@@ -15,7 +15,10 @@
 //!
 //! [`Disk`] also counts operations and can fail, crash or pause the n-th one
 //! of those an [`OpFilter`] selects, keeps a per-path op trace, and takes and
-//! boots [`DiskImage`]s.
+//! boots [`DiskImage`]s. It can also fail at random, as [`DiskFaults`]
+//! sets: failed fsyncs that drop dirty pages, latent read errors, bit flips,
+//! slow operations and cancelled writes that land anyway; and run out of
+//! space past a [capacity](Disk::set_capacity).
 //!
 //! ```no_run
 //! use compio_sim::fs::{CrashPoint, Disk, DiskOp, OpFilter};
@@ -36,7 +39,7 @@
 use std::{io, path::Path, time::Duration};
 
 pub use crate::world::{
-    disk::{CrashPoint, DiskOp, OpFilter, TraceEntry},
+    disk::{CrashPoint, DiskFaults, DiskOp, OpFilter, TraceEntry},
     fs::{DiskImage, ImageEntry},
 };
 use crate::{
@@ -146,6 +149,46 @@ impl Disk {
     /// files are closed and everything in the image is durable.
     pub fn boot(self, image: &DiskImage) {
         self.with(|st| st.restart(Some(image)));
+    }
+
+    /// Turns on the random [`DiskFaults`] of this disk, replacing earlier
+    /// ones. `DiskFaults::new()` turns them all off.
+    pub fn set_faults(self, faults: DiskFaults) {
+        self.with(|st| st.disk_mut().faults = faults);
+    }
+
+    /// The random faults of this disk.
+    pub fn faults(self) -> DiskFaults {
+        self.with(|st| st.disk_mut().faults.clone())
+    }
+
+    /// Limits the bytes the files of this disk may hold together; a write
+    /// that would grow them past it fails with `ENOSPC`. `None` lifts the
+    /// limit, the default.
+    pub fn set_capacity(self, bytes: Option<u64>) {
+        self.with(|st| st.disk_mut().capacity = bytes);
+    }
+
+    /// The bytes the files of this disk hold, as they read now.
+    pub fn usage(self) -> u64 {
+        self.with(|st| st.fs().used())
+    }
+
+    /// Gives `len` bytes of the file at `path` from `offset` a latent error:
+    /// reads that touch them fail with `EIO` until they are written again.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `NotFound` if no file is at `path`.
+    pub fn latent_error(self, path: impl AsRef<Path>, offset: u64, len: u64) -> io::Result<()> {
+        self.with(|st| {
+            let ino = st
+                .fs()
+                .ino_of(path.as_ref())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            st.fs().mark_bad(ino, offset, len);
+            Ok(())
+        })
     }
 
     /// Create a directory and its missing parents, durable at once and not

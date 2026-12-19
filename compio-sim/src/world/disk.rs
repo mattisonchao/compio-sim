@@ -8,7 +8,7 @@ use std::{
 
 use compio::driver::sim::OpId;
 
-use super::fs::Fs;
+use super::fs::{Fs, OpenFile};
 
 /// The kinds of disk operations, for [`OpFilter`] and the op trace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -135,6 +135,8 @@ pub(crate) struct Gate {
     pub(crate) ready_at: Duration,
     pub(crate) entry: usize,
     pub(crate) crash_after: bool,
+    // What a write would store, should it land although cancelled.
+    pub(crate) landing: Option<Landing>,
 }
 
 /// What a disk does with a new operation.
@@ -155,6 +157,9 @@ pub(crate) struct Disk {
     /// Lost power through `crash_at`: every operation fails until a restart.
     pub(crate) crashed: bool,
     pub(crate) gates: HashMap<OpId, Gate>,
+    pub(crate) faults: DiskFaults,
+    // The bytes its files may hold, if limited.
+    pub(crate) capacity: Option<u64>,
 }
 
 impl Disk {
@@ -165,6 +170,8 @@ impl Disk {
             trace: Vec::new(),
             crashed: false,
             gates: HashMap::new(),
+            faults: DiskFaults::default(),
+            capacity: None,
         }
     }
 
@@ -259,5 +266,92 @@ impl Disk {
 
     pub(crate) fn finish(&mut self, entry: usize, result: Result<usize, i32>) {
         self.trace[entry].result = Some(result);
+    }
+}
+
+/// A write in flight: where its bytes go.
+#[derive(Debug, Clone)]
+pub(crate) struct Landing {
+    pub(crate) file: OpenFile,
+    pub(crate) offset: u64,
+    pub(crate) data: Vec<u8>,
+}
+
+/// Random faults of a disk, each off (probability zero) by default.
+///
+/// Every fault is drawn from the seed, per operation. Set them with
+/// [`Disk::set_faults`](crate::fs::Disk::set_faults):
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use compio_sim::fs::DiskFaults;
+///
+/// let faults = DiskFaults::new()
+///     .fsync_failure(0.01)
+///     .slow(0.1, Duration::from_millis(200));
+/// assert_eq!(faults.fsync_failure, 0.01);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct DiskFaults {
+    /// Probability that an `fsync` or `fdatasync` of a file fails with
+    /// `EIO`. Its unsynced writes are then dropped, as Linux drops dirty
+    /// pages after a failed writeback: the file reads its durable content
+    /// again, and the next sync succeeds with nothing to write. Code that
+    /// retries the sync and trusts it loses data.
+    pub fsync_failure: f64,
+    /// Probability that a read hits a latent error: it fails with `EIO`, and
+    /// so does every read of that range until it is written again.
+    pub read_error: f64,
+    /// Probability that a read returns its data with one bit flipped. The
+    /// data on the disk stays intact.
+    pub bit_flip: f64,
+    /// Probability that an operation is slow, taking up to
+    /// [`slow_latency`](Self::slow_latency) more.
+    pub slow: f64,
+    /// The most a slow operation takes on top of the usual latency.
+    pub slow_latency: Duration,
+    /// Probability that a write whose op was cancelled before it completed
+    /// still reaches the page cache, as when the kernel had already taken
+    /// it.
+    pub cancelled_write_lands: f64,
+}
+
+impl DiskFaults {
+    /// No faults.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets [`fsync_failure`](Self::fsync_failure).
+    pub fn fsync_failure(mut self, p: f64) -> Self {
+        self.fsync_failure = p;
+        self
+    }
+
+    /// Sets [`read_error`](Self::read_error).
+    pub fn read_error(mut self, p: f64) -> Self {
+        self.read_error = p;
+        self
+    }
+
+    /// Sets [`bit_flip`](Self::bit_flip).
+    pub fn bit_flip(mut self, p: f64) -> Self {
+        self.bit_flip = p;
+        self
+    }
+
+    /// Makes an operation slow with probability `p`, by up to `latency`.
+    pub fn slow(mut self, p: f64, latency: Duration) -> Self {
+        self.slow = p;
+        self.slow_latency = latency;
+        self
+    }
+
+    /// Sets [`cancelled_write_lands`](Self::cancelled_write_lands).
+    pub fn cancelled_write_lands(mut self, p: f64) -> Self {
+        self.cancelled_write_lands = p;
+        self
     }
 }

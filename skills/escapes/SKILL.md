@@ -14,6 +14,12 @@ With `RUSTFLAGS="--cfg compio_sim"` on Linux, compio's sockets and files run on 
 | `pthread_create` | `std::thread::spawn` |
 | `getaddrinfo` | `ToSocketAddrs` for host names |
 | `nanosleep`, `clock_nanosleep` | `std::thread::sleep` |
+| `stat`, `lstat`, `fstatat`, `statx` and their `64` forms (reported as `stat`) | `std::fs::metadata`, `Path::exists` |
+| `mkdir`, `mkdirat` (`mkdir`) | `std::fs::create_dir` |
+| `unlink`, `unlinkat` (`unlink`) | `std::fs::remove_file` |
+| `rename`, `renameat` (`rename`) | `std::fs::rename` |
+| `flock`, and `fcntl` lock commands (`lock`) | `File::lock`, `fd-lock` |
+| `read`, `pread`, `readv`, `write`, `pwrite`, `writev` and their `64` forms (`read`, `write`), and `fstat` through `statx` (`stat`), on a real fd made inside the simulation | a `std::fs::File` opened inside |
 
 By default, the first escape fails the run. The call returns `EPERM` (a sleep returns at once). compio-sim prints the call and a backtrace, and `Sim::block_on` returns `Error::Escape`:
 
@@ -34,9 +40,12 @@ builder.escapes(compio_sim::Escapes::fail().allow("open")); // read a fixture
 
 These are not escapes:
 
-- writes to stdout and stderr;
-- the simulation driver's own placeholder fds;
+- reads and writes on stdin, stdout and stderr;
+- the simulation driver's own placeholder and epoll fds;
+- reads and writes on fds opened outside any simulation;
 - anything before or after a simulation runs on the thread;
 - work inside `compio_sim::outside_simulation`.
 
-Not yet caught: `read` and `write` on real fds, `stat`, `mkdir`, `unlink`, and file locks through `fcntl`.
+A real fd counts as made inside the simulation when its `open` or `socket` escape was allowed or only warned about, so allowing `"open"` alone still reports the first read of that file. Allow the reported name (`"read"`, `"write"`, `"stat"`) to let that through too. Reads and writes on any other fd are not escapes, including files opened before the simulation started.
+
+Not yet caught: real fds made with `pipe`, `dup`, `eventfd` or `accept`, `fstat` through `fstat` itself, `opendir`, `chmod`, `truncate`, `symlink`, and calls made by raw system calls (for example rustix's Linux backend).

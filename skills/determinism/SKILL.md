@@ -36,6 +36,8 @@ aws-lc seeds itself from CPU timing jitter, which no simulation can replay. Buil
 AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
 ```
 
+The start-up self-test checks for this. If the test binary still contains aws-lc's jitter collector, the first simulation fails with a message saying to set the variable and rebuild. A stripped binary is not checked.
+
 The first time a process uses aws-lc, it probes the random source. That one-time probe would land in whichever simulation runs first. Do it outside the simulation, on a thread of its own, because aws-lc also keeps a generator per thread:
 
 ```rust

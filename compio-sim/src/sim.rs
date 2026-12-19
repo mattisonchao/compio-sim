@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::RefCell,
     future::Future,
     io,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
@@ -23,7 +23,8 @@ use crate::{
     context,
     context::{Active, DEFAULT_WALL_EPOCH, Shared},
     escape::{Escape, Escapes},
-    trace::{Stream, Trace},
+    sched::RuntimePicker,
+    trace::Trace,
 };
 
 /// How long, in real time, an idle simulation waits for real I/O by default.
@@ -186,7 +187,7 @@ impl Builder {
             shared,
             io_grace: self.io_grace,
             time_limit: self.time_limit,
-            last_ticked: Cell::new(0),
+            picker: RefCell::new(RuntimePicker::new(self.scheduling)),
             #[cfg(compio_sim)]
             world,
             #[cfg(compio_sim)]
@@ -220,8 +221,8 @@ pub struct Sim {
     #[cfg_attr(compio_sim, allow(dead_code))]
     io_grace: Duration,
     time_limit: Option<Duration>,
-    // The runtime the run loop ticked last, for turns under `Fifo`.
-    last_ticked: Cell<usize>,
+    // Chooses the runtime to tick when several have work.
+    picker: RefCell<RuntimePicker>,
     #[cfg(compio_sim)]
     world: Rc<World>,
     #[cfg(compio_sim)]
@@ -454,24 +455,12 @@ impl Sim {
             .iter()
             .enumerate()
             .filter(|(_, (_, rt))| rt.has_scheduled_tasks())
-            .map(|(i, _)| i)
+            .map(|(i, (key, _))| (i, *key))
             .collect();
-        let index = match ready.len() {
-            0 => return false,
-            1 => ready[0],
-            n => match self.shared.scheduling {
-                Scheduling::Random => ready[self.shared.below(Stream::Sched, n as u64) as usize],
-                Scheduling::Fifo => {
-                    let last = self.last_ticked.get();
-                    ready
-                        .iter()
-                        .copied()
-                        .find(|&i| i > last)
-                        .unwrap_or(ready[0])
-                }
-            },
-        };
-        self.last_ticked.set(index);
+        if ready.is_empty() {
+            return false;
+        }
+        let index = self.picker.borrow_mut().pick(&ready);
         let (process, rt) = &runtimes[index];
         self.run(*process, rt);
         true

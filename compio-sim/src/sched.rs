@@ -2,7 +2,7 @@
 
 use compio::runtime::{Runnable, Scheduler, SchedulerFactory, TaskKey};
 
-use crate::{Stream, context};
+use crate::{Stream, context, context::Active};
 
 /// How a simulation picks the next task to poll among the runnable ones.
 ///
@@ -56,5 +56,43 @@ impl Scheduler for RandomOrder {
         if let Some(index) = self.runnable.iter().position(|&k| k == key) {
             self.runnable.swap_remove(index);
         }
+    }
+}
+
+/// Chooses which of several runtimes with tasks queued the run loop ticks
+/// next.
+#[derive(Debug)]
+pub(crate) struct RuntimePicker {
+    scheduling: Scheduling,
+    // The runtime ticked last, for turns under `Fifo`.
+    last: usize,
+}
+
+impl RuntimePicker {
+    pub(crate) fn new(scheduling: Scheduling) -> Self {
+        Self {
+            scheduling,
+            last: 0,
+        }
+    }
+
+    /// `ready` holds the index and key of every runtime with tasks queued, in
+    /// run-loop order, at least one. Returns the index to tick.
+    pub(crate) fn pick(&mut self, ready: &[(usize, Active)]) -> usize {
+        let index = match ready.len() {
+            1 => ready[0].0,
+            n => match self.scheduling {
+                Scheduling::Random => {
+                    ready[context::with(|shared| shared.below(Stream::Sched, n as u64)) as usize].0
+                }
+                Scheduling::Fifo => ready
+                    .iter()
+                    .map(|&(i, _)| i)
+                    .find(|&i| i > self.last)
+                    .unwrap_or(ready[0].0),
+            },
+        };
+        self.last = index;
+        index
     }
 }

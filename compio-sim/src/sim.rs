@@ -21,9 +21,8 @@ use crate::{
     Scheduling,
     clock::VirtualClock,
     context,
-    context::{DEFAULT_WALL_EPOCH, Shared},
+    context::{Active, DEFAULT_WALL_EPOCH, Shared},
     escape::{Escape, Escapes},
-    process::Process,
     trace::{Stream, Trace},
 };
 
@@ -430,7 +429,7 @@ impl Sim {
     }
 
     /// The root runtime, then the runtime of every process that has booted.
-    fn runtimes(&self, root: &Runtime) -> Vec<(Option<Process>, Runtime)> {
+    fn runtimes(&self, root: &Runtime) -> Vec<(Active, Runtime)> {
         let mut runtimes = vec![(None, root.clone())];
         runtimes.extend(
             self.shared
@@ -443,14 +442,14 @@ impl Sim {
         runtimes
     }
 
-    fn any_scheduled(runtimes: &[(Option<Process>, Runtime)]) -> bool {
+    fn any_scheduled(runtimes: &[(Active, Runtime)]) -> bool {
         runtimes.iter().any(|(_, rt)| rt.has_scheduled_tasks())
     }
 
     /// Runs one tick of a runtime that has tasks queued, and returns whether
     /// there was one. With several, the choice follows the scheduling: drawn
     /// from the seed, or in turn.
-    fn step(&self, runtimes: &[(Option<Process>, Runtime)]) -> bool {
+    fn step(&self, runtimes: &[(Active, Runtime)]) -> bool {
         let ready: Vec<_> = runtimes
             .iter()
             .enumerate()
@@ -481,7 +480,7 @@ impl Sim {
     /// Runs a tick of `runtime` on behalf of `process`, and returns whether
     /// tasks are still queued. Resumes the panic of a process, if one
     /// panicked.
-    fn run(&self, process: Option<Process>, runtime: &Runtime) -> bool {
+    fn run(&self, process: Active, runtime: &Runtime) -> bool {
         let more = self
             .shared
             .as_active(process, || runtime.enter(|| runtime.run()));
@@ -494,7 +493,7 @@ impl Sim {
     /// Waits up to the grace period for real I/O in any runtime and reports
     /// whether anything arrived.
     #[cfg(not(compio_sim))]
-    fn wait_for_io(&self, runtimes: &[(Option<Process>, Runtime)]) -> bool {
+    fn wait_for_io(&self, runtimes: &[(Active, Runtime)]) -> bool {
         use std::time::Instant;
 
         if self.io_grace.is_zero() {

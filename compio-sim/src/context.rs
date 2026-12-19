@@ -17,6 +17,10 @@ use crate::{
     trace::{Event, Stream, Trace},
 };
 
+/// Who the run loop is driving: a process (and, later, its core), or `None`
+/// for the code outside any process.
+pub(crate) type Active = Option<Process>;
+
 /// State of one simulation that code inside it can reach.
 #[derive(Debug)]
 pub(crate) struct Shared {
@@ -48,7 +52,7 @@ pub(crate) struct Shared {
     pub(crate) cluster: RefCell<Cluster>,
     pub(crate) scheduling: Scheduling,
     // The process whose runtime the run loop is driving, if any.
-    active: Cell<Option<Process>>,
+    active: Cell<Active>,
     // The first panic of a process, until the simulation resumes it.
     panic: RefCell<Option<Panic>>,
 }
@@ -212,8 +216,8 @@ impl Shared {
     }
 
     /// Runs `f` on behalf of `process`.
-    pub(crate) fn as_active<T>(&self, process: Option<Process>, f: impl FnOnce() -> T) -> T {
-        struct Restore<'a>(&'a Cell<Option<Process>>, Option<Process>);
+    pub(crate) fn as_active<T>(&self, process: Active, f: impl FnOnce() -> T) -> T {
+        struct Restore<'a>(&'a Cell<Active>, Active);
 
         impl Drop for Restore<'_> {
             fn drop(&mut self) {

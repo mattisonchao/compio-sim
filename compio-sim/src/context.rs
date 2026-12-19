@@ -26,6 +26,11 @@ pub(crate) struct Shared {
     // The bytes handed to code that asks the OS for randomness (`getrandom`
     // and friends), from a stream of its own.
     entropy: RefCell<Rng>,
+    // The bytes handed out while the simulation is being built (the thread's
+    // hash keys, for one), from another stream and not recorded: a second
+    // simulation on the same thread finds them made already.
+    setup_entropy: RefCell<Rng>,
+    in_setup: Cell<bool>,
     trace: RefCell<Trace>,
     // What the wall clock reads when the simulation starts, since the Unix
     // epoch.
@@ -56,6 +61,8 @@ impl Shared {
             clock,
             rng: RefCell::new(Rng::new(seed)),
             entropy: RefCell::new(Rng::new(seed ^ ENTROPY_STREAM)),
+            setup_entropy: RefCell::new(Rng::new(seed ^ SETUP_ENTROPY_STREAM)),
+            in_setup: Cell::new(false),
             trace: RefCell::new(Trace::default()),
             wall_epoch: Cell::new(DEFAULT_WALL_EPOCH),
             escapes: RefCell::new(Escapes::default()),
@@ -82,15 +89,27 @@ impl Shared {
     /// random bytes, and records how many were taken.
     #[cfg_attr(not(all(compio_sim, target_os = "linux")), allow(dead_code))]
     pub(crate) fn fill_entropy(&self, buf: &mut [u8]) {
-        let mut rng = self.entropy.borrow_mut();
+        let setup = self.in_setup.get();
+        let mut rng = if setup {
+            self.setup_entropy.borrow_mut()
+        } else {
+            self.entropy.borrow_mut()
+        };
         for chunk in buf.chunks_mut(8) {
             let bytes = rng.next_u64().to_le_bytes();
             chunk.copy_from_slice(&bytes[..chunk.len()]);
         }
         drop(rng);
-        self.record(Event::Entropy {
-            len: buf.len() as u64,
-        });
+        if !setup {
+            self.record(Event::Entropy {
+                len: buf.len() as u64,
+            });
+        }
+    }
+
+    /// Marks the simulation as being built, or built.
+    pub(crate) fn set_in_setup(&self, setup: bool) {
+        self.in_setup.set(setup);
     }
 
     /// What the wall clock read when the simulation started, since the Unix
@@ -211,6 +230,8 @@ pub(crate) const DEFAULT_WALL_EPOCH: Duration = Duration::from_secs(1_735_689_60
 
 /// A salt that separates the entropy stream from the user's.
 const ENTROPY_STREAM: u64 = 0x656e_7472_6f70_7931;
+/// A salt for the entropy handed out while a simulation is built.
+const SETUP_ENTROPY_STREAM: u64 = 0x7365_7475_705f_6531;
 
 thread_local! {
     static CURRENT: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };

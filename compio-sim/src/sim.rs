@@ -158,6 +158,7 @@ impl Builder {
         // new thread the first one draws the thread's hash keys from the
         // simulation's entropy.
         let entered_sim = context::enter(shared.clone());
+        shared.set_in_setup(true);
         #[cfg(compio_sim)]
         let (world, context) = {
             let config = world::Config {
@@ -180,6 +181,7 @@ impl Builder {
         let runtime = runtime.build()?;
         #[cfg(compio_sim)]
         drop(entered);
+        shared.set_in_setup(false);
         drop(entered_sim);
         Ok(Sim {
             runtime: Some(runtime),

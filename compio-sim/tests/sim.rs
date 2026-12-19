@@ -2,11 +2,12 @@ use std::{
     cell::RefCell,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 use compio::time::{sleep, timeout};
-use compio_sim::{Builder, Error, Event, Sim};
+use compio_sim::{Builder, Error, Event, Sim, runner};
 
 fn sim(seed: u64) -> Sim {
     Builder::new().seed(seed).build().unwrap()
@@ -243,4 +244,83 @@ fn rand_helpers_stay_in_range() {
 #[should_panic(expected = "inside a simulation")]
 fn rand_outside_a_simulation_panics() {
     compio_sim::rand::u64();
+}
+
+#[test]
+fn runner_runs_each_seed() {
+    let seen = RefCell::new(Vec::new());
+    let seen_ref = &seen;
+    runner::Config::default()
+        .seeds(5..8)
+        .run("runner_runs_each_seed", move || async move {
+            seen_ref.borrow_mut().push(compio_sim::seed().unwrap());
+        });
+    assert_eq!(seen.into_inner(), [5, 6, 7]);
+}
+
+#[test]
+fn runner_determinism_check_passes_for_deterministic_code() {
+    runner::Config::default()
+        .seeds(0..3)
+        .check_determinism(true)
+        .run("deterministic", || async {
+            for _ in 0..5 {
+                sleep(Duration::from_millis(compio_sim::rand::below(100))).await;
+            }
+        });
+}
+
+#[test]
+fn runner_determinism_check_finds_the_divergent_step() {
+    // State outside the simulation leaks into the second run.
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    let result = catch_unwind(|| {
+        runner::Config::default()
+            .seeds(0..1)
+            .check_determinism(true)
+            .run("leaky", || async {
+                compio_sim::rand::u64();
+                let extra = RUNS.fetch_add(1, Ordering::Relaxed);
+                sleep(Duration::from_secs(1 + extra)).await;
+            });
+    });
+    let message = *result.unwrap_err().downcast::<String>().unwrap();
+    assert!(
+        message.contains("not deterministic with seed 0"),
+        "{message}"
+    );
+    assert!(message.contains("at step 1"), "{message}");
+    assert!(message.contains("COMPIO_SIM_SEED=0"), "{message}");
+}
+
+#[test]
+fn runner_reports_the_failing_seed() {
+    let result = catch_unwind(|| {
+        runner::Config::default()
+            .seeds(0..1)
+            .run("deadlocks", std::future::pending::<()>);
+    });
+    let message = *result.unwrap_err().downcast::<String>().unwrap();
+    assert!(message.contains("failed with seed 0"), "{message}");
+    assert!(message.contains("deadlock"), "{message}");
+}
+
+#[test]
+fn runner_runs_custom_tests() {
+    struct TwoPhases;
+    impl runner::Test for TwoPhases {
+        fn configure(&self, builder: &mut Builder) {
+            builder.io_grace(Duration::ZERO);
+        }
+        fn run(&self, sim: &mut Sim) -> Result<(), Error> {
+            sim.block_on(async { sleep(Duration::from_secs(1)).await })?;
+            sim.block_on(async {
+                assert_eq!(compio_sim::time::elapsed(), Duration::from_secs(1));
+            })
+        }
+    }
+    runner::Config::default()
+        .seeds(0..2)
+        .check_determinism(true)
+        .run_test("two_phases", &TwoPhases);
 }

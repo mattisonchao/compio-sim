@@ -1,0 +1,222 @@
+//! Runs a test body under the simulation once per seed.
+
+use std::{
+    env,
+    fmt::Debug,
+    future::Future,
+    ops::Range,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+};
+
+use crate::{Builder, Error, Sim, Trace};
+
+/// Replays exactly this seed.
+pub const SEED_ENV: &str = "COMPIO_SIM_SEED";
+/// How many seeds to run.
+pub const SEEDS_ENV: &str = "COMPIO_SIM_SEEDS";
+/// The first of the seeds to run.
+pub const FIRST_SEED_ENV: &str = "COMPIO_SIM_FIRST_SEED";
+/// Set to `1` to run every seed twice and compare the traces.
+pub const CHECK_DETERMINISM_ENV: &str = "COMPIO_SIM_CHECK_DETERMINISM";
+
+/// Seeds run by default.
+const DEFAULT_SEEDS: u64 = 4;
+
+/// The value a simulated test body may return.
+pub trait TestResult {
+    /// Panics if the value reports a failure.
+    fn check(self);
+}
+
+impl TestResult for () {
+    fn check(self) {}
+}
+
+impl<E: Debug> TestResult for Result<(), E> {
+    fn check(self) {
+        if let Err(e) = self {
+            panic!("test returned an error: {e:?}");
+        }
+    }
+}
+
+/// Runs `body` with the [`Config`] taken from the environment. This is what
+/// `#[compio_sim::test]` expands to.
+///
+/// # Panics
+///
+/// See [`Config::run`] and [`Config::from_env`].
+pub fn run<F, Fut>(name: &str, body: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future,
+    Fut::Output: TestResult,
+{
+    Config::from_env().run(name, body);
+}
+
+/// Which seeds a test runs and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    seeds: Range<u64>,
+    check_determinism: bool,
+}
+
+impl Default for Config {
+    /// Seeds 0 to 3, without the determinism check.
+    fn default() -> Self {
+        Self {
+            seeds: 0..DEFAULT_SEEDS,
+            check_determinism: false,
+        }
+    }
+}
+
+impl Config {
+    /// Reads the configuration from the environment:
+    ///
+    /// - `COMPIO_SIM_SEED=<n>` runs seed `n` alone.
+    /// - Otherwise `COMPIO_SIM_SEEDS` seeds run (default 4), starting at
+    ///   `COMPIO_SIM_FIRST_SEED` (default 0).
+    /// - `COMPIO_SIM_CHECK_DETERMINISM=1` runs each seed twice and compares.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a seed variable is set but is not a number.
+    pub fn from_env() -> Self {
+        let seeds = match env_u64(SEED_ENV) {
+            Some(seed) => seed..seed.saturating_add(1),
+            None => {
+                let first = env_u64(FIRST_SEED_ENV).unwrap_or(0);
+                let count = env_u64(SEEDS_ENV).unwrap_or(DEFAULT_SEEDS);
+                first..first.saturating_add(count)
+            }
+        };
+        Self {
+            seeds,
+            check_determinism: env_flag(CHECK_DETERMINISM_ENV),
+        }
+    }
+
+    /// Sets the seeds to run.
+    pub fn seeds(mut self, seeds: Range<u64>) -> Self {
+        self.seeds = seeds;
+        self
+    }
+
+    /// Sets whether each seed runs twice, failing at the first event where the
+    /// two [`Trace`]s differ.
+    pub fn check_determinism(mut self, check: bool) -> Self {
+        self.check_determinism = check;
+        self
+    }
+
+    /// Runs the async `body` under a fresh simulation for each seed.
+    ///
+    /// # Panics
+    ///
+    /// See [`Config::run_test`].
+    pub fn run<F, Fut>(&self, name: &str, body: F)
+    where
+        F: Fn() -> Fut,
+        Fut: Future,
+        Fut::Output: TestResult,
+    {
+        self.run_test(name, &AsyncTest(body));
+    }
+
+    /// Runs `test` under a fresh simulation for each seed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a seed fails, deadlocks or (when checking) does not replay.
+    /// A panic of the test is printed by the panic hook as usual, followed by
+    /// the seed and how to replay it, and is then resumed.
+    pub fn run_test<T: Test + ?Sized>(&self, name: &str, test: &T) {
+        for seed in self.seeds.clone() {
+            let first = run_seed(name, seed, test);
+            if self.check_determinism {
+                let second = run_seed(name, seed, test);
+                if let Some(divergence) = first.first_divergence(&second) {
+                    panic!(
+                        "compio-sim: `{name}` is not deterministic with seed {seed}, \
+                         {divergence}\nreplay with {SEED_ENV}={seed} \
+                         {CHECK_DETERMINISM_ENV}=1 cargo test {name}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// One simulated test, run once per seed by [`Config::run_test`].
+///
+/// [`AsyncTest`] runs a single async body; other kinds of test can drive the
+/// simulation in several phases.
+pub trait Test {
+    /// Adjusts the simulation before it is built. The seed is already set.
+    fn configure(&self, builder: &mut Builder) {
+        let _ = builder;
+    }
+
+    /// Runs the test once in `sim`, panicking if it fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of a simulation that could not finish.
+    fn run(&self, sim: &mut Sim) -> Result<(), Error>;
+}
+
+/// A [`Test`] made of one async body, which may return `()` or
+/// `Result<(), E>`.
+#[derive(Debug, Clone, Copy)]
+pub struct AsyncTest<F>(pub F);
+
+impl<F, Fut> Test for AsyncTest<F>
+where
+    F: Fn() -> Fut,
+    Fut: Future,
+    Fut::Output: TestResult,
+{
+    fn run(&self, sim: &mut Sim) -> Result<(), Error> {
+        sim.block_on(async { (self.0)().await.check() })
+    }
+}
+
+fn run_seed<T: Test + ?Sized>(name: &str, seed: u64, test: &T) -> Trace {
+    let replay = || format!("replay with {SEED_ENV}={seed} cargo test {name}");
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let mut builder = Builder::new();
+        builder.seed(seed);
+        test.configure(&mut builder);
+        builder.seed(seed);
+        let mut sim = builder
+            .build()
+            .expect("compio-sim: failed to build the runtime");
+        let result = test.run(&mut sim);
+        (result, sim.trace())
+    }));
+    match outcome {
+        Ok((Ok(()), trace)) => trace,
+        Ok((Err(e), _)) => panic!(
+            "compio-sim: `{name}` failed with seed {seed}: {e}\n{}",
+            replay()
+        ),
+        Err(payload) => {
+            eprintln!("compio-sim: `{name}` failed with seed {seed}\n{}", replay());
+            resume_unwind(payload)
+        }
+    }
+}
+
+fn env_u64(name: &str) -> Option<u64> {
+    let value = env::var(name).ok()?;
+    match value.trim().parse() {
+        Ok(n) => Some(n),
+        Err(_) => panic!("compio-sim: {name}={value:?} is not a number"),
+    }
+}
+
+fn env_flag(name: &str) -> bool {
+    env::var(name).is_ok_and(|v| !matches!(v.trim(), "" | "0" | "false"))
+}

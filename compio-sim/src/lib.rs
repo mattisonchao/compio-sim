@@ -6,6 +6,18 @@
 //! [`rand`], seeded per run, and every time jump and draw is recorded in a
 //! [`Trace`], so a failing seed can be replayed and a lost replay pinpointed.
 //!
+//! Tests run their body once per seed with [`runner::run`]:
+//!
+//! ```
+//! use std::time::Duration;
+//!
+//! compio_sim::runner::run("retries_back_off", || async {
+//!     let jitter = Duration::from_millis(compio_sim::rand::below(100));
+//!     compio::time::sleep(Duration::from_secs(60) + jitter).await;
+//!     assert!(compio_sim::time::elapsed() >= Duration::from_secs(60));
+//! });
+//! ```
+//!
 //! # Limitations
 //!
 //! Only time and randomness are simulated so far. Sockets, files, blocking
@@ -21,6 +33,7 @@
 mod clock;
 mod context;
 pub mod rand;
+pub mod runner;
 mod sim;
 pub mod time;
 mod trace;

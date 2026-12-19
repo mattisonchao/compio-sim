@@ -44,7 +44,7 @@ Each compio-sim version works with one compio version. Your code must use that s
 
 | compio-sim | compio |
 |---|---|
-| 0.1 | git `mattisonchao/compio` at `9972bf54` (branch `dst`: upstream master with the simulation hooks) |
+| 0.1 | git `mattisonchao/compio` at `6769f4a0` (branch `dst`: upstream master with the simulation hooks) |
 
 Recent stable Rust (follows compio). Linux (io_uring or polling) and macOS.
 

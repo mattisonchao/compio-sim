@@ -3,7 +3,7 @@
 
 use std::{
     net::SocketAddr,
-    sync::Arc,
+    sync::{Arc, Once},
     time::{Duration, SystemTime},
 };
 
@@ -31,12 +31,12 @@ fn server_addr() -> SocketAddr {
 /// A server and a client configuration that trust a certificate made for this
 /// run, so no key is ever stored.
 ///
-/// The key is Ed25519: its signatures always take 64 bytes, while an ECDSA
-/// signature's length varies with its random nonce. TLS draws its randomness
-/// outside the simulation, so with ECDSA the handshake's packet sizes, and
-/// with them the timing, could differ between two runs of a seed.
+/// The key is ECDSA, whose signatures take a random nonce. TLS draws it, its
+/// key shares and its randoms from the OS random source, which the simulation
+/// seeds, so every packet replays byte for byte.
 fn configs(transport: Option<TransportConfig>, alpn: &[&str]) -> (ServerConfig, ClientConfig) {
-    let signing_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    warm_up();
+    let signing_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
         .unwrap()
         .self_signed(&signing_key)
@@ -60,6 +60,23 @@ fn configs(transport: Option<TransportConfig>, alpn: &[&str]) -> (ServerConfig, 
         client.transport_config(transport);
     }
     (server, client)
+}
+
+/// aws-lc probes the OS random source once per process, on first use. Do it
+/// outside any simulation, so that no run depends on which test came first,
+/// and on a thread of its own: aws-lc also seeds a generator per thread, and
+/// the test's thread must seed its own from the simulation.
+fn warm_up() {
+    static WARM_UP: Once = Once::new();
+    WARM_UP.call_once(|| {
+        compio_sim::outside_simulation(|| {
+            std::thread::spawn(|| {
+                rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+            })
+            .join()
+            .unwrap();
+        });
+    });
 }
 
 /// Wall-clock time for quinn's address-validation tokens: a fixed date plus
@@ -261,6 +278,10 @@ async fn lossy_echo() {
 async fn http3_request() {
     use compio::{bytes::Buf, quic::h3};
 
+    // h3 draws its GREASE values from `fastrand`, which seeds itself from the
+    // clock and the thread's id. Thread ids differ between runs, so seed it
+    // from the simulation instead.
+    fastrand::seed(compio_sim::rand::u64());
     let (server_config, client_config) = configs(None, &["h3"]);
     let server = endpoint(SERVER, Some(server_config)).await;
     let client = endpoint(CLIENT, None).await;

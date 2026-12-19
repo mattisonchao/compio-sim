@@ -38,6 +38,8 @@ pub struct Builder {
     seed: u64,
     io_grace: Duration,
     time_limit: Option<Duration>,
+    #[cfg(compio_sim)]
+    udp_loss: f64,
 }
 
 impl Default for Builder {
@@ -53,6 +55,8 @@ impl Builder {
             seed: 0,
             io_grace: DEFAULT_IO_GRACE,
             time_limit: None,
+            #[cfg(compio_sim)]
+            udp_loss: 0.0,
         }
     }
 
@@ -87,6 +91,15 @@ impl Builder {
         self
     }
 
+    /// Loses each UDP datagram on the simulated network with probability `p`
+    /// (`--cfg compio_sim` only). Which datagrams are lost follows from the
+    /// seed. Off by default.
+    #[cfg(compio_sim)]
+    pub fn udp_loss(&mut self, p: f64) -> &mut Self {
+        self.udp_loss = p;
+        self
+    }
+
     /// Builds the simulation, with its own compio runtime.
     ///
     /// With `--cfg compio_sim` it also creates the simulated network and
@@ -96,7 +109,11 @@ impl Builder {
         let shared = Rc::new(Shared::new(self.seed, clock.clone()));
         #[cfg(compio_sim)]
         let (world, context) = {
-            let world = Rc::new(World::new(shared.clone(), world::Config::default()));
+            let config = world::Config {
+                udp_loss: self.udp_loss,
+                ..world::Config::default()
+            };
+            let world = Rc::new(World::new(shared.clone(), config));
             shared.set_world(&world);
             let context = compio::driver::sim::SimContext::new(world.clone())?;
             (world, context)

@@ -196,3 +196,23 @@ fn an_op_submitted_by_the_last_task_to_run_completes() {
         })
         .unwrap();
 }
+
+#[test]
+fn udp_loss_drops_datagrams() {
+    let mut builder = Builder::new();
+    builder.seed(12).udp_loss(1.0);
+    builder
+        .build()
+        .unwrap()
+        .block_on(async {
+            let a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let b = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            a.send_to(b"lost".to_vec(), b.local_addr().unwrap())
+                .await
+                .unwrap();
+            let recv = b.recv_from(Vec::with_capacity(8));
+            let res = compio::time::timeout(Duration::from_secs(1), recv).await;
+            assert!(res.is_err(), "a datagram arrived");
+        })
+        .unwrap();
+}

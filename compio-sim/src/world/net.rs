@@ -5,8 +5,8 @@
 //! is a pair of sockets that pass packets with a random one-way delay. A
 //! stream keeps its bytes in order; datagrams may overtake each other.
 //!
-//! TODO(faults): loss, duplication, partitions and clogging hook in at
-//! `transmit`.
+//! TODO(faults): stream loss, duplication, reordering, partitions and
+//! clogging hook in at `transmit`; only UDP loss exists so far.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -924,7 +924,11 @@ fn transmit_from(st: &mut State, unix: bool, after: Duration, packet: Packet) ->
         arrive(st, packet);
         return st.now;
     }
-    // TODO(faults): drop, duplicate or hold packets here.
+    // TODO(faults): drop, duplicate or hold packets here. Only UDP loss is
+    // modelled so far.
+    if matches!(packet, Packet::Datagram { .. }) && st.lose_datagram() {
+        return after;
+    }
     let delay = st.net_delay();
     let at = (st.now + delay).max(after);
     st.schedule(at, Event::Net(packet));

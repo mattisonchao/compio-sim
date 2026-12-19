@@ -49,6 +49,8 @@ pub(crate) struct Config {
     pub(crate) net_latency: (Duration, Duration),
     /// Delay of a file operation.
     pub(crate) disk_latency: (Duration, Duration),
+    /// Probability that a UDP datagram is lost.
+    pub(crate) udp_loss: f64,
 }
 
 impl Default for Config {
@@ -56,6 +58,7 @@ impl Default for Config {
         Self {
             net_latency: (Duration::from_micros(50), Duration::from_millis(2)),
             disk_latency: (Duration::from_micros(10), Duration::from_micros(500)),
+            udp_loss: 0.0,
         }
     }
 }
@@ -126,6 +129,13 @@ impl State {
             self.rng.next_u64() % (span + 1)
         };
         min + Duration::from_nanos(extra)
+    }
+
+    /// Whether a UDP datagram is lost. Draws only when loss is configured, so
+    /// that the latencies of a seed stay the same without it.
+    fn lose_datagram(&mut self) -> bool {
+        let p = self.config.udp_loss;
+        p > 0.0 && ((self.rng.next_u64() >> 11) as f64) * (1.0 / (1u64 << 53) as f64) < p
     }
 
     fn net_delay(&mut self) -> Duration {

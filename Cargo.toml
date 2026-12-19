@@ -5,7 +5,7 @@ members = ["compio-sim", "compio-sim-macros"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.91"
 license = "MIT"
 repository = "https://github.com/mattisonchao/compio-sim"
 keywords = ["simulation", "deterministic", "testing", "compio", "async"]

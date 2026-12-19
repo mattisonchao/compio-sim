@@ -324,3 +324,19 @@ fn runner_runs_custom_tests() {
         .check_determinism(true)
         .run_test("two_phases", &TwoPhases);
 }
+
+#[test]
+fn enter_makes_futures_and_tasks_for_block_on() {
+    let mut sim = sim(4);
+    let (nap, task) = sim.enter(|| {
+        assert_eq!(compio_sim::seed(), Some(4));
+        let nap = timeout(Duration::from_secs(5), sleep(Duration::from_secs(60)));
+        let task = compio::runtime::spawn(async { compio_sim::time::elapsed() });
+        (nap, task)
+    });
+    assert!(!compio_sim::is_simulation());
+    assert!(sim.block_on(nap).unwrap().is_err());
+    assert_eq!(sim.elapsed(), Duration::from_secs(5));
+    // The task was queued before the first `block_on`, so it ran at once.
+    assert_eq!(sim.block_on(task).unwrap().unwrap(), Duration::ZERO);
+}

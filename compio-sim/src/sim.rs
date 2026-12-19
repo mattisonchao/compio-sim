@@ -137,6 +137,34 @@ impl Sim {
         self.shared.trace()
     }
 
+    /// Runs `f` inside the simulation without driving it.
+    ///
+    /// compio sets up some futures when they are made rather than when they
+    /// are first polled — a timer reads the clock in `sleep` — so they must be
+    /// made inside the runtime. `enter` allows that, and lets code spawn tasks
+    /// that start on the next [`block_on`](Self::block_on).
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// let mut sim = compio_sim::Builder::new().build().unwrap();
+    /// let nap = sim.enter(|| compio::time::sleep(Duration::from_secs(5)));
+    /// sim.block_on(nap).unwrap();
+    /// assert_eq!(sim.elapsed(), Duration::from_secs(5));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if an earlier panic tore the simulation down.
+    pub fn enter<T>(&self, f: impl FnOnce() -> T) -> T {
+        let runtime = self
+            .runtime
+            .as_ref()
+            .expect("compio-sim: the simulation was torn down by an earlier panic");
+        let _entered = context::enter(self.shared.clone());
+        runtime.enter(f)
+    }
+
     /// Runs `future` to completion inside the simulation.
     ///
     /// Tasks it spawns run alongside it and stay alive for later calls.

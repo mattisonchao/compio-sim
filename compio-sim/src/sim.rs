@@ -30,6 +30,10 @@ use crate::{
 /// How long, in real time, an idle simulation waits for real I/O by default.
 const DEFAULT_IO_GRACE: Duration = Duration::from_millis(100);
 
+/// How many steps the run loop takes without virtual time moving, by default,
+/// before it reports a livelock.
+const DEFAULT_LIVELOCK_LIMIT: u64 = 5_000_000;
+
 /// Configures and builds a [`Sim`].
 ///
 /// ```
@@ -47,6 +51,7 @@ pub struct Builder {
     seed: u64,
     io_grace: Duration,
     time_limit: Option<Duration>,
+    livelock_limit: Option<u64>,
     wall_clock: SystemTime,
     escapes: Escapes,
     #[cfg(compio_sim)]
@@ -73,6 +78,7 @@ impl Builder {
             seed: 0,
             io_grace: DEFAULT_IO_GRACE,
             time_limit: None,
+            livelock_limit: Some(DEFAULT_LIVELOCK_LIMIT),
             wall_clock: SystemTime::UNIX_EPOCH + DEFAULT_WALL_EPOCH,
             escapes: Escapes::default(),
             #[cfg(compio_sim)]
@@ -115,6 +121,18 @@ impl Builder {
     /// deadlocks but never finishes either.
     pub fn time_limit(&mut self, limit: Duration) -> &mut Self {
         self.time_limit = Some(limit);
+        self
+    }
+
+    /// Fails the simulation with [`Error::Livelock`] once it takes `steps`
+    /// steps in a row without virtual time moving; `None` never does.
+    /// Defaults to 5,000,000.
+    ///
+    /// A step polls the future given to [`Sim::block_on`] or a batch of
+    /// runnable tasks. Tasks that keep waking each other without waiting for
+    /// time or I/O never deadlock and never let time pass; this stops them.
+    pub fn livelock_limit(&mut self, steps: Option<u64>) -> &mut Self {
+        self.livelock_limit = steps;
         self
     }
 
@@ -247,6 +265,7 @@ impl Builder {
             shared,
             io_grace: self.io_grace,
             time_limit: self.time_limit,
+            livelock_limit: self.livelock_limit,
             picker: RefCell::new(RuntimePicker::new(self.scheduling)),
             #[cfg(compio_sim)]
             world,
@@ -281,6 +300,7 @@ pub struct Sim {
     #[cfg_attr(compio_sim, allow(dead_code))]
     io_grace: Duration,
     time_limit: Option<Duration>,
+    livelock_limit: Option<u64>,
     // Chooses the runtime to tick when several have work.
     picker: RefCell<RuntimePicker>,
     #[cfg(compio_sim)]
@@ -353,8 +373,10 @@ impl Sim {
     ///
     /// Returns [`Error::Deadlock`] if `future` is still pending when nothing
     /// can run, no timer is pending and no real I/O finished within the
-    /// [grace period](Builder::io_grace), and [`Error::TimeLimit`] if virtual
-    /// time would pass the [limit](Builder::time_limit).
+    /// [grace period](Builder::io_grace), [`Error::TimeLimit`] if virtual
+    /// time would pass the [limit](Builder::time_limit), and
+    /// [`Error::Livelock`] if it took [too many steps](Builder::livelock_limit)
+    /// without time moving.
     ///
     /// # Panics
     ///
@@ -398,8 +420,23 @@ impl Sim {
         let waker = Waker::from(root.clone());
         let mut cx = Context::from_waker(&waker);
         let mut future = pin!(future);
+        // When virtual time last moved, and the steps taken since.
+        let mut still = (self.elapsed(), 0u64);
 
         loop {
+            if let Some(limit) = self.livelock_limit {
+                let now = self.elapsed();
+                if now != still.0 {
+                    still = (now, 0);
+                }
+                still.1 += 1;
+                if still.1 > limit {
+                    return Err(Error::Livelock {
+                        steps: limit,
+                        elapsed: now,
+                    });
+                }
+            }
             if root.woken.swap(false, Ordering::AcqRel)
                 && let Poll::Ready(output) = future.as_mut().poll(&mut cx)
             {
@@ -609,6 +646,15 @@ pub enum Error {
     TimeLimit {
         /// The configured limit.
         limit: Duration,
+    },
+    /// The run took the configured number of steps without virtual time
+    /// moving: tasks keep waking each other and never wait.
+    #[error("livelock at virtual time {elapsed:?}: {steps} steps without time moving")]
+    Livelock {
+        /// The configured limit.
+        steps: u64,
+        /// Virtual time elapsed when the livelock was found.
+        elapsed: Duration,
     },
     /// Code inside the simulation reached the real machine around compio.
     /// See [`escape`](crate::escape).

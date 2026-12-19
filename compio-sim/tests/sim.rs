@@ -352,3 +352,61 @@ fn enter_makes_futures_and_tasks_for_block_on() {
     // The task was queued before the first `block_on`, so it ran at once.
     assert_eq!(sim.block_on(task).unwrap().unwrap(), Duration::ZERO);
 }
+
+/// A future that is always ready to run again but never finishes.
+fn spin() -> impl std::future::Future<Output = ()> {
+    std::future::poll_fn(|cx| {
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+}
+
+#[test]
+fn spinning_without_time_is_a_livelock() {
+    let mut sim = Builder::new().livelock_limit(Some(10_000)).build().unwrap();
+    let err = sim.block_on(spin()).unwrap_err();
+    assert_eq!(
+        err,
+        Error::Livelock {
+            steps: 10_000,
+            elapsed: Duration::ZERO
+        }
+    );
+
+    // Spinning tasks are caught too, after time moved.
+    let mut sim = Builder::new().livelock_limit(Some(10_000)).build().unwrap();
+    let err = sim
+        .block_on(async {
+            compio::time::sleep(Duration::from_secs(1)).await;
+            compio::runtime::spawn(spin()).detach();
+            std::future::pending::<()>().await;
+        })
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Livelock { elapsed, .. } if elapsed == Duration::from_secs(1)),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn busy_work_that_lets_time_pass_is_no_livelock() {
+    let mut sim = Builder::new().livelock_limit(Some(100)).build().unwrap();
+    sim.block_on(async {
+        for _ in 0..1000 {
+            compio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .unwrap();
+    // Off: a long spin is left alone.
+    let mut sim = Builder::new().livelock_limit(None).build().unwrap();
+    let mut polls = 0;
+    sim.block_on(std::future::poll_fn(|cx| {
+        polls += 1;
+        if polls == 100_000 {
+            return std::task::Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }))
+    .unwrap();
+}

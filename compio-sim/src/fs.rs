@@ -39,31 +39,46 @@ pub use crate::world::{
     disk::{CrashPoint, DiskOp, OpFilter, TraceEntry},
     fs::{DiskImage, ImageEntry},
 };
-use crate::{context, world::State};
+use crate::{
+    context,
+    machine::Machine,
+    world::{Host, State},
+};
 
 /// The disk of a machine in the running simulation.
 ///
-/// Until the simulation models machines there is one, machine 0.
+/// Every [`Machine`] has one, and so does the code outside any process. A
+/// disk outlives the processes of its machine: a process restart finds the
+/// files where it left them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Disk {
-    machine: u32,
+    host: Host,
 }
 
 impl Disk {
-    /// The disk the code of the running simulation uses.
+    /// The disk the calling code uses: the disk of its process's machine, or
+    /// the disk of the code outside any process.
     ///
     /// # Panics
     ///
     /// Panics when called outside a simulation.
     pub fn current() -> Self {
-        context::with(|_| ());
-        Self { machine: 0 }
+        Self {
+            host: context::with(|shared| shared.host()),
+        }
+    }
+
+    /// The disk of `machine`.
+    pub fn of(machine: Machine) -> Self {
+        Self {
+            host: Host::of(machine),
+        }
     }
 
     fn with<T>(self, f: impl FnOnce(&mut State) -> T) -> T {
         context::with(|shared| {
             shared.world().with_state(|st| {
-                assert_eq!(self.machine, 0, "compio-sim: only machine 0 exists yet");
+                st.host = self.host;
                 f(st)
             })
         })

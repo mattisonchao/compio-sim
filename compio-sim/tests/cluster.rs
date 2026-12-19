@@ -145,3 +145,63 @@ fn processes_on_one_machine_share_its_network() {
     })
     .unwrap();
 }
+
+/// Writes `contents` to `path` and makes it durable, directory entry too.
+async fn write_durably(path: &str, contents: &[u8]) {
+    compio_sim::fs::create_dir_all("/data").unwrap();
+    let file = compio::fs::File::create(path).await.unwrap();
+    let mut file = file;
+    compio::io::AsyncWriteAtExt::write_all_at(&mut file, contents.to_vec(), 0)
+        .await
+        .unwrap();
+    file.sync_all().await.unwrap();
+    compio::fs::File::open("/data")
+        .await
+        .unwrap()
+        .sync_all()
+        .await
+        .unwrap();
+}
+
+#[test]
+fn each_machine_has_its_own_disk() {
+    let mut sim = sim(0);
+    sim.block_on(async {
+        let dc = machine::add_datacenter();
+        let a = machine::add("a", dc);
+        let b = machine::add("b", dc);
+        let seen: Log<(String, Option<Vec<u8>>)> = Rc::default();
+
+        let writer = process::spawn_on(a, "writer", || async {
+            write_durably("/data/x", b"from a").await;
+        });
+        process::spawn_on(b, "other", || async {
+            write_durably("/data/x", b"from b").await;
+        });
+        sleep(Duration::from_secs(1)).await;
+        let read = |disk: compio_sim::fs::Disk| disk.snapshot().read("/data/x").map(<[u8]>::to_vec);
+        assert_eq!(read(compio_sim::fs::Disk::of(a)).as_deref(), Some(&b"from a"[..]));
+        assert_eq!(read(compio_sim::fs::Disk::of(b)).as_deref(), Some(&b"from b"[..]));
+        // The code outside any process has a disk of its own.
+        assert_eq!(read(compio_sim::fs::Disk::current()), None);
+
+        // A restarted process finds its machine's files.
+        let s = seen.clone();
+        let reader = process::spawn_on(a, "reader", move || {
+            let s = s.clone();
+            async move {
+                let data = compio::fs::read("/data/x").await.ok();
+                let disk = compio_sim::fs::Disk::current();
+                s.borrow_mut().push((format!("{disk:?}"), data));
+            }
+        });
+        process::kill(writer);
+        sleep(Duration::from_secs(1)).await;
+        process::restart(reader);
+        sleep(Duration::from_secs(1)).await;
+        let seen = seen.take();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|(_, d)| d.as_deref() == Some(&b"from a"[..])));
+    })
+    .unwrap();
+}

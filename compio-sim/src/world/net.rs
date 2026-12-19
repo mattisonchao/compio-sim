@@ -727,7 +727,7 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
         SocketState::Listening { queue, .. } => {
             // Connections nobody accepted are reset.
             for (conn, _) in queue {
-                if let Some(Object::Socket(s)) = st.objects.remove(&conn) {
+                if let Some(Object::Socket(s)) = st.remove_object(conn) {
                     close_stream(st, unix, s.state, true);
                 }
             }
@@ -1042,6 +1042,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         }),
                     };
                     let conn = st.new_handle(Object::Socket(server));
+                    st.inherit_owner(conn, l);
                     if let Ok(Socket {
                         state: SocketState::Listening { queue, waker },
                         ..

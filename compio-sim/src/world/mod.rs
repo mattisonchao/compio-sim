@@ -68,6 +68,13 @@ pub(crate) enum Object {
     File(OpenFile),
 }
 
+/// Who opened an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Owner {
+    pub(crate) host: Host,
+    pub(crate) process: Option<crate::process::Process>,
+}
+
 /// Something that happens at a virtual instant.
 pub(crate) enum Event {
     /// Wake an op whose simulated delay is over.
@@ -93,16 +100,19 @@ pub(crate) struct State {
     config: Config,
     // The host of the code calling into the world right now.
     pub(crate) host: Host,
+    // The process calling into the world right now, if any.
+    pub(crate) process: Option<crate::process::Process>,
     rng: Rng,
     now: Duration,
     seq: u64,
     events: BTreeMap<(Duration, u64), Event>,
     next_handle: u64,
     objects: BTreeMap<SimHandle, Object>,
+    // Who opened each object.
+    owners: BTreeMap<SimHandle, Owner>,
     pub(crate) net: net::Net,
-    // The disk of each machine. TODO(M1): ops go to machine 0's disk until
-    // processes carry their machine.
-    pub(crate) disks: BTreeMap<u32, Disk>,
+    // The disk of each host, made at its first use.
+    pub(crate) disks: BTreeMap<Host, Disk>,
 }
 
 impl State {
@@ -110,14 +120,16 @@ impl State {
         Self {
             config,
             host: Host::ROOT,
+            process: None,
             rng: Rng::new(seed ^ WORLD_STREAM),
             now: Duration::ZERO,
             seq: 0,
             events: BTreeMap::new(),
             next_handle: 0,
             objects: BTreeMap::new(),
+            owners: BTreeMap::new(),
             net: net::Net::default(),
-            disks: BTreeMap::from([(0, Disk::new())]),
+            disks: BTreeMap::new(),
         }
     }
 
@@ -125,10 +137,31 @@ impl State {
         self.now
     }
 
+    /// Make `h` owned by whoever owns `from`, as an accepted connection is
+    /// owned by the owner of its listener.
+    pub(crate) fn inherit_owner(&mut self, h: SimHandle, from: SimHandle) {
+        if let Some(owner) = self.owners.get(&from).copied() {
+            self.owners.insert(h, owner);
+        }
+    }
+
+    /// Forget an object without closing it.
+    pub(crate) fn remove_object(&mut self, h: SimHandle) -> Option<Object> {
+        self.owners.remove(&h);
+        self.objects.remove(&h)
+    }
+
     fn new_handle(&mut self, object: Object) -> SimHandle {
         self.next_handle += 1;
         let h = SimHandle::new(self.next_handle);
         self.objects.insert(h, object);
+        self.owners.insert(
+            h,
+            Owner {
+                host: self.host,
+                process: self.process,
+            },
+        );
         h
     }
 
@@ -161,7 +194,7 @@ impl State {
 
     /// The disk of the machine ops run on.
     pub(crate) fn disk_mut(&mut self) -> &mut Disk {
-        self.disks.get_mut(&0).expect("machine 0 has a disk")
+        self.disks.entry(self.host).or_insert_with(Disk::new)
     }
 
     pub(crate) fn fs(&mut self) -> &mut Fs {
@@ -184,14 +217,17 @@ impl State {
     /// Bring the disk back after a crash, or onto a new image: every open
     /// file of it is gone, and it serves ops again.
     pub(crate) fn restart(&mut self, image: Option<&fs::DiskImage>) {
+        let host = self.host;
         let files: Vec<_> = self
             .objects
             .iter()
-            .filter(|(_, o)| matches!(o, Object::File(_)))
+            .filter(|(h, o)| {
+                matches!(o, Object::File(_)) && self.owners.get(h).map(|o| o.host) == Some(host)
+            })
             .map(|(h, _)| *h)
             .collect();
         for h in files {
-            self.objects.remove(&h);
+            self.remove_object(h);
         }
         let disk = self.disk_mut();
         disk.crashed = false;
@@ -370,9 +406,8 @@ impl World {
     pub(crate) fn with_state<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut state = self.state.borrow_mut();
         state.now = self.shared.clock.elapsed();
-        state.host = self.shared.active().map_or(Host::ROOT, |process| {
-            Host::of(self.shared.cluster.borrow().process(process).machine)
-        });
+        state.process = self.shared.active();
+        state.host = self.shared.host();
         f(&mut state)
     }
 
@@ -438,7 +473,7 @@ impl SimWorld for World {
     }
 
     fn close(&self, h: SimHandle) {
-        self.with_state(|st| match st.objects.remove(&h) {
+        self.with_state(|st| match st.remove_object(h) {
             Some(Object::Socket(s)) => net::close(st, h, s),
             Some(Object::File(f)) => st.fs().close(h, f),
             None => {}

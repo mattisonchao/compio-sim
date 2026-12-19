@@ -88,6 +88,15 @@ impl Shared {
         self.active.get()
     }
 
+    /// The host whose network and disk the active process uses: its machine,
+    /// or the root host outside any process.
+    #[cfg(compio_sim)]
+    pub(crate) fn host(&self) -> crate::world::Host {
+        self.active().map_or(crate::world::Host::ROOT, |process| {
+            crate::world::Host::of(self.cluster.borrow().process(process).machine)
+        })
+    }
+
     /// Runs `f` on behalf of `process`.
     pub(crate) fn as_active<T>(&self, process: Option<Process>, f: impl FnOnce() -> T) -> T {
         struct Restore<'a>(&'a Cell<Option<Process>>, Option<Process>);

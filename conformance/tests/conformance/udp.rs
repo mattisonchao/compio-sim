@@ -1,0 +1,123 @@
+//! UDP socket semantics.
+
+use std::{io::ErrorKind, net::Ipv4Addr, time::Duration};
+
+use compio::{BufResult, net::UdpSocket, time::timeout};
+use compio_sim_conformance::conformance;
+
+const ANY_LOCAL: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 0);
+
+async fn bound() -> UdpSocket {
+    UdpSocket::bind(ANY_LOCAL).await.unwrap()
+}
+
+conformance! {
+    /// Pins: binding port 0 assigns a port; binding a taken port fails with AddrInUse.
+    async fn bind_port_zero_and_in_use() {
+        let a = bound().await;
+        let addr = a.local_addr().unwrap();
+        assert_ne!(addr.port(), 0);
+        assert_eq!(UdpSocket::bind(addr).await.unwrap_err().kind(), ErrorKind::AddrInUse);
+    }
+
+    /// Pins: send_to delivers one datagram and recv_from reports its length and source address.
+    async fn send_to_recv_from() {
+        let (a, b) = (bound().await, bound().await);
+        let BufResult(n, _) = a.send_to(b"hello", b.local_addr().unwrap()).await;
+        assert_eq!(n.unwrap(), 5);
+        let BufResult(res, buf) = b.recv_from(Vec::with_capacity(64)).await;
+        let (n, from) = res.unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(buf, b"hello");
+        assert_eq!(from, a.local_addr().unwrap());
+    }
+
+    /// Pins: datagram boundaries are preserved; each recv returns exactly one datagram, in order.
+    async fn message_boundaries() {
+        let (a, b) = (bound().await, bound().await);
+        let to = b.local_addr().unwrap();
+        for msg in [&b"a"[..], b"bb", b"ccc"] {
+            a.send_to(msg.to_vec(), to).await.0.unwrap();
+        }
+        for msg in [&b"a"[..], b"bb", b"ccc"] {
+            let BufResult(res, buf) = b.recv_from(Vec::with_capacity(64)).await;
+            assert_eq!(res.unwrap().0, msg.len());
+            assert_eq!(buf, msg);
+        }
+    }
+
+    /// Pins: a zero-length datagram is delivered and received as 0 bytes.
+    async fn empty_datagram() {
+        let (a, b) = (bound().await, bound().await);
+        a.send_to(Vec::new(), b.local_addr().unwrap()).await.0.unwrap();
+        a.send_to(b"x".to_vec(), b.local_addr().unwrap()).await.0.unwrap();
+        let BufResult(res, _) = b.recv_from(Vec::with_capacity(8)).await;
+        assert_eq!(res.unwrap().0, 0);
+        let BufResult(res, _) = b.recv_from(Vec::with_capacity(8)).await;
+        assert_eq!(res.unwrap().0, 1);
+    }
+
+    /// Pins: a short buffer truncates the datagram: recv returns the buffer size and the rest is discarded.
+    async fn short_buffer_truncates() {
+        let (a, b) = (bound().await, bound().await);
+        let to = b.local_addr().unwrap();
+        a.send_to(b"0123456789".to_vec(), to).await.0.unwrap();
+        a.send_to(b"next".to_vec(), to).await.0.unwrap();
+        let BufResult(res, buf) = b.recv_from(Vec::with_capacity(4)).await;
+        assert_eq!(res.unwrap().0, 4);
+        assert_eq!(buf, b"0123");
+        let BufResult(res, buf) = b.recv_from(Vec::with_capacity(64)).await;
+        assert_eq!(res.unwrap().0, 4);
+        assert_eq!(buf, b"next");
+    }
+
+    /// Pins: connect sets peer_addr and enables send/recv without an address.
+    async fn connect_then_send() {
+        let (a, b) = (bound().await, bound().await);
+        assert_eq!(a.peer_addr().unwrap_err().kind(), ErrorKind::NotConnected);
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        assert_eq!(a.peer_addr().unwrap(), b.local_addr().unwrap());
+        b.connect(a.local_addr().unwrap()).await.unwrap();
+        a.send(b"ping".to_vec()).await.0.unwrap();
+        let BufResult(n, buf) = b.recv(Vec::with_capacity(16)).await;
+        assert_eq!(n.unwrap(), 4);
+        assert_eq!(buf, b"ping");
+    }
+
+    /// Pins: a connected socket drops datagrams from any address other than its peer.
+    async fn connected_filters_other_sources() {
+        let (a, b, stranger) = (bound().await, bound().await, bound().await);
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        stranger.send_to(b"noise".to_vec(), a.local_addr().unwrap()).await.0.unwrap();
+        b.send_to(b"real".to_vec(), a.local_addr().unwrap()).await.0.unwrap();
+        let BufResult(res, buf) = a.recv_from(Vec::with_capacity(16)).await;
+        assert_eq!(res.unwrap().1, b.local_addr().unwrap());
+        assert_eq!(buf, b"real");
+    }
+
+    /// Pins: on an unconnected socket, sending to a closed port succeeds and no error surfaces later.
+    async fn send_to_closed_port_is_silent() {
+        let a = bound().await;
+        let dead = bound().await.local_addr().unwrap();
+        let BufResult(n, _) = a.send_to(b"lost".to_vec(), dead).await;
+        assert_eq!(n.unwrap(), 4);
+        // Give any ICMP error time to arrive, then show the socket is still clean.
+        compio::time::sleep(Duration::from_millis(20)).await;
+        a.send_to(b"self".to_vec(), a.local_addr().unwrap()).await.0.unwrap();
+        let BufResult(res, buf) = a.recv_from(Vec::with_capacity(8)).await;
+        assert_eq!(res.unwrap().0, 4);
+        assert_eq!(buf, b"self");
+    }
+
+    /// Pins: on a connected socket, a send to a closed port makes a later recv fail with ConnectionRefused.
+    async fn connected_send_to_closed_port_refused() {
+        let a = bound().await;
+        let dead = bound().await.local_addr().unwrap();
+        a.connect(dead).await.unwrap();
+        a.send(b"lost".to_vec()).await.0.unwrap();
+        let res = timeout(Duration::from_secs(2), a.recv(Vec::with_capacity(8)))
+            .await
+            .expect("recv timed out");
+        assert_eq!(res.0.unwrap_err().kind(), ErrorKind::ConnectionRefused);
+    }
+}

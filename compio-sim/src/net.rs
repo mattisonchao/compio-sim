@@ -42,6 +42,18 @@ pub fn add_host(name: &str, ip: IpAddr) {
     with(|st| st.net.add_host(name, ip));
 }
 
+/// Removes every address registered for the host `name`, by [`add_host`] or
+/// for a machine, so that it no longer resolves. To point a name elsewhere,
+/// remove it and add the new address. Removing `localhost` makes it resolve
+/// to `127.0.0.1` again.
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn remove_host(name: &str) {
+    with(|st| st.net.remove_host(name));
+}
+
 /// A set of machines that network faults apply to: machines, whole
 /// datacenters, and the code outside any process.
 ///

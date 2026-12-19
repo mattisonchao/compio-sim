@@ -487,6 +487,10 @@ impl Net {
             .push(ip);
     }
 
+    pub(crate) fn remove_host(&mut self, name: &str) {
+        self.hosts.remove(&name.to_ascii_lowercase());
+    }
+
     pub(crate) fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         let host = host.to_ascii_lowercase();
         if host == "localhost" && !self.hosts.contains_key(&host) {

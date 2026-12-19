@@ -292,3 +292,38 @@ fn net_latency_sets_the_delay_of_every_packet() {
 fn net_latency_rejects_an_empty_range() {
     Builder::new().net_latency(Duration::from_millis(2), Duration::from_millis(1));
 }
+
+#[test]
+fn a_name_can_be_removed_and_pointed_elsewhere() {
+    use compio_sim::net::{add_host, remove_host};
+
+    sim(5)
+        .block_on(async {
+            let old = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
+            let new = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8));
+            let _old = TcpListener::bind("10.0.0.7:80").await.unwrap();
+            let _new = TcpListener::bind("10.0.0.8:80").await.unwrap();
+            add_host("Db.Cluster", old);
+            let peer = |s: TcpStream| s.peer_addr().unwrap().ip();
+            assert_eq!(
+                peer(TcpStream::connect("db.cluster:80").await.unwrap()),
+                old
+            );
+
+            remove_host("DB.cluster");
+            assert!(TcpStream::connect("db.cluster:80").await.is_err());
+            add_host("db.cluster", new);
+            assert_eq!(
+                peer(TcpStream::connect("db.cluster:80").await.unwrap()),
+                new
+            );
+
+            // localhost falls back to the loopback address.
+            add_host("localhost", new);
+            remove_host("localhost");
+            let _local = TcpListener::bind("127.0.0.1:81").await.unwrap();
+            let local = TcpStream::connect("localhost:81").await.unwrap();
+            assert_eq!(peer(local), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        })
+        .unwrap();
+}

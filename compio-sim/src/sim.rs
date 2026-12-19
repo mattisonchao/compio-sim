@@ -343,7 +343,7 @@ impl Sim {
             if root.woken.swap(false, Ordering::AcqRel)
                 && let Poll::Ready(output) = future.as_mut().poll(&mut cx)
             {
-                self.run(None, runtime);
+                self.tick(None, runtime);
                 return Ok(output);
             }
             let runtimes = self.runtimes(runtime);
@@ -360,7 +360,7 @@ impl Sim {
                 continue;
             }
             for (process, rt) in &runtimes {
-                self.run(*process, rt);
+                self.tick(*process, rt);
             }
             if Self::any_scheduled(&runtimes) || root.is_woken() {
                 continue;
@@ -466,14 +466,14 @@ impl Sim {
         }
         let index = self.picker.borrow_mut().pick(&ready);
         let (process, rt) = &runtimes[index];
-        self.run(*process, rt);
+        self.tick(*process, rt);
         true
     }
 
     /// Runs a tick of `runtime` on behalf of `process`, and returns whether
     /// tasks are still queued. Resumes the panic of a process, if one
     /// panicked.
-    fn run(&self, process: Active, runtime: &Runtime) -> bool {
+    fn tick(&self, process: Active, runtime: &Runtime) -> bool {
         let more = self
             .shared
             .as_active(process, || runtime.enter(|| runtime.run()));

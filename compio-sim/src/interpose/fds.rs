@@ -13,8 +13,9 @@
 //! `posix_fadvise` on a simulated file changes nothing; the disk counts it
 //! and records the advice in its trace. On any other fd it goes to libc.
 //!
-//! `setsockopt` and `getsockopt` on a simulated socket reach the world, so
-//! options set through `socket2` on compio's fd work as on a real socket.
+//! `setsockopt`, `getsockopt`, `getsockname` and `getpeername` on a simulated
+//! socket reach the world, so options and addresses read or set through
+//! `socket2` or `libc` on compio's fd work as on a real socket.
 
 use std::{
     collections::BTreeSet,
@@ -25,7 +26,7 @@ use std::{
 };
 
 use compio::driver::sim::SimWorld;
-use libc::{c_int, c_ulong, c_void, iovec, off_t, off64_t, size_t, socklen_t, ssize_t};
+use libc::{c_int, c_ulong, c_void, iovec, off_t, off64_t, size_t, sockaddr, socklen_t, ssize_t};
 
 use crate::interpose::{
     escape::{Verdict, check, deny},
@@ -450,4 +451,75 @@ pub unsafe extern "C" fn getsockopt(
     );
     // SAFETY: forwarded unchanged.
     unsafe { real(fd, level, name, value, len) }
+}
+
+/// Writes `addr` to a C `sockaddr` buffer of `*len` bytes, truncated to fit,
+/// and sets `*len` to its full length, as the kernel does.
+///
+/// # Safety
+///
+/// `len` must be valid, and `out` valid for `*len` bytes of writes.
+unsafe fn write_sockaddr(
+    addr: &socket2::SockAddr,
+    out: *mut sockaddr,
+    len: *mut socklen_t,
+) -> std::io::Result<()> {
+    if len.is_null() || out.is_null() {
+        return Err(std::io::Error::from_raw_os_error(libc::EFAULT));
+    }
+    // SAFETY: the caller passes a valid `len`.
+    let room = unsafe { *len } as usize;
+    let n = room.min(addr.len() as usize);
+    // SAFETY: `addr` holds `addr.len()` bytes and `out` has room for `room`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(addr.as_ptr().cast::<u8>(), out.cast::<u8>(), n);
+        *len = addr.len();
+    }
+    Ok(())
+}
+
+/// `getsockname(2)`. On a simulated socket the world answers with its local
+/// address; see [`setsockopt`].
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getsockname(fd: c_int, addr: *mut sockaddr, len: *mut socklen_t) -> c_int {
+    let simulated = simulated_socket(fd, |world, h| {
+        let local = world.local_addr(h)?;
+        // SAFETY: the caller passes valid `addr` and `len`.
+        unsafe { write_sockaddr(&local, addr, len) }
+    });
+    if let Some(result) = simulated {
+        return c_result(result);
+    }
+    let real = real!(
+        c"getsockname" as unsafe extern "C" fn(c_int, *mut sockaddr, *mut socklen_t) -> c_int
+    );
+    // SAFETY: forwarded unchanged.
+    unsafe { real(fd, addr, len) }
+}
+
+/// `getpeername(2)`. On a simulated socket the world answers with its peer's
+/// address, or `ENOTCONN`; see [`setsockopt`].
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getpeername(fd: c_int, addr: *mut sockaddr, len: *mut socklen_t) -> c_int {
+    let simulated = simulated_socket(fd, |world, h| {
+        let peer = world.peer_addr(h)?;
+        // SAFETY: the caller passes valid `addr` and `len`.
+        unsafe { write_sockaddr(&peer, addr, len) }
+    });
+    if let Some(result) = simulated {
+        return c_result(result);
+    }
+    let real = real!(
+        c"getpeername" as unsafe extern "C" fn(c_int, *mut sockaddr, *mut socklen_t) -> c_int
+    );
+    // SAFETY: forwarded unchanged.
+    unsafe { real(fd, addr, len) }
 }

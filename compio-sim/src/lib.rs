@@ -44,6 +44,7 @@ mod context;
 pub mod escape;
 #[cfg(compio_sim)]
 pub mod fs;
+mod host;
 #[cfg(all(compio_sim, target_os = "linux"))]
 mod interpose;
 pub mod lifecycle;

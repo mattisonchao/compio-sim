@@ -56,6 +56,7 @@ pub(crate) struct Shared {
     // The first panic of a process, until the simulation resumes it.
     panic: RefCell<Option<Panic>>,
     pub(crate) callbacks: RefCell<crate::lifecycle::Callbacks>,
+    pub(crate) clients: RefCell<crate::host::Clients>,
     // The runtime of the code outside any process, while the simulation runs.
     root: RefCell<Option<compio::runtime::Runtime>>,
 }
@@ -85,6 +86,7 @@ impl Shared {
             active: Cell::new(None),
             panic: RefCell::default(),
             callbacks: RefCell::default(),
+            clients: RefCell::default(),
             root: RefCell::default(),
         }
     }

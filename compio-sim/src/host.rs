@@ -1,0 +1,112 @@
+//! A small API for quick tests: hosts, clients and `run`.
+
+use std::{
+    cell::RefCell,
+    future::{Future, poll_fn},
+    rc::Rc,
+    task::Poll,
+};
+
+use crate::{Builder, Error, Sim, context, process, process::Process};
+
+impl Sim {
+    /// A simulation with seed 0 and the default settings.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the runtime cannot be built; [`Builder::build`] returns the
+    /// error instead.
+    pub fn new() -> Self {
+        Builder::new()
+            .build()
+            .expect("compio-sim: cannot build the simulation")
+    }
+
+    /// Adds a host: a machine named `name` with one process that runs
+    /// `main`, as [`process::spawn`] does.
+    ///
+    /// Its name resolves to its address with `--cfg compio_sim`.
+    pub fn host<F, Fut>(&mut self, name: &str, main: F) -> Process
+    where
+        F: Fn() -> Fut + 'static,
+        Fut: Future<Output = ()> + 'static,
+    {
+        self.enter(|| process::spawn(name, main))
+    }
+
+    /// Adds a client: a machine named `name` with one process that runs
+    /// `future` once. [`run`](Self::run) returns when every client has
+    /// finished.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// let mut sim = compio_sim::Sim::new();
+    /// sim.host("server", || async {
+    ///     compio::time::sleep(Duration::from_secs(3600)).await;
+    /// });
+    /// sim.client("client", async {
+    ///     compio::time::sleep(Duration::from_secs(5)).await;
+    /// });
+    /// sim.run().unwrap();
+    /// assert_eq!(sim.elapsed(), Duration::from_secs(5));
+    /// ```
+    pub fn client<Fut>(&mut self, name: &str, future: Fut) -> Process
+    where
+        Fut: Future<Output = ()> + 'static,
+    {
+        let future = Rc::new(RefCell::new(Some(future)));
+        self.enter(|| {
+            context::with(|shared| shared.clients.borrow_mut().pending += 1);
+            process::spawn(name, move || {
+                // Only the first boot runs the client.
+                let future = future.borrow_mut().take();
+                async move {
+                    if let Some(future) = future {
+                        future.await;
+                        context::with(|shared| {
+                            let mut clients = shared.clients.borrow_mut();
+                            clients.pending -= 1;
+                            if let Some(waker) = clients.waker.take() {
+                                waker.wake();
+                            }
+                        });
+                    }
+                }
+            })
+        })
+    }
+
+    /// Runs the simulation until every [client](Self::client) has finished.
+    ///
+    /// # Errors
+    ///
+    /// As [`block_on`](Self::block_on): a deadlock while a client is still
+    /// running, or the time limit.
+    pub fn run(&mut self) -> Result<(), Error> {
+        self.block_on(poll_fn(|cx| {
+            context::with(|shared| {
+                let mut clients = shared.clients.borrow_mut();
+                if clients.pending == 0 {
+                    Poll::Ready(())
+                } else {
+                    clients.waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            })
+        }))
+    }
+}
+
+impl Default for Sim {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The clients still running, and who waits for them.
+#[derive(Debug, Default)]
+pub(crate) struct Clients {
+    pending: usize,
+    waker: Option<std::task::Waker>,
+}

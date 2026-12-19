@@ -31,9 +31,11 @@
 //! [compio]: https://docs.rs/compio
 
 mod clock;
+mod cluster;
 mod context;
 #[cfg(compio_sim)]
 pub mod fs;
+pub mod machine;
 #[cfg(compio_sim)]
 pub mod net;
 pub mod process;

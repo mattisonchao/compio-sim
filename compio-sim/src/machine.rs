@@ -1,0 +1,164 @@
+//! Simulated machines and datacenters.
+//!
+//! A [`Machine`] has one IP address and runs [processes](crate::process). A
+//! [`Datacenter`] groups machines. Both can crash and reboot as a unit:
+//! [`kill`] crashes every process of a machine, and [`reboot`] boots them all
+//! again.
+//!
+//! ```
+//! use compio_sim::{machine, process};
+//!
+//! let mut sim = compio_sim::Builder::new().build().unwrap();
+//! sim.block_on(async {
+//!     let dc = machine::add_datacenter();
+//!     let host = machine::add("db-1", dc);
+//!     assert_eq!(host.ip().to_string(), "10.0.1.1");
+//!
+//!     let server = process::spawn_on(host, "server", || std::future::pending());
+//!     let sidecar = process::spawn_on(host, "sidecar", || std::future::pending());
+//!     machine::kill(host);
+//!     assert!(!process::is_alive(server) && !process::is_alive(sidecar));
+//!     machine::reboot(host);
+//!     assert!(process::is_alive(server) && process::is_alive(sidecar));
+//! })
+//! .unwrap();
+//! ```
+//!
+//! The functions panic when called outside a simulation.
+
+use std::net::IpAddr;
+
+use crate::{
+    context,
+    process::{self, Process},
+};
+
+/// A simulated datacenter: a group of machines.
+///
+/// Datacenters of one simulation are numbered from 0 in the order they were
+/// added. Their machines get addresses from `10.<number>.0.0/16`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Datacenter(pub(crate) u32);
+
+impl Datacenter {
+    /// The number of this datacenter within its simulation.
+    pub fn id(self) -> u32 {
+        self.0
+    }
+}
+
+/// A simulated machine.
+///
+/// Machines of one simulation are numbered from 0 in the order they were
+/// added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Machine(pub(crate) u32);
+
+impl Machine {
+    /// The number of this machine within its simulation.
+    pub fn id(self) -> u32 {
+        self.0
+    }
+
+    /// The IP address of the machine: `10.<datacenter>.<n>.1` for its `n`th
+    /// machine in that datacenter, counting from 1.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the simulation of the machine.
+    pub fn ip(self) -> IpAddr {
+        context::with(|shared| shared.cluster.borrow().machine(self).ip)
+    }
+
+    /// The datacenter of the machine.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the simulation of the machine.
+    pub fn datacenter(self) -> Datacenter {
+        context::with(|shared| shared.cluster.borrow().machine(self).datacenter)
+    }
+}
+
+/// Adds a datacenter with no machines.
+///
+/// # Panics
+///
+/// Panics past 256 datacenters.
+pub fn add_datacenter() -> Datacenter {
+    context::with(|shared| shared.cluster.borrow_mut().add_datacenter())
+}
+
+/// Adds a machine named `name` to `datacenter`. It starts up, with no
+/// processes.
+///
+/// # Panics
+///
+/// Panics past 254 machines in one datacenter.
+pub fn add(name: impl Into<String>, datacenter: Datacenter) -> Machine {
+    context::with(|shared| {
+        shared
+            .cluster
+            .borrow_mut()
+            .add_machine(name.into(), datacenter)
+    })
+}
+
+/// Whether `machine` is up.
+pub fn is_up(machine: Machine) -> bool {
+    context::with(|shared| shared.cluster.borrow().machine(machine).up)
+}
+
+/// The machine the calling task runs on, or `None` outside any process.
+pub fn current() -> Option<Machine> {
+    process::current().map(Process::machine)
+}
+
+/// Crashes `machine`: kills every process on it and keeps it down until
+/// [`reboot`]. Does nothing if it is already down.
+pub fn kill(machine: Machine) {
+    let processes = context::with(|shared| {
+        let mut cluster = shared.cluster.borrow_mut();
+        let state = cluster.machine_mut(machine);
+        if !state.up {
+            return Vec::new();
+        }
+        state.up = false;
+        state.processes.clone()
+    });
+    for process in processes {
+        process::kill(process);
+    }
+}
+
+/// Crashes `machine` if it is up, then boots it and every process on it.
+pub fn reboot(machine: Machine) {
+    kill(machine);
+    let processes = context::with(|shared| {
+        let mut cluster = shared.cluster.borrow_mut();
+        let state = cluster.machine_mut(machine);
+        state.up = true;
+        state.processes.clone()
+    });
+    for process in processes {
+        process::boot(process);
+    }
+}
+
+/// Crashes every machine of `datacenter`.
+pub fn kill_datacenter(datacenter: Datacenter) {
+    for machine in machines_of(datacenter) {
+        kill(machine);
+    }
+}
+
+/// Reboots every machine of `datacenter`.
+pub fn reboot_datacenter(datacenter: Datacenter) {
+    for machine in machines_of(datacenter) {
+        reboot(machine);
+    }
+}
+
+fn machines_of(datacenter: Datacenter) -> Vec<Machine> {
+    context::with(|shared| shared.cluster.borrow().machines_of(datacenter))
+}

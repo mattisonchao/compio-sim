@@ -1,0 +1,168 @@
+//! The datacenters, machines and processes of one simulation.
+//!
+//! The public handles live in [`machine`](crate::machine) and
+//! [`process`](crate::process); this is the state behind them.
+
+use std::{
+    fmt,
+    future::Future,
+    net::{IpAddr, Ipv4Addr},
+    pin::Pin,
+    rc::Rc,
+};
+
+use compio::runtime::TaskTag;
+
+use crate::{
+    machine::{Datacenter, Machine},
+    process::Process,
+};
+
+/// Bits of a task tag that hold the incarnation of a process.
+const INCARNATION_BITS: u32 = 24;
+
+pub(crate) type Main = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = ()>>>>;
+
+#[derive(Default)]
+pub(crate) struct Cluster {
+    datacenters: Vec<DatacenterState>,
+    machines: Vec<MachineState>,
+    processes: Vec<ProcessState>,
+}
+
+struct DatacenterState {
+    machines: Vec<Machine>,
+}
+
+pub(crate) struct MachineState {
+    pub(crate) name: String,
+    pub(crate) datacenter: Datacenter,
+    pub(crate) ip: IpAddr,
+    pub(crate) up: bool,
+    pub(crate) processes: Vec<Process>,
+}
+
+pub(crate) struct ProcessState {
+    pub(crate) name: String,
+    pub(crate) machine: Machine,
+    pub(crate) main: Main,
+    /// Starts at 1 with the first boot. Together with the process number it
+    /// makes a tag that is never reused.
+    pub(crate) incarnation: u32,
+    pub(crate) alive: bool,
+}
+
+impl fmt::Debug for Cluster {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Cluster")
+            .field("datacenters", &self.datacenters.len())
+            .field(
+                "machines",
+                &self
+                    .machines
+                    .iter()
+                    .map(|m| (&m.name, m.ip, m.up))
+                    .collect::<Vec<_>>(),
+            )
+            .field(
+                "processes",
+                &self
+                    .processes
+                    .iter()
+                    .map(|p| (&p.name, p.machine, p.incarnation, p.alive))
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl Cluster {
+    pub(crate) fn add_datacenter(&mut self) -> Datacenter {
+        let id = u8::try_from(self.datacenters.len()).expect("at most 256 datacenters");
+        self.datacenters.push(DatacenterState {
+            machines: Vec::new(),
+        });
+        Datacenter(u32::from(id))
+    }
+
+    /// The datacenter used when none is given, created on first use.
+    pub(crate) fn default_datacenter(&mut self) -> Datacenter {
+        if self.datacenters.is_empty() {
+            self.add_datacenter()
+        } else {
+            Datacenter(0)
+        }
+    }
+
+    pub(crate) fn add_machine(&mut self, name: String, datacenter: Datacenter) -> Machine {
+        let id = Machine(u32::try_from(self.machines.len()).expect("too many machines"));
+        let dc = self
+            .datacenters
+            .get_mut(datacenter.0 as usize)
+            .expect("no such datacenter");
+        // Machines are numbered from 1 within their datacenter, so that
+        // 10.<dc>.0.x stays free.
+        let index = u8::try_from(dc.machines.len() + 1)
+            .ok()
+            .filter(|&i| i < 255)
+            .expect("at most 254 machines per datacenter");
+        dc.machines.push(id);
+        self.machines.push(MachineState {
+            name,
+            datacenter,
+            ip: IpAddr::V4(Ipv4Addr::new(10, datacenter.0 as u8, index, 1)),
+            up: true,
+            processes: Vec::new(),
+        });
+        id
+    }
+
+    pub(crate) fn add_process(&mut self, name: String, machine: Machine, main: Main) -> Process {
+        let id = Process(u32::try_from(self.processes.len()).expect("too many processes"));
+        self.machine_mut(machine).processes.push(id);
+        self.processes.push(ProcessState {
+            name,
+            machine,
+            main,
+            incarnation: 0,
+            alive: false,
+        });
+        id
+    }
+
+    pub(crate) fn machines_of(&self, datacenter: Datacenter) -> Vec<Machine> {
+        self.datacenters[datacenter.0 as usize].machines.clone()
+    }
+
+    pub(crate) fn machine(&self, machine: Machine) -> &MachineState {
+        &self.machines[machine.0 as usize]
+    }
+
+    pub(crate) fn machine_mut(&mut self, machine: Machine) -> &mut MachineState {
+        &mut self.machines[machine.0 as usize]
+    }
+
+    pub(crate) fn process(&self, process: Process) -> &ProcessState {
+        &self.processes[process.0 as usize]
+    }
+
+    pub(crate) fn process_mut(&mut self, process: Process) -> &mut ProcessState {
+        &mut self.processes[process.0 as usize]
+    }
+}
+
+/// The task tag of one incarnation of a process.
+pub(crate) fn tag(process: Process, incarnation: u32) -> TaskTag {
+    TaskTag(((u64::from(process.0) + 1) << INCARNATION_BITS) | u64::from(incarnation))
+}
+
+/// The process a task tag belongs to, if any.
+pub(crate) fn process_of(tag: TaskTag) -> Option<Process> {
+    let id = (tag.0 >> INCARNATION_BITS).checked_sub(1)?;
+    u32::try_from(id).ok().map(Process)
+}
+
+/// Whether `incarnation` still fits in a task tag.
+pub(crate) fn incarnation_fits(incarnation: u32) -> bool {
+    incarnation < 1 << INCARNATION_BITS
+}

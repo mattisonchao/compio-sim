@@ -1,9 +1,10 @@
 //! Simulated processes: groups of tasks that crash and restart together.
 //!
-//! A process runs a `main` future, made by a factory so that it can boot
-//! again after a crash. Every task it spawns, at any depth, belongs to the
-//! process. [`kill`] drops all of them at once, wherever they wait, as if the
-//! process had crashed; [`restart`] then boots a fresh incarnation.
+//! A process runs on a [`Machine`] and runs a `main` future, made by a
+//! factory so that it can boot again after a crash. Every task it spawns, at
+//! any depth, belongs to the process. [`kill`] drops all of them at once,
+//! wherever they wait, as if the process had crashed; [`restart`] then boots a
+//! fresh incarnation.
 //!
 //! ```
 //! use std::time::Duration;
@@ -28,23 +29,22 @@
 //!
 //! The functions panic when called outside a simulation.
 
-use std::{any::Any, fmt, future::Future, pin::Pin, rc::Rc};
+use std::{any::Any, future::Future, rc::Rc};
 
 use compio::runtime::{JoinError, Runtime, TaskTag};
 
-use crate::context;
-
-/// Bits of a task tag that hold the incarnation of a process.
-const INCARNATION_BITS: u32 = 24;
-
-type Main = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = ()>>>>;
+use crate::{
+    cluster::{self, Main},
+    context,
+    machine::{self, Machine},
+};
 
 /// A simulated process.
 ///
-/// A handle that stays valid across crashes and restarts. Handles of one
-/// simulation are numbered from 0 in the order the processes were spawned.
+/// A handle that stays valid across crashes and restarts. Processes of one
+/// simulation are numbered from 0 in the order they were spawned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Process(u32);
+pub struct Process(pub(crate) u32);
 
 impl Process {
     /// The number of this process within its simulation.
@@ -52,44 +52,21 @@ impl Process {
         self.0
     }
 
-    fn tag(self, incarnation: u32) -> TaskTag {
-        TaskTag(((u64::from(self.0) + 1) << INCARNATION_BITS) | u64::from(incarnation))
-    }
-
-    fn from_tag(tag: TaskTag) -> Option<Self> {
-        let id = (tag.0 >> INCARNATION_BITS).checked_sub(1)?;
-        u32::try_from(id).ok().map(Self)
-    }
-}
-
-/// The processes of one simulation.
-#[derive(Default)]
-pub(crate) struct Table {
-    processes: Vec<State>,
-}
-
-struct State {
-    name: String,
-    main: Main,
-    /// Starts at 1 with the first boot. Together with the process number it
-    /// makes a tag that is never reused.
-    incarnation: u32,
-    alive: bool,
-}
-
-impl fmt::Debug for Table {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list()
-            .entries(
-                self.processes
-                    .iter()
-                    .map(|p| (&p.name, p.incarnation, p.alive)),
-            )
-            .finish()
+    /// The machine the process runs on.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the simulation of the process.
+    pub fn machine(self) -> Machine {
+        context::with(|shared| shared.cluster.borrow().process(self).machine)
     }
 }
 
-/// Starts a process that runs `main`, and returns its handle.
+/// Starts a process that runs `main` on a machine of its own, and returns its
+/// handle.
+///
+/// The machine is added to the first datacenter (created if there is none)
+/// and named like the process. Use [`spawn_on`] to share a machine.
 ///
 /// `main` is called now, and again by every [`restart`].
 pub fn spawn<F, Fut>(name: impl Into<String>, main: F) -> Process
@@ -97,19 +74,32 @@ where
     F: Fn() -> Fut + 'static,
     Fut: Future<Output = ()> + 'static,
 {
+    let name = name.into();
+    let datacenter = context::with(|shared| shared.cluster.borrow_mut().default_datacenter());
+    let machine = machine::add(name.clone(), datacenter);
+    spawn_on(machine, name, main)
+}
+
+/// Starts a process that runs `main` on `machine`, and returns its handle.
+///
+/// If the machine is down, the process boots with it on the next
+/// [`machine::reboot`].
+///
+/// `main` is called now, and again at every boot.
+pub fn spawn_on<F, Fut>(machine: Machine, name: impl Into<String>, main: F) -> Process
+where
+    F: Fn() -> Fut + 'static,
+    Fut: Future<Output = ()> + 'static,
+{
     let main: Main = Rc::new(move || Box::pin(main()));
-    let process = context::with(|shared| {
-        let mut table = shared.processes.borrow_mut();
-        let id = u32::try_from(table.processes.len()).expect("too many processes");
-        table.processes.push(State {
-            name: name.into(),
-            main,
-            incarnation: 0,
-            alive: false,
-        });
-        Process(id)
+    let (process, up) = context::with(|shared| {
+        let mut cluster = shared.cluster.borrow_mut();
+        let process = cluster.add_process(name.into(), machine, main);
+        (process, cluster.machine(machine).up)
     });
-    boot(process);
+    if up {
+        boot(process);
+    }
     process
 }
 
@@ -121,13 +111,13 @@ where
 /// [`JoinError::Cancelled`].
 pub fn kill(process: Process) {
     let tag = context::with(|shared| {
-        let mut table = shared.processes.borrow_mut();
-        let state = &mut table.processes[process.0 as usize];
+        let mut cluster = shared.cluster.borrow_mut();
+        let state = cluster.process_mut(process);
         if !state.alive {
             return None;
         }
         state.alive = false;
-        Some(process.tag(state.incarnation))
+        Some(cluster::tag(process, state.incarnation))
     });
     if let Some(tag) = tag {
         Runtime::with_current(|rt| rt.cancel_tagged(tag));
@@ -135,36 +125,46 @@ pub fn kill(process: Process) {
 }
 
 /// Crashes `process` if it is up, then boots it again from its `main`.
+///
+/// If its machine is down, the process stays down until the machine reboots.
 pub fn restart(process: Process) {
     kill(process);
-    boot(process);
+    let up = context::with(|shared| {
+        let cluster = shared.cluster.borrow();
+        cluster.machine(cluster.process(process).machine).up
+    });
+    if up {
+        boot(process);
+    }
 }
 
-/// Whether `process` is up: spawned and not killed since.
+/// Whether `process` is up: booted and not killed since.
 ///
 /// A process whose `main` returned is still up, with whatever tasks it left
 /// running.
 pub fn is_alive(process: Process) -> bool {
-    context::with(|shared| shared.processes.borrow().processes[process.0 as usize].alive)
+    context::with(|shared| shared.cluster.borrow().process(process).alive)
 }
 
 /// The process the calling task belongs to, or `None` outside any process.
 pub fn current() -> Option<Process> {
     context::with(|_| ());
-    Process::from_tag(Runtime::with_current(|rt| rt.current_tag()))
+    cluster::process_of(Runtime::with_current(|rt| rt.current_tag()))
 }
 
-fn boot(process: Process) {
+/// Boots a new incarnation of a process that is down.
+pub(crate) fn boot(process: Process) {
     let (tag, main) = context::with(|shared| {
-        let mut table = shared.processes.borrow_mut();
-        let state = &mut table.processes[process.0 as usize];
+        let mut cluster = shared.cluster.borrow_mut();
+        let state = cluster.process_mut(process);
+        debug_assert!(!state.alive);
         state.incarnation += 1;
         assert!(
-            state.incarnation < 1 << INCARNATION_BITS,
+            cluster::incarnation_fits(state.incarnation),
             "process restarted too often"
         );
         state.alive = true;
-        (process.tag(state.incarnation), state.main.clone())
+        (cluster::tag(process, state.incarnation), state.main.clone())
     });
 
     Runtime::with_current(|rt| {
@@ -181,5 +181,5 @@ fn boot(process: Process) {
     });
 }
 
-/// Keeps the first panic of a process, for the simulation to resume.
+/// The first panic of a process, kept for the simulation to resume.
 pub(crate) type Panic = Box<dyn Any + Send>;

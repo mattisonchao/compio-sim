@@ -4,7 +4,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use crate::{
     clock::VirtualClock,
-    process::{self, Panic},
+    cluster::Cluster,
+    process::Panic,
     rand::Rng,
     trace::{Event, Trace},
 };
@@ -18,7 +19,7 @@ pub(crate) struct Shared {
     trace: RefCell<Trace>,
     #[cfg(compio_sim)]
     world: RefCell<std::rc::Weak<crate::world::World>>,
-    pub(crate) processes: RefCell<process::Table>,
+    pub(crate) cluster: RefCell<Cluster>,
     // The first panic of a process, until the simulation resumes it.
     panic: RefCell<Option<Panic>>,
 }
@@ -32,7 +33,7 @@ impl Shared {
             trace: RefCell::new(Trace::default()),
             #[cfg(compio_sim)]
             world: RefCell::new(std::rc::Weak::new()),
-            processes: RefCell::default(),
+            cluster: RefCell::default(),
             panic: RefCell::default(),
         }
     }

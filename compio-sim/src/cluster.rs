@@ -52,9 +52,12 @@ pub(crate) struct ProcessState {
     /// makes a tag that is never reused.
     pub(crate) incarnation: u32,
     pub(crate) alive: bool,
-    /// Runs the tasks of every incarnation, made at the first boot. A kill
-    /// empties it but keeps it: other runtimes may hold wakers into it.
-    pub(crate) runtime: Option<Runtime>,
+    /// The number of cores, each a runtime.
+    pub(crate) cores: usize,
+    /// One runtime per core, running the tasks of every incarnation, made at
+    /// the first boot. A kill empties them but keeps them: other runtimes may
+    /// hold wakers into them.
+    pub(crate) runtimes: Vec<Runtime>,
 }
 
 impl fmt::Debug for Cluster {
@@ -123,7 +126,13 @@ impl Cluster {
         id
     }
 
-    pub(crate) fn add_process(&mut self, name: String, machine: Machine, main: Main) -> Process {
+    pub(crate) fn add_process(
+        &mut self,
+        name: String,
+        machine: Machine,
+        main: Main,
+        cores: usize,
+    ) -> Process {
         let id = Process(u32::try_from(self.processes.len()).expect("too many processes"));
         self.machine_mut(machine).processes.push(id);
         self.processes.push(ProcessState {
@@ -132,17 +141,24 @@ impl Cluster {
             main,
             incarnation: 0,
             alive: false,
-            runtime: None,
+            cores,
+            runtimes: Vec::new(),
         });
         id
     }
 
-    /// The runtime of every process that has booted, in process order.
-    pub(crate) fn runtimes(&self) -> Vec<(Process, Runtime)> {
+    /// The runtime of every core of every process that has booted, in process
+    /// and core order.
+    pub(crate) fn runtimes(&self) -> Vec<((Process, usize), Runtime)> {
         self.processes
             .iter()
             .enumerate()
-            .filter_map(|(id, p)| Some((Process(id as u32), p.runtime.clone()?)))
+            .flat_map(|(id, p)| {
+                p.runtimes
+                    .iter()
+                    .enumerate()
+                    .map(move |(core, rt)| ((Process(id as u32), core), rt.clone()))
+            })
             .collect()
     }
 
@@ -150,7 +166,7 @@ impl Cluster {
     pub(crate) fn take_runtimes(&mut self) -> Vec<Runtime> {
         self.processes
             .iter_mut()
-            .filter_map(|p| p.runtime.take())
+            .flat_map(|p| std::mem::take(&mut p.runtimes))
             .collect()
     }
 

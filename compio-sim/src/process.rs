@@ -24,6 +24,14 @@
 //! .unwrap();
 //! ```
 //!
+//! # Cores
+//!
+//! A process has one or more cores, set with [`Builder::cores`]. Each core
+//! is a compio runtime of its own, as in a thread-per-core program: `main`
+//! runs on core 0, [`spawn_on_core`] starts work on another, and
+//! [`core_index`] tells a task where it runs. Wakers and
+//! channels work across cores, and a kill ends all of them together.
+//!
 //! A panic in a process fails the whole simulation, like a panic of the
 //! future given to [`Sim::block_on`](crate::Sim::block_on).
 //!
@@ -31,11 +39,11 @@
 
 use std::{any::Any, future::Future, rc::Rc};
 
-use compio::runtime::{JoinError, Runtime, RuntimeBuilder, TaskTag};
+use compio::runtime::{JoinError, JoinHandle, Runtime, RuntimeBuilder, TaskTag};
 
 use crate::{
     cluster::{self, Main},
-    context,
+    context::{self, Shared},
     machine::{self, Machine},
 };
 
@@ -60,51 +68,159 @@ impl Process {
     pub fn machine(self) -> Machine {
         context::with(|shared| shared.cluster.borrow().process(self).machine)
     }
+
+    /// The number of cores of the process.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the simulation of the process.
+    pub fn cores(self) -> usize {
+        context::with(|shared| shared.cluster.borrow().process(self).cores)
+    }
 }
 
-/// Starts a process that runs `main` on a machine of its own, and returns its
-/// handle.
+/// Configures a process before it starts.
 ///
-/// The machine is added to the first datacenter (created if there is none)
-/// and named like the process. Use [`spawn_on`] to share a machine.
+/// ```
+/// use compio_sim::process;
 ///
-/// `main` is called now, and again by every [`restart`].
+/// let mut sim = compio_sim::Builder::new().build().unwrap();
+/// sim.block_on(async {
+///     let p = process::Builder::new("server").cores(4).spawn(|| async {
+///         for core in 1..4 {
+///             process::spawn_on_core(core, async move {
+///                 assert_eq!(compio_sim::core_index(), Some(core));
+///             })
+///             .detach();
+///         }
+///     });
+///     assert_eq!(p.cores(), 4);
+/// })
+/// .unwrap();
+/// ```
+#[derive(Debug, Clone)]
+#[must_use = "a builder does nothing until `spawn` is called"]
+pub struct Builder {
+    name: String,
+    machine: Option<Machine>,
+    cores: usize,
+}
+
+impl Builder {
+    /// A process named `name`, with one core, on a machine of its own.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            machine: None,
+            cores: 1,
+        }
+    }
+
+    /// Runs the process on `machine` instead of a machine of its own.
+    pub fn machine(mut self, machine: Machine) -> Self {
+        self.machine = Some(machine);
+        self
+    }
+
+    /// Gives the process `cores` cores. Defaults to 1.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `cores` is zero.
+    pub fn cores(mut self, cores: usize) -> Self {
+        assert!(cores > 0, "a process needs at least one core");
+        self.cores = cores;
+        self
+    }
+
+    /// Starts the process, which runs `main` on core 0, and returns its
+    /// handle.
+    ///
+    /// Without [`machine`](Self::machine), a machine named like the process is
+    /// added to the first datacenter (created if there is none). If the
+    /// machine is down, the process boots with it on the next
+    /// [`machine::reboot`].
+    ///
+    /// `main` is called now, and again at every boot.
+    pub fn spawn<F, Fut>(self, main: F) -> Process
+    where
+        F: Fn() -> Fut + 'static,
+        Fut: Future<Output = ()> + 'static,
+    {
+        let machine = self.machine.unwrap_or_else(|| {
+            let datacenter =
+                context::with(|shared| shared.cluster.borrow_mut().default_datacenter());
+            machine::add(self.name.clone(), datacenter)
+        });
+        let main: Main = Rc::new(move || Box::pin(main()));
+        let (process, up) = context::with(|shared| {
+            let mut cluster = shared.cluster.borrow_mut();
+            let process = cluster.add_process(self.name, machine, main, self.cores);
+            (process, cluster.machine(machine).up)
+        });
+        if up {
+            boot(process);
+        }
+        process
+    }
+}
+
+/// Starts a process with one core that runs `main` on a machine of its own,
+/// and returns its handle. See [`Builder`] for more.
 pub fn spawn<F, Fut>(name: impl Into<String>, main: F) -> Process
 where
     F: Fn() -> Fut + 'static,
     Fut: Future<Output = ()> + 'static,
 {
-    let name = name.into();
-    let datacenter = context::with(|shared| shared.cluster.borrow_mut().default_datacenter());
-    let machine = machine::add(name.clone(), datacenter);
-    spawn_on(machine, name, main)
+    Builder::new(name).spawn(main)
 }
 
-/// Starts a process that runs `main` on `machine`, and returns its handle.
-///
-/// If the machine is down, the process boots with it on the next
-/// [`machine::reboot`].
-///
-/// `main` is called now, and again at every boot.
+/// Starts a process with one core that runs `main` on `machine`, and returns
+/// its handle. See [`Builder`] for more.
 pub fn spawn_on<F, Fut>(machine: Machine, name: impl Into<String>, main: F) -> Process
 where
     F: Fn() -> Fut + 'static,
     Fut: Future<Output = ()> + 'static,
 {
-    let main: Main = Rc::new(move || Box::pin(main()));
-    let (process, up) = context::with(|shared| {
-        let mut cluster = shared.cluster.borrow_mut();
-        let process = cluster.add_process(name.into(), machine, main);
-        (process, cluster.machine(machine).up)
-    });
-    if up {
-        boot(process);
-    }
-    process
+    Builder::new(name).machine(machine).spawn(main)
 }
 
-/// Crashes `process`: drops every task it has, and keeps it down until
-/// [`restart`]. Does nothing if it is already down.
+/// Spawns `future` on core `core` of the calling task's process, as part of
+/// the same incarnation.
+///
+/// # Panics
+///
+/// Panics outside a process, or if the process has no core `core`.
+pub fn spawn_on_core<F: Future + 'static>(core: usize, future: F) -> JoinHandle<F::Output> {
+    let process = current().expect("compio-sim: spawn_on_core outside a process");
+    let tag = Runtime::with_current(|rt| rt.current_tag());
+    context::with(|shared| {
+        let runtime = {
+            let cluster = shared.cluster.borrow();
+            let runtimes = &cluster.process(process).runtimes;
+            assert!(
+                core < runtimes.len(),
+                "compio-sim: process {} has {} cores, not {}",
+                process.0,
+                runtimes.len(),
+                core + 1
+            );
+            runtimes[core].clone()
+        };
+        shared.as_active(Some((process, core)), || {
+            runtime.enter(|| runtime.with_tag(tag, || compio::runtime::spawn(future)))
+        })
+    })
+}
+
+/// The core the calling task runs on, or `None` outside any process.
+pub fn core_index() -> Option<usize> {
+    current()?;
+    context::with(|shared| shared.active_core())
+}
+
+/// Crashes `process`: drops every task it has on every core, and keeps it
+/// down until [`restart`]. Does nothing if it is already down.
 ///
 /// The tasks are dropped before any other task runs, including the calling
 /// task if it belongs to `process`. Whoever awaits one of them gets
@@ -117,11 +233,15 @@ pub fn kill(process: Process) {
             return None;
         }
         state.alive = false;
-        let runtime = state.runtime.clone().expect("a live process has a runtime");
-        Some((runtime, cluster::tag(process, state.incarnation)))
+        Some((
+            state.runtimes.clone(),
+            cluster::tag(process, state.incarnation),
+        ))
     });
-    if let Some((runtime, tag)) = killed {
-        runtime.cancel_tagged(tag);
+    if let Some((runtimes, tag)) = killed {
+        for runtime in runtimes {
+            runtime.cancel_tagged(tag);
+        }
         // Its process-local state dies with it.
         #[cfg(compio_sim)]
         context::with(|shared| shared.buggify.drop_locals(tag));
@@ -162,7 +282,7 @@ pub fn current() -> Option<Process> {
 /// Boots a new incarnation of a process that is down.
 pub(crate) fn boot(process: Process) {
     let (tag, main, runtime) = context::with(|shared| {
-        let runtime = runtime_of(shared, process);
+        let runtime = runtimes_of(shared, process).swap_remove(0);
         let mut cluster = shared.cluster.borrow_mut();
         let state = cluster.process_mut(process);
         debug_assert!(!state.alive);
@@ -180,7 +300,7 @@ pub(crate) fn boot(process: Process) {
     });
 
     context::with(|shared| {
-        shared.as_active(Some(process), || {
+        shared.as_active(Some((process, 0)), || {
             runtime.enter(|| boot_on(&runtime, tag, main))
         })
     });
@@ -199,23 +319,32 @@ fn boot_on(rt: &Runtime, tag: TaskTag, main: Main) {
     .detach();
 }
 
-/// The runtime of `process`, built at its first boot.
-fn runtime_of(shared: &crate::context::Shared, process: Process) -> Runtime {
-    if let Some(runtime) = &shared.cluster.borrow().process(process).runtime {
-        return runtime.clone();
-    }
-    let mut builder = RuntimeBuilder::new();
-    // One poll per tick, so that the run loop can interleave processes at
-    // every await.
-    builder.clock(shared.clock.clone()).max_polls_per_tick(1);
-    if let Some(factory) = shared.scheduling.factory() {
-        builder.scheduler(factory);
-    }
-    let runtime = builder
-        .build()
-        .expect("compio-sim: cannot build the runtime of a process");
-    shared.cluster.borrow_mut().process_mut(process).runtime = Some(runtime.clone());
-    runtime
+/// The runtimes of the cores of `process`, built at its first boot.
+fn runtimes_of(shared: &Shared, process: Process) -> Vec<Runtime> {
+    let cores = {
+        let cluster = shared.cluster.borrow();
+        let state = cluster.process(process);
+        if !state.runtimes.is_empty() {
+            return state.runtimes.clone();
+        }
+        state.cores
+    };
+    let runtimes: Vec<_> = (0..cores)
+        .map(|_| {
+            let mut builder = RuntimeBuilder::new();
+            // One poll per tick, so that the run loop can interleave cores
+            // and processes at every await.
+            builder.clock(shared.clock.clone()).max_polls_per_tick(1);
+            if let Some(factory) = shared.scheduling.factory() {
+                builder.scheduler(factory);
+            }
+            builder
+                .build()
+                .expect("compio-sim: cannot build the runtime of a process")
+        })
+        .collect();
+    shared.cluster.borrow_mut().process_mut(process).runtimes = runtimes.clone();
+    runtimes
 }
 
 /// The first panic of a process, kept for the simulation to resume.

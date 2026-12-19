@@ -277,3 +277,76 @@ fn the_root_can_wake_a_process() {
     })
     .unwrap();
 }
+
+/// Which core each task ran on, and in which boot.
+type CoreLog = Rc<RefCell<Vec<(Option<usize>, u32)>>>;
+
+#[test]
+fn cores_run_together_and_die_together() {
+    for seed in 0..4 {
+        let mut sim = sim(seed);
+        sim.block_on(async {
+            assert_eq!(compio_sim::core_index(), None);
+            let seen: CoreLog = Rc::default();
+            let s = seen.clone();
+            let p = process::Builder::new("multi").cores(3).spawn(move || {
+                let s = s.clone();
+                async move {
+                    let boot = s.borrow().len() as u32;
+                    s.borrow_mut().push((compio_sim::core_index(), boot));
+                    let mut workers = Vec::new();
+                    for core in 1..3 {
+                        let s = s.clone();
+                        workers.push(process::spawn_on_core(core, async move {
+                            s.borrow_mut().push((compio_sim::core_index(), boot));
+                            // Nested spawns stay on the core.
+                            let s2 = s.clone();
+                            compio::runtime::spawn(async move {
+                                s2.borrow_mut().push((compio_sim::core_index(), boot));
+                            })
+                            .await
+                            .unwrap();
+                            sleep(Duration::from_secs(3600)).await;
+                        }));
+                    }
+                    // A join across cores works; this one never finishes.
+                    for w in workers {
+                        let _ = w.await;
+                    }
+                }
+            });
+            assert_eq!(p.cores(), 3);
+            sleep(Duration::from_secs(1)).await;
+            let mut first = seen.take();
+            first.sort();
+            assert_eq!(
+                first,
+                [
+                    (Some(0), 0),
+                    (Some(1), 0),
+                    (Some(1), 0),
+                    (Some(2), 0),
+                    (Some(2), 0)
+                ]
+            );
+
+            // One kill ends every core; a restart reuses them.
+            process::restart(p);
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(seen.borrow().len(), 5);
+            process::kill(p);
+            sleep(Duration::from_secs(7200)).await;
+            assert_eq!(seen.borrow().len(), 5, "no core outlived the kill");
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn spawn_on_core_needs_a_process_and_the_core() {
+    let sim = sim(0);
+    let outside = catch_unwind(AssertUnwindSafe(|| {
+        sim.enter(|| drop(process::spawn_on_core(0, async {})))
+    }));
+    assert!(outside.is_err());
+}

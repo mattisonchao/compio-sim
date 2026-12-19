@@ -70,6 +70,8 @@ pub use crate::{
     trace::{Divergence, Event, Stream, Trace},
 };
 
+pub use crate::process::core_index;
+
 /// Whether this thread is running inside a simulation.
 pub fn is_simulation() -> bool {
     context::try_with(|_| ()).is_some()

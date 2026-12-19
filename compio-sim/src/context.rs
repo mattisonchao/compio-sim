@@ -17,9 +17,9 @@ use crate::{
     trace::{Event, Stream, Trace},
 };
 
-/// Who the run loop is driving: a process (and, later, its core), or `None`
-/// for the code outside any process.
-pub(crate) type Active = Option<Process>;
+/// Who the run loop is driving: a process and one of its cores, or `None` for
+/// the code outside any process.
+pub(crate) type Active = Option<(Process, usize)>;
 
 /// State of one simulation that code inside it can reach.
 #[derive(Debug)]
@@ -203,7 +203,12 @@ impl Shared {
     /// tasks to completing ops in its driver, is that process's doing.
     #[cfg(compio_sim)]
     pub(crate) fn active(&self) -> Option<Process> {
-        self.active.get()
+        self.active.get().map(|(process, _)| process)
+    }
+
+    /// The core of the active process that is being driven.
+    pub(crate) fn active_core(&self) -> Option<usize> {
+        self.active.get().map(|(_, core)| core)
     }
 
     /// The host whose network and disk the active process uses: its machine,

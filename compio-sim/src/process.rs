@@ -105,6 +105,7 @@ pub struct Builder {
     name: String,
     machine: Option<Machine>,
     cores: usize,
+    role: Role,
 }
 
 impl Builder {
@@ -114,6 +115,7 @@ impl Builder {
             name: name.into(),
             machine: None,
             cores: 1,
+            role: Role::Server,
         }
     }
 
@@ -131,6 +133,12 @@ impl Builder {
     pub fn cores(mut self, cores: usize) -> Self {
         assert!(cores > 0, "a process needs at least one core");
         self.cores = cores;
+        self
+    }
+
+    /// Sets what the process is for. Defaults to [`Role::Server`].
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
         self
     }
 
@@ -157,6 +165,7 @@ impl Builder {
         let (process, up) = context::with(|shared| {
             let mut cluster = shared.cluster.borrow_mut();
             let process = cluster.add_process(self.name, machine, main, self.cores);
+            cluster.process_mut(process).role = self.role;
             (process, cluster.machine(machine).up)
         });
         if up {
@@ -352,3 +361,25 @@ fn runtimes_of(shared: &Shared, process: Process) -> Vec<Runtime> {
 
 /// The first panic of a process, kept for the simulation to resume.
 pub(crate) type Panic = Box<dyn Any + Send>;
+
+/// What a process is for, which decides the faults it suffers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Role {
+    /// Part of the system under test: fault workloads may kill it.
+    #[default]
+    Server,
+    /// Drives or checks the system, as a [`Sim::client`](crate::Sim::client)
+    /// does: fault workloads never kill it, though network faults still
+    /// reach its machine.
+    Tester,
+}
+
+/// The [`Role`] of `process`.
+///
+/// # Panics
+///
+/// Panics when called outside the simulation of the process.
+pub fn role(process: Process) -> Role {
+    context::with(|shared| shared.cluster.borrow().process(process).role)
+}

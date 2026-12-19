@@ -35,7 +35,8 @@ impl Sim {
     }
 
     /// Adds a client: a machine named `name` with one process that runs
-    /// `future` once. [`run`](Self::run) returns when every client has
+    /// `future` once. Its [role](process::Role) is `Tester`, so fault
+    /// workloads never kill it. [`run`](Self::run) returns when every client has
     /// finished.
     ///
     /// ```
@@ -58,22 +59,24 @@ impl Sim {
         let future = Rc::new(RefCell::new(Some(future)));
         self.enter(|| {
             context::with(|shared| shared.clients.borrow_mut().pending += 1);
-            process::spawn(name, move || {
-                // Only the first boot runs the client.
-                let future = future.borrow_mut().take();
-                async move {
-                    if let Some(future) = future {
-                        future.await;
-                        context::with(|shared| {
-                            let mut clients = shared.clients.borrow_mut();
-                            clients.pending -= 1;
-                            if let Some(waker) = clients.waker.take() {
-                                waker.wake();
-                            }
-                        });
+            process::Builder::new(name)
+                .role(process::Role::Tester)
+                .spawn(move || {
+                    // Only the first boot runs the client.
+                    let future = future.borrow_mut().take();
+                    async move {
+                        if let Some(future) = future {
+                            future.await;
+                            context::with(|shared| {
+                                let mut clients = shared.clients.borrow_mut();
+                                clients.pending -= 1;
+                                if let Some(waker) = clients.waker.take() {
+                                    waker.wake();
+                                }
+                            });
+                        }
                     }
-                }
-            })
+                })
         })
     }
 

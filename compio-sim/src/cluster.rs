@@ -58,6 +58,8 @@ pub(crate) struct ProcessState {
     /// the first boot. A kill empties them but keeps them: other runtimes may
     /// hold wakers into them.
     pub(crate) runtimes: Vec<Runtime>,
+    /// What the process is for: fault workloads never kill testers.
+    pub(crate) role: crate::process::Role,
 }
 
 impl fmt::Debug for Cluster {
@@ -143,6 +145,7 @@ impl Cluster {
             alive: false,
             cores,
             runtimes: Vec::new(),
+            role: crate::process::Role::default(),
         });
         id
     }

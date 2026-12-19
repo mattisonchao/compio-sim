@@ -4,6 +4,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use crate::{
     clock::VirtualClock,
+    process::{self, Panic},
     rand::Rng,
     trace::{Event, Trace},
 };
@@ -17,6 +18,9 @@ pub(crate) struct Shared {
     trace: RefCell<Trace>,
     #[cfg(compio_sim)]
     world: RefCell<std::rc::Weak<crate::world::World>>,
+    pub(crate) processes: RefCell<process::Table>,
+    // The first panic of a process, until the simulation resumes it.
+    panic: RefCell<Option<Panic>>,
 }
 
 impl Shared {
@@ -28,6 +32,8 @@ impl Shared {
             trace: RefCell::new(Trace::default()),
             #[cfg(compio_sim)]
             world: RefCell::new(std::rc::Weak::new()),
+            processes: RefCell::default(),
+            panic: RefCell::default(),
         }
     }
 
@@ -61,6 +67,15 @@ impl Shared {
             .borrow()
             .upgrade()
             .expect("compio-sim: the simulation has no world")
+    }
+
+    /// Records a panic that must fail the simulation; only the first is kept.
+    pub(crate) fn fail(&self, payload: Panic) {
+        self.panic.borrow_mut().get_or_insert(payload);
+    }
+
+    pub(crate) fn take_panic(&self) -> Option<Panic> {
+        self.panic.borrow_mut().take()
     }
 }
 

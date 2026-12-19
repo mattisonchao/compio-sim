@@ -36,6 +36,7 @@ mod context;
 pub mod fs;
 #[cfg(compio_sim)]
 pub mod net;
+pub mod process;
 pub mod rand;
 pub mod runner;
 mod sched;

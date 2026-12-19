@@ -277,16 +277,16 @@ impl Sim {
             if root.woken.swap(false, Ordering::AcqRel)
                 && let Poll::Ready(output) = future.as_mut().poll(&mut cx)
             {
-                runtime.run();
+                self.run(runtime);
                 return Ok(output);
             }
-            if runtime.run() || root.is_woken() {
+            if self.run(runtime) || root.is_woken() {
                 continue;
             }
             // Pick up finished I/O, expired timers and deferred wakes, and run
             // whatever they woke.
             runtime.poll_with(Some(Duration::ZERO));
-            if runtime.run() || root.is_woken() {
+            if self.run(runtime) || root.is_woken() {
                 continue;
             }
 
@@ -346,6 +346,16 @@ impl Sim {
                 }
             }
         }
+    }
+
+    /// Runs a batch of tasks and returns whether more are queued. Resumes the
+    /// panic of a process, if one panicked.
+    fn run(&self, runtime: &Runtime) -> bool {
+        let more = runtime.run();
+        if let Some(payload) = self.shared.take_panic() {
+            resume_unwind(payload);
+        }
+        more
     }
 
     /// Waits up to the grace period for real I/O and reports whether anything

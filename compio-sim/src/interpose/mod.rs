@@ -13,6 +13,7 @@
 //!   hand out bytes from the simulation's entropy stream.
 //! - [`escape`]: calls that create real sockets, files or threads, resolve
 //!   names or sleep are reported as escapes.
+//! - `posix_fadvise` on a simulated file is recorded in its disk's trace.
 //!
 //! The functions must never panic or unwind: they are called through C
 //! signatures.

@@ -216,6 +216,12 @@ impl Shared {
             .expect("compio-sim: the simulation has no world")
     }
 
+    /// The world, if the simulation still has one, without panicking.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    pub(crate) fn try_world(&self) -> Option<Rc<crate::world::World>> {
+        self.world.try_borrow().ok()?.upgrade()
+    }
+
     /// The process whose runtime is being driven: what it does, from polling
     /// tasks to completing ops in its driver, is that process's doing.
     #[cfg(compio_sim)]

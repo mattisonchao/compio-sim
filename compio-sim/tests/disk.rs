@@ -315,3 +315,60 @@ fn read_dir_lists_live_entries() {
         );
     });
 }
+
+#[test]
+// Calls `posix_fadvise` as a program would.
+#[allow(unsafe_code)]
+fn fadvise_is_traced_and_changes_nothing() {
+    use std::os::fd::AsRawFd;
+
+    run(9, async |disk| {
+        let mut file = open_rw("/data/table").await;
+        file.write_all_at(b"abc".to_vec(), 0).await.unwrap();
+        let fd = file.as_raw_fd();
+        // SAFETY: `fd` is the open file's.
+        let advise = |offset, len, advice| unsafe { libc::posix_fadvise(fd, offset, len, advice) };
+        assert_eq!(advise(0, 0, libc::POSIX_FADV_RANDOM), 0);
+        assert_eq!(advise(0, 3, libc::POSIX_FADV_SEQUENTIAL), 0);
+        assert_eq!(advise(0, 0, 99), libc::EINVAL);
+        assert_eq!(advise(0, -1, libc::POSIX_FADV_NORMAL), libc::EINVAL);
+
+        let advised: Vec<_> = disk
+            .trace("/data/table")
+            .into_iter()
+            .filter(|e| e.kind == DiskOp::Advise)
+            .map(|e| (e.advice, e.offset, e.len, e.result))
+            .collect();
+        assert_eq!(
+            advised,
+            [
+                (Some(libc::POSIX_FADV_RANDOM), Some(0), Some(0), Some(Ok(0))),
+                (
+                    Some(libc::POSIX_FADV_SEQUENTIAL),
+                    Some(0),
+                    Some(3),
+                    Some(Ok(0))
+                ),
+            ]
+        );
+        assert_eq!(disk.ops(&OpFilter::any().kinds([DiskOp::Advise])), 2);
+        assert_eq!(read("/data/table").await, b"abc");
+
+        // Like any op, it can be made to fail.
+        disk.fail_at(1, libc::EIO, OpFilter::any().kinds([DiskOp::Advise]));
+        assert_eq!(advise(0, 0, libc::POSIX_FADV_RANDOM), libc::EIO);
+    });
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn fadvise_on_a_socket_is_espipe() {
+    use std::os::fd::AsRawFd;
+
+    run(10, async |_| {
+        let socket = compio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        // SAFETY: the fd is the socket's.
+        let res = unsafe { libc::posix_fadvise(socket.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM) };
+        assert_eq!(res, libc::ESPIPE);
+    });
+}

@@ -361,9 +361,14 @@ impl State {
                     return Poll::Ready(Err(errno(libc::EIO)));
                 }
                 let now = self.now;
-                let (entry, admit) =
-                    self.disk_mut()
-                        .admit(desc.kind, desc.paths, desc.offset, desc.len, now);
+                let (entry, admit) = self.disk_mut().admit(
+                    desc.kind,
+                    desc.paths,
+                    desc.offset,
+                    desc.len,
+                    desc.advice,
+                    now,
+                );
                 match admit {
                     Admit::Fail(e) => {
                         self.disk_mut().finish(entry, Err(e));
@@ -431,9 +436,14 @@ impl State {
             return Err(errno(libc::EIO));
         }
         let now = self.now;
-        let (entry, admit) =
-            self.disk_mut()
-                .admit(desc.kind, desc.paths, desc.offset, desc.len, now);
+        let (entry, admit) = self.disk_mut().admit(
+            desc.kind,
+            desc.paths,
+            desc.offset,
+            desc.len,
+            desc.advice,
+            now,
+        );
         let (res, crash_after) = match admit {
             Admit::Fail(e) => (Err(errno(e)), false),
             Admit::CrashBefore => {
@@ -514,6 +524,35 @@ impl World {
         state.process = self.shared.active();
         state.host = self.shared.host();
         f(&mut state)
+    }
+
+    /// `posix_fadvise` on `h`: counted and traced as a disk op that changes
+    /// nothing. Returns 0 or an `errno`, as `posix_fadvise` does.
+    pub(crate) fn advise(&self, h: SimHandle, offset: i64, len: i64, advice: i32) -> i32 {
+        self.with_state(|st| {
+            let file = match st.file(h) {
+                Ok(file) => file.clone(),
+                Err(e) => return e.raw_os_error().unwrap_or(libc::EBADF),
+            };
+            let known = [
+                libc::POSIX_FADV_NORMAL,
+                libc::POSIX_FADV_RANDOM,
+                libc::POSIX_FADV_SEQUENTIAL,
+                libc::POSIX_FADV_WILLNEED,
+                libc::POSIX_FADV_DONTNEED,
+                libc::POSIX_FADV_NOREUSE,
+            ];
+            if len < 0 || !known.contains(&advice) {
+                return libc::EINVAL;
+            }
+            let mut desc = OpDesc::new(DiskOp::Advise, file.path().to_path_buf())
+                .range(offset as u64, len as usize);
+            desc.advice = Some(advice);
+            match st.disk_op_now(desc, |_| Ok(())) {
+                Ok(()) => 0,
+                Err(e) => e.raw_os_error().unwrap_or(libc::EIO),
+            }
+        })
     }
 
     /// Whether the driver had work of its own — ops to offer, results to
@@ -1022,6 +1061,7 @@ struct OpDesc {
     paths: Vec<PathBuf>,
     offset: Option<u64>,
     len: Option<usize>,
+    advice: Option<i32>,
 }
 
 impl OpDesc {
@@ -1031,6 +1071,7 @@ impl OpDesc {
             paths: vec![path],
             offset: None,
             len: None,
+            advice: None,
         }
     }
 

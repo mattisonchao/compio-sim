@@ -46,6 +46,9 @@ pub enum DiskOp {
     ReadDir,
     /// Taking or releasing a file lock.
     Lock,
+    /// Advice about the access pattern (`posix_fadvise`). It changes
+    /// nothing; the trace entry records the advice.
+    Advise,
 }
 
 /// Selects the disk operations a control counts: those under a path prefix
@@ -104,10 +107,15 @@ pub struct TraceEntry {
     /// The paths it names: the file's path for an operation on an open file,
     /// both paths for a rename or link.
     pub paths: Vec<PathBuf>,
-    /// The offset of a read or write, the new size of a truncate.
+    /// The offset of a read, a write or an advised range, the new size of a
+    /// truncate.
     pub offset: Option<u64>,
-    /// The length of a read or write.
+    /// The length of a read, a write or an advised range (zero: to the end
+    /// of the file).
     pub len: Option<usize>,
+    /// The advice of an [`Advise`](DiskOp::Advise) operation, a
+    /// `POSIX_FADV_*` value.
+    pub advice: Option<i32>,
     /// The result: a byte count, or the `errno` it failed with. `None` while
     /// the operation is in flight.
     pub result: Option<Result<usize, i32>>,
@@ -223,6 +231,7 @@ impl Disk {
         paths: Vec<PathBuf>,
         offset: Option<u64>,
         len: Option<usize>,
+        advice: Option<i32>,
         now: Duration,
     ) -> (usize, Admit) {
         let mut fail = None;
@@ -249,6 +258,7 @@ impl Disk {
             paths,
             offset,
             len,
+            advice,
             result: None,
             at: now,
         });

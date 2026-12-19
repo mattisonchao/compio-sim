@@ -24,6 +24,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "bytemuck"
+version = "1.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+
+[[package]]
 name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -48,7 +54,10 @@ source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314
 dependencies = [
  "compio-buf",
  "compio-driver",
+ "compio-fs",
+ "compio-io",
  "compio-log",
+ "compio-net",
  "compio-runtime",
 ]
 
@@ -105,15 +114,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "compio-fs"
+version = "0.13.0-beta.2"
+source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
+dependencies = [
+ "cfg_aliases",
+ "compio-buf",
+ "compio-driver",
+ "compio-io",
+ "compio-runtime",
+ "futures-util",
+ "libc",
+ "pin-project-lite",
+ "rustix",
+ "widestring",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "compio-io"
 version = "0.11.0-beta.2"
 source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 dependencies = [
+ "bytemuck",
  "compio-buf",
  "futures-util",
+ "libc",
  "pastey",
  "pin-project-lite",
+ "rustix",
  "synchrony",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -122,6 +153,26 @@ version = "0.3.0-beta.1"
 source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
 dependencies = [
  "tracing",
+]
+
+[[package]]
+name = "compio-net"
+version = "0.13.0-beta.2"
+source = "git+https://github.com/mattisonchao/compio?rev=8877a044ddbfe6571ac8314dd3df14a6e09fc8e2#8877a044ddbfe6571ac8314dd3df14a6e09fc8e2"
+dependencies = [
+ "compio-buf",
+ "compio-driver",
+ "compio-io",
+ "compio-runtime",
+ "either",
+ "futures-util",
+ "libc",
+ "once_cell",
+ "pin-project-lite",
+ "socket2",
+ "synchrony",
+ "widestring",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -165,6 +216,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "compio-sim-conformance"
+version = "0.0.0"
+dependencies = [
+ "compio",
+]
+
+[[package]]
 name = "compio-sim-macros"
 version = "0.1.0"
 dependencies = [
@@ -201,6 +259,12 @@ name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+
+[[package]]
+name = "either"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "errno"
@@ -737,6 +801,12 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
 
 [[package]]
 name = "windows-link"

@@ -1,0 +1,21 @@
+[package]
+name = "compio-sim-conformance"
+description = "Op-level conformance tests pinning the observable semantics of compio operations"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+compio = { workspace = true, features = ["runtime", "net", "fs", "time"] }
+
+[features]
+default = ["io-uring"]
+# Driver backends of compio; see compio's features of the same names. With
+# both enabled, every test runs once on each driver.
+io-uring = ["compio/io-uring"]
+polling = ["compio/polling"]
+
+[lints]
+workspace = true

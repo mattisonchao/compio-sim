@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["compio-sim", "compio-sim-macros", "skills/getting-started"]
+members = ["compio-sim", "compio-sim-macros", "conformance", "skills/getting-started"]
 
 [workspace.package]
 version = "0.1.0"

@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 compio = { workspace = true, features = ["runtime", "time"] }
 compio-sim-macros = { workspace = true, optional = true }
+thiserror.workspace = true
 
 [features]
 default = ["macros", "io-uring"]

@@ -1,6 +1,4 @@
 use std::{
-    error::Error as StdError,
-    fmt,
     future::Future,
     io,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
@@ -287,35 +285,23 @@ impl Wake for RootWake {
 }
 
 /// Why a simulation could not finish.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// The future was pending, no task could run, no timer was pending and no
     /// real I/O finished within the grace period.
+    #[error(
+        "deadlock at virtual time {elapsed:?}: the future is pending, no task can run and no \
+         timer is pending"
+    )]
     Deadlock {
         /// Virtual time elapsed when the deadlock was found.
         elapsed: Duration,
     },
     /// Virtual time would have passed the configured limit.
+    #[error("virtual time would pass the limit of {limit:?}")]
     TimeLimit {
         /// The configured limit.
         limit: Duration,
     },
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Deadlock { elapsed } => write!(
-                f,
-                "deadlock at virtual time {elapsed:?}: the future is pending, no task can run \
-                 and no timer is pending"
-            ),
-            Self::TimeLimit { limit } => {
-                write!(f, "virtual time would pass the limit of {limit:?}")
-            }
-        }
-    }
-}
-
-impl StdError for Error {}

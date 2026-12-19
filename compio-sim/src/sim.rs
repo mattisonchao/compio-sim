@@ -34,6 +34,10 @@ const DEFAULT_IO_GRACE: Duration = Duration::from_millis(100);
 /// before it reports a livelock.
 const DEFAULT_LIVELOCK_LIMIT: u64 = 5_000_000;
 
+/// How much virtual time a simulation may take, by default, before it fails
+/// with [`Error::TimeLimit`].
+const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(3600);
+
 /// Configures and builds a [`Sim`].
 ///
 /// ```
@@ -72,12 +76,13 @@ impl Default for Builder {
 }
 
 impl Builder {
-    /// A builder with seed 0, the default I/O grace period and no time limit.
+    /// A builder with seed 0 and the default I/O grace period, time limit and
+    /// livelock limit.
     pub fn new() -> Self {
         Self {
             seed: 0,
             io_grace: DEFAULT_IO_GRACE,
-            time_limit: None,
+            time_limit: Some(DEFAULT_TIME_LIMIT),
             livelock_limit: Some(DEFAULT_LIVELOCK_LIMIT),
             wall_clock: SystemTime::UNIX_EPOCH + DEFAULT_WALL_EPOCH,
             escapes: Escapes::default(),
@@ -115,12 +120,21 @@ impl Builder {
     }
 
     /// Fails the simulation with [`Error::TimeLimit`] once virtual time would
-    /// pass `limit`. Off by default.
+    /// pass `limit`. Defaults to an hour; [`no_time_limit`](Self::no_time_limit)
+    /// turns it off.
     ///
-    /// Use it to stop code that keeps a timer going forever, which never
-    /// deadlocks but never finishes either.
+    /// It stops code that keeps a timer going forever, which never deadlocks
+    /// but never finishes either. Raise it for a test that means to run for
+    /// longer.
     pub fn time_limit(&mut self, limit: Duration) -> &mut Self {
         self.time_limit = Some(limit);
+        self
+    }
+
+    /// Lets virtual time run without limit: [`Error::TimeLimit`] never fires.
+    /// A seed stuck in a timer loop then runs forever.
+    pub fn no_time_limit(&mut self) -> &mut Self {
+        self.time_limit = None;
         self
     }
 
@@ -503,7 +517,10 @@ impl Sim {
                 if let Some(limit) = self.time_limit
                     && self.elapsed() + next > limit
                 {
-                    return Err(Error::TimeLimit { limit });
+                    return Err(Error::TimeLimit {
+                        seed: self.seed(),
+                        limit,
+                    });
                 }
                 // The world jumps the clock to the earlier of the two.
                 runtime.poll_with(timer);
@@ -515,7 +532,10 @@ impl Sim {
                     if let Some(limit) = self.time_limit
                         && self.elapsed() + wait > limit
                     {
-                        return Err(Error::TimeLimit { limit });
+                        return Err(Error::TimeLimit {
+                            seed: self.seed(),
+                            limit,
+                        });
                     }
                     self.shared.advance(wait);
                 }
@@ -642,8 +662,13 @@ pub enum Error {
         elapsed: Duration,
     },
     /// Virtual time would have passed the configured limit.
-    #[error("virtual time would pass the limit of {limit:?}")]
+    #[error(
+        "seed {seed}: virtual time would pass the limit of {limit:?}; raise it with \
+         Builder::time_limit or turn it off with Builder::no_time_limit"
+    )]
     TimeLimit {
+        /// The seed of the simulation.
+        seed: u64,
         /// The configured limit.
         limit: Duration,
     },

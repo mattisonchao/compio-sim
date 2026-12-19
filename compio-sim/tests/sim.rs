@@ -21,7 +21,7 @@ fn sim(seed: u64) -> Sim {
 #[test]
 fn hours_of_sleep_take_no_real_time() {
     let real = Instant::now();
-    let mut sim = sim(0);
+    let mut sim = Builder::new().no_time_limit().build().unwrap();
     sim.block_on(async {
         let start = compio::time::Instant::now();
         sleep(Duration::from_secs(10 * 3600)).await;
@@ -174,6 +174,7 @@ fn time_limit_stops_endless_timers() {
     assert_eq!(
         err,
         Error::TimeLimit {
+            seed: 0,
             limit: Duration::from_secs(60)
         }
     );
@@ -409,4 +410,41 @@ fn busy_work_that_lets_time_pass_is_no_livelock() {
         std::task::Poll::Pending
     }))
     .unwrap();
+}
+
+#[test]
+fn the_default_time_limit_is_an_hour_and_names_the_seed() {
+    let endless = async || {
+        let mut ticks = compio::time::interval(Duration::from_secs(1));
+        loop {
+            ticks.tick().await;
+        }
+    };
+    let mut sim = Builder::new().seed(7).build().unwrap();
+    let err = sim.block_on(endless()).unwrap_err();
+    let hour = Duration::from_secs(3600);
+    assert_eq!(
+        err,
+        Error::TimeLimit {
+            seed: 7,
+            limit: hour
+        }
+    );
+    assert!(sim.elapsed() <= hour);
+    let message = err.to_string();
+    assert!(message.contains("seed 7"), "{message}");
+    assert!(message.contains(&format!("{hour:?}")), "{message}");
+
+    // An hour exactly is within the limit.
+    let mut sim = Builder::new().build().unwrap();
+    sim.block_on(async { compio::time::sleep(hour).await })
+        .unwrap();
+}
+
+#[test]
+fn no_time_limit_lets_time_run_past_an_hour() {
+    let mut sim = Builder::new().no_time_limit().build().unwrap();
+    sim.block_on(async { compio::time::sleep(Duration::from_secs(24 * 3600)).await })
+        .unwrap();
+    assert_eq!(sim.elapsed(), Duration::from_secs(24 * 3600));
 }

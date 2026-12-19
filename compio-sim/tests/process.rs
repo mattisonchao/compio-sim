@@ -14,6 +14,15 @@ fn sim(seed: u64) -> Sim {
     Builder::new().seed(seed).build().unwrap()
 }
 
+/// A simulation that may run past the default limit of an hour.
+fn long_sim(seed: u64) -> Sim {
+    Builder::new()
+        .seed(seed)
+        .time_limit(Duration::from_secs(3 * 3600))
+        .build()
+        .unwrap()
+}
+
 /// Sets a flag when dropped.
 struct DropFlag(Rc<Cell<bool>>);
 
@@ -60,7 +69,8 @@ fn tasks_belong_to_their_process() {
 #[test]
 fn kill_drops_every_task_of_the_process() {
     for seed in 0..8 {
-        let mut sim = sim(seed);
+        // The run waits two hours to see that nothing of the killed process wakes.
+        let mut sim = long_sim(seed);
         sim.block_on(async {
             let dropped = Rc::new(Cell::new(false));
             let woke = Rc::new(Cell::new(false));
@@ -284,7 +294,7 @@ type CoreLog = Rc<RefCell<Vec<(Option<usize>, u32)>>>;
 #[test]
 fn cores_run_together_and_die_together() {
     for seed in 0..4 {
-        let mut sim = sim(seed);
+        let mut sim = long_sim(seed);
         sim.block_on(async {
             assert_eq!(compio_sim::core_index(), None);
             let seen: CoreLog = Rc::default();

@@ -31,7 +31,7 @@
 
 use std::{any::Any, future::Future, rc::Rc};
 
-use compio::runtime::{JoinError, Runtime, TaskTag};
+use compio::runtime::{JoinError, Runtime, RuntimeBuilder, TaskTag};
 
 use crate::{
     cluster::{self, Main},
@@ -110,17 +110,18 @@ where
 /// task if it belongs to `process`. Whoever awaits one of them gets
 /// [`JoinError::Cancelled`].
 pub fn kill(process: Process) {
-    let tag = context::with(|shared| {
+    let killed = context::with(|shared| {
         let mut cluster = shared.cluster.borrow_mut();
         let state = cluster.process_mut(process);
         if !state.alive {
             return None;
         }
         state.alive = false;
-        Some(cluster::tag(process, state.incarnation))
+        let runtime = state.runtime.clone().expect("a live process has a runtime");
+        Some((runtime, cluster::tag(process, state.incarnation)))
     });
-    if let Some(tag) = tag {
-        Runtime::with_current(|rt| rt.cancel_tagged(tag));
+    if let Some((runtime, tag)) = killed {
+        runtime.cancel_tagged(tag);
     }
 }
 
@@ -154,7 +155,8 @@ pub fn current() -> Option<Process> {
 
 /// Boots a new incarnation of a process that is down.
 pub(crate) fn boot(process: Process) {
-    let (tag, main) = context::with(|shared| {
+    let (tag, main, runtime) = context::with(|shared| {
+        let runtime = runtime_of(shared, process);
         let mut cluster = shared.cluster.borrow_mut();
         let state = cluster.process_mut(process);
         debug_assert!(!state.alive);
@@ -164,21 +166,50 @@ pub(crate) fn boot(process: Process) {
             "process restarted too often"
         );
         state.alive = true;
-        (cluster::tag(process, state.incarnation), state.main.clone())
+        (
+            cluster::tag(process, state.incarnation),
+            state.main.clone(),
+            runtime,
+        )
     });
 
-    Runtime::with_current(|rt| {
-        let task = rt.with_tag(tag, || compio::runtime::spawn(main()));
-        // The watcher belongs to no process, so that it outlives a crash.
-        rt.with_tag(TaskTag::NONE, || {
-            compio::runtime::spawn(async move {
-                if let Err(JoinError::Panicked(payload)) = task.await {
-                    context::with(|shared| shared.fail(payload));
-                }
-            })
+    context::with(|shared| {
+        shared.as_active(Some(process), || {
+            runtime.enter(|| boot_on(&runtime, tag, main))
         })
-        .detach();
     });
+}
+
+fn boot_on(rt: &Runtime, tag: TaskTag, main: Main) {
+    let task = rt.with_tag(tag, || compio::runtime::spawn(main()));
+    // The watcher belongs to no process, so that it outlives a crash.
+    rt.with_tag(TaskTag::NONE, || {
+        compio::runtime::spawn(async move {
+            if let Err(JoinError::Panicked(payload)) = task.await {
+                context::with(|shared| shared.fail(payload));
+            }
+        })
+    })
+    .detach();
+}
+
+/// The runtime of `process`, built at its first boot.
+fn runtime_of(shared: &crate::context::Shared, process: Process) -> Runtime {
+    if let Some(runtime) = &shared.cluster.borrow().process(process).runtime {
+        return runtime.clone();
+    }
+    let mut builder = RuntimeBuilder::new();
+    // One poll per tick, so that the run loop can interleave processes at
+    // every await.
+    builder.clock(shared.clock.clone()).max_polls_per_tick(1);
+    if let Some(factory) = shared.scheduling.factory() {
+        builder.scheduler(factory);
+    }
+    let runtime = builder
+        .build()
+        .expect("compio-sim: cannot build the runtime of a process");
+    shared.cluster.borrow_mut().process_mut(process).runtime = Some(runtime.clone());
+    runtime
 }
 
 /// The first panic of a process, kept for the simulation to resume.

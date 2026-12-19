@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     future::Future,
     io,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
@@ -16,7 +17,9 @@ use compio::runtime::{Runtime, RuntimeBuilder};
 
 #[cfg(compio_sim)]
 use crate::world::{self, World};
-use crate::{Scheduling, clock::VirtualClock, context, context::Shared, trace::Trace};
+use crate::{
+    Scheduling, clock::VirtualClock, context, context::Shared, process::Process, rand, trace::Trace,
+};
 
 /// How long, in real time, an idle simulation waits for real I/O by default.
 const DEFAULT_IO_GRACE: Duration = Duration::from_millis(100);
@@ -115,7 +118,7 @@ impl Builder {
     /// disks, which compio uses while the simulation runs.
     pub fn build(&self) -> io::Result<Sim> {
         let clock = Arc::new(VirtualClock::new());
-        let shared = Rc::new(Shared::new(self.seed, clock.clone()));
+        let shared = Rc::new(Shared::new(self.seed, clock.clone(), self.scheduling));
         #[cfg(compio_sim)]
         let (world, context) = {
             let config = world::Config {
@@ -143,6 +146,7 @@ impl Builder {
             shared,
             io_grace: self.io_grace,
             time_limit: self.time_limit,
+            last_ticked: Cell::new(0),
             #[cfg(compio_sim)]
             world,
             #[cfg(compio_sim)]
@@ -176,6 +180,8 @@ pub struct Sim {
     #[cfg_attr(compio_sim, allow(dead_code))]
     io_grace: Duration,
     time_limit: Option<Duration>,
+    // The runtime the run loop ticked last, for turns under `Fifo`.
+    last_ticked: Cell<usize>,
     #[cfg(compio_sim)]
     world: Rc<World>,
     #[cfg(compio_sim)]
@@ -257,7 +263,10 @@ impl Sim {
         match result {
             Ok(result) => result,
             Err(payload) => {
-                // Drop the remaining tasks now that the unwind is over.
+                // Drop the remaining tasks now that the unwind is over: the
+                // processes', then the root's.
+                let processes = self.shared.cluster.borrow_mut().take_runtimes();
+                drop(processes);
                 drop(self.runtime.take());
                 resume_unwind(payload)
             }
@@ -277,24 +286,37 @@ impl Sim {
             if root.woken.swap(false, Ordering::AcqRel)
                 && let Poll::Ready(output) = future.as_mut().poll(&mut cx)
             {
-                self.run(runtime);
+                self.run(None, runtime);
                 return Ok(output);
             }
-            if self.run(runtime) || root.is_woken() {
+            let runtimes = self.runtimes(runtime);
+            if self.step(&runtimes) || root.is_woken() {
                 continue;
             }
-            // Pick up finished I/O, expired timers and deferred wakes, and run
-            // whatever they woke.
-            runtime.poll_with(Some(Duration::ZERO));
-            if self.run(runtime) || root.is_woken() {
+            // Nothing is queued. Pick up finished I/O, expired timers,
+            // deferred and cross-thread wakes in every runtime.
+            for (process, rt) in &runtimes {
+                self.shared
+                    .as_active(*process, || rt.poll_with(Some(Duration::ZERO)));
+            }
+            if Self::any_scheduled(&runtimes) || root.is_woken() {
+                continue;
+            }
+            for (process, rt) in &runtimes {
+                self.run(*process, rt);
+            }
+            if Self::any_scheduled(&runtimes) || root.is_woken() {
                 continue;
             }
 
             // No task is queued: only a timer or a world event can make
-            // progress. The world jumps the clock to the earlier of the two.
+            // progress.
+            let timer = runtimes
+                .iter()
+                .filter_map(|(_, rt)| rt.current_timeout())
+                .min();
             #[cfg(compio_sim)]
             {
-                let timer = runtime.current_timeout();
                 if timer == Some(Duration::ZERO) {
                     continue;
                 }
@@ -305,12 +327,17 @@ impl Sim {
                         None => {
                             // `run` only reports whether tasks are still
                             // queued, so the tasks it last ran may have
-                            // submitted ops the driver has not offered to the
-                            // world yet. Poll once more without a timeout: the
-                            // driver asks the world to wait only when it has
-                            // nothing to do.
-                            runtime.poll_with(None);
-                            if self.world.driver_was_busy() || runtime.run() || root.is_woken() {
+                            // submitted ops the drivers have not offered to
+                            // the world yet. Poll once more without a
+                            // timeout: a driver asks the world to wait only
+                            // when it has nothing to do.
+                            for (process, rt) in &runtimes {
+                                self.shared.as_active(*process, || rt.poll_with(None));
+                            }
+                            if self.world.driver_was_busy()
+                                || Self::any_scheduled(&runtimes)
+                                || root.is_woken()
+                            {
                                 continue;
                             }
                             return Err(Error::Deadlock {
@@ -324,10 +351,11 @@ impl Sim {
                 {
                     return Err(Error::TimeLimit { limit });
                 }
+                // The world jumps the clock to the earlier of the two.
                 runtime.poll_with(timer);
             }
             #[cfg(not(compio_sim))]
-            match runtime.current_timeout() {
+            match timer {
                 Some(Duration::ZERO) => {}
                 Some(wait) => {
                     if let Some(limit) = self.time_limit
@@ -338,7 +366,7 @@ impl Sim {
                     self.shared.advance(wait);
                 }
                 None => {
-                    if !self.wait_for_io(runtime) {
+                    if !self.wait_for_io(&runtimes) {
                         return Err(Error::Deadlock {
                             elapsed: self.elapsed(),
                         });
@@ -348,29 +376,86 @@ impl Sim {
         }
     }
 
-    /// Runs a batch of tasks and returns whether more are queued. Resumes the
-    /// panic of a process, if one panicked.
-    fn run(&self, runtime: &Runtime) -> bool {
-        let more = runtime.run();
+    /// The root runtime, then the runtime of every process that has booted.
+    fn runtimes(&self, root: &Runtime) -> Vec<(Option<Process>, Runtime)> {
+        let mut runtimes = vec![(None, root.clone())];
+        runtimes.extend(
+            self.shared
+                .cluster
+                .borrow()
+                .runtimes()
+                .into_iter()
+                .map(|(p, rt)| (Some(p), rt)),
+        );
+        runtimes
+    }
+
+    fn any_scheduled(runtimes: &[(Option<Process>, Runtime)]) -> bool {
+        runtimes.iter().any(|(_, rt)| rt.has_scheduled_tasks())
+    }
+
+    /// Runs one tick of a runtime that has tasks queued, and returns whether
+    /// there was one. With several, the choice follows the scheduling: drawn
+    /// from the seed, or in turn.
+    fn step(&self, runtimes: &[(Option<Process>, Runtime)]) -> bool {
+        let ready: Vec<_> = runtimes
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, rt))| rt.has_scheduled_tasks())
+            .map(|(i, _)| i)
+            .collect();
+        let index = match ready.len() {
+            0 => return false,
+            1 => ready[0],
+            n => match self.shared.scheduling {
+                Scheduling::Random => ready[rand::below(n as u64) as usize],
+                Scheduling::Fifo => {
+                    let last = self.last_ticked.get();
+                    ready
+                        .iter()
+                        .copied()
+                        .find(|&i| i > last)
+                        .unwrap_or(ready[0])
+                }
+            },
+        };
+        self.last_ticked.set(index);
+        let (process, rt) = &runtimes[index];
+        self.run(*process, rt);
+        true
+    }
+
+    /// Runs a tick of `runtime` on behalf of `process`, and returns whether
+    /// tasks are still queued. Resumes the panic of a process, if one
+    /// panicked.
+    fn run(&self, process: Option<Process>, runtime: &Runtime) -> bool {
+        let more = self
+            .shared
+            .as_active(process, || runtime.enter(|| runtime.run()));
         if let Some(payload) = self.shared.take_panic() {
             resume_unwind(payload);
         }
         more
     }
 
-    /// Waits up to the grace period for real I/O and reports whether anything
-    /// arrived.
+    /// Waits up to the grace period for real I/O in any runtime and reports
+    /// whether anything arrived.
     #[cfg(not(compio_sim))]
-    fn wait_for_io(&self, runtime: &Runtime) -> bool {
+    fn wait_for_io(&self, runtimes: &[(Option<Process>, Runtime)]) -> bool {
         use std::time::Instant;
 
         if self.io_grace.is_zero() {
             return false;
         }
-        let start = Instant::now();
-        runtime.poll_with(Some(self.io_grace));
-        // The driver returns early only when something completed or woke it.
-        start.elapsed() < self.io_grace
+        // Each runtime waits for its share of the grace period. A driver
+        // returns early only when something completed or woke it.
+        let share = self.io_grace / runtimes.len() as u32;
+        runtimes.iter().any(|(process, rt)| {
+            let start = Instant::now();
+            self.shared
+                .as_active(*process, || rt.poll_with(Some(share)));
+            start.elapsed() < share
+        })
     }
 }
 

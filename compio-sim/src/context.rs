@@ -1,11 +1,17 @@
 //! The simulation running on this thread, for the free functions.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use crate::{
+    Scheduling,
     clock::VirtualClock,
     cluster::Cluster,
-    process::Panic,
+    process::{Panic, Process},
     rand::Rng,
     trace::{Event, Trace},
 };
@@ -20,12 +26,15 @@ pub(crate) struct Shared {
     #[cfg(compio_sim)]
     world: RefCell<std::rc::Weak<crate::world::World>>,
     pub(crate) cluster: RefCell<Cluster>,
+    pub(crate) scheduling: Scheduling,
+    // The process whose runtime the run loop is driving, if any.
+    active: Cell<Option<Process>>,
     // The first panic of a process, until the simulation resumes it.
     panic: RefCell<Option<Panic>>,
 }
 
 impl Shared {
-    pub(crate) fn new(seed: u64, clock: Arc<VirtualClock>) -> Self {
+    pub(crate) fn new(seed: u64, clock: Arc<VirtualClock>, scheduling: Scheduling) -> Self {
         Self {
             seed,
             clock,
@@ -34,6 +43,8 @@ impl Shared {
             #[cfg(compio_sim)]
             world: RefCell::new(std::rc::Weak::new()),
             cluster: RefCell::default(),
+            scheduling,
+            active: Cell::new(None),
             panic: RefCell::default(),
         }
     }
@@ -68,6 +79,20 @@ impl Shared {
             .borrow()
             .upgrade()
             .expect("compio-sim: the simulation has no world")
+    }
+
+    /// Runs `f` on behalf of `process`.
+    pub(crate) fn as_active<T>(&self, process: Option<Process>, f: impl FnOnce() -> T) -> T {
+        struct Restore<'a>(&'a Cell<Option<Process>>, Option<Process>);
+
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+
+        let _restore = Restore(&self.active, self.active.replace(process));
+        f()
     }
 
     /// Records a panic that must fail the simulation; only the first is kept.

@@ -190,3 +190,90 @@ fn process_functions_need_a_simulation() {
     let result = catch_unwind(process::current);
     assert!(result.is_err());
 }
+
+/// Lets every other runnable task run before this one runs again.
+async fn yield_now() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            std::task::Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
+/// Three processes take three steps each; returns the order of the steps.
+fn process_interleaving(seed: u64) -> Vec<(u32, u32)> {
+    let mut sim = sim(seed);
+    sim.block_on(async {
+        let order = Rc::new(RefCell::new(Vec::new()));
+        for p in 0..3 {
+            let order = order.clone();
+            process::spawn(format!("p{p}"), move || {
+                let order = order.clone();
+                async move {
+                    for step in 0..3 {
+                        order.borrow_mut().push((p, step));
+                        yield_now().await;
+                    }
+                }
+            });
+        }
+        sleep(Duration::from_secs(1)).await;
+        order.take()
+    })
+    .unwrap()
+}
+
+#[test]
+fn processes_interleave_by_the_seed() {
+    let orders: std::collections::BTreeSet<_> = (0..16).map(process_interleaving).collect();
+    assert!(orders.len() > 4, "only {} interleavings", orders.len());
+    for seed in 0..4 {
+        assert_eq!(process_interleaving(seed), process_interleaving(seed));
+    }
+}
+
+#[test]
+fn the_root_can_wake_a_process() {
+    let mut sim = sim(0);
+    sim.block_on(async {
+        let slot: Rc<RefCell<(Option<u32>, Option<std::task::Waker>)>> = Rc::default();
+        let got = Rc::new(Cell::new(None));
+        {
+            let (slot, got) = (slot.clone(), got.clone());
+            process::spawn("waiter", move || {
+                let (slot, got) = (slot.clone(), got.clone());
+                async move {
+                    let value = std::future::poll_fn(|cx| {
+                        let mut slot = slot.borrow_mut();
+                        match slot.0.take() {
+                            Some(v) => std::task::Poll::Ready(v),
+                            None => {
+                                slot.1 = Some(cx.waker().clone());
+                                std::task::Poll::Pending
+                            }
+                        }
+                    })
+                    .await;
+                    got.set(Some(value));
+                }
+            });
+        }
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(got.get(), None);
+        let waker = {
+            let mut slot = slot.borrow_mut();
+            slot.0 = Some(42);
+            slot.1.take().unwrap()
+        };
+        waker.wake();
+        sleep(Duration::from_millis(1)).await;
+        assert_eq!(got.get(), Some(42));
+    })
+    .unwrap();
+}

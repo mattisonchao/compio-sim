@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
 };
 
-use compio::runtime::TaskTag;
+use compio::runtime::{Runtime, TaskTag};
 
 use crate::{
     machine::{Datacenter, Machine},
@@ -50,6 +50,9 @@ pub(crate) struct ProcessState {
     /// makes a tag that is never reused.
     pub(crate) incarnation: u32,
     pub(crate) alive: bool,
+    /// Runs the tasks of every incarnation, made at the first boot. A kill
+    /// empties it but keeps it: other runtimes may hold wakers into it.
+    pub(crate) runtime: Option<Runtime>,
 }
 
 impl fmt::Debug for Cluster {
@@ -126,8 +129,26 @@ impl Cluster {
             main,
             incarnation: 0,
             alive: false,
+            runtime: None,
         });
         id
+    }
+
+    /// The runtime of every process that has booted, in process order.
+    pub(crate) fn runtimes(&self) -> Vec<(Process, Runtime)> {
+        self.processes
+            .iter()
+            .enumerate()
+            .filter_map(|(id, p)| Some((Process(id as u32), p.runtime.clone()?)))
+            .collect()
+    }
+
+    /// Takes every process runtime out, to drop them.
+    pub(crate) fn take_runtimes(&mut self) -> Vec<Runtime> {
+        self.processes
+            .iter_mut()
+            .filter_map(|p| p.runtime.take())
+            .collect()
     }
 
     pub(crate) fn machines_of(&self, datacenter: Datacenter) -> Vec<Machine> {

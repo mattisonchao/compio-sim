@@ -1,0 +1,177 @@
+//! Escapes through real-file I/O, path calls and locks, with
+//! `--cfg compio_sim` on Linux.
+#![cfg(all(compio_sim, target_os = "linux"))]
+// `fcntl` locks have no safe wrapper.
+#![allow(unsafe_code)]
+
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    os::fd::AsRawFd,
+    path::PathBuf,
+};
+
+use compio_sim::{Builder, Error, Escapes, Sim};
+
+fn sim(escapes: Escapes) -> Sim {
+    Builder::new().escapes(escapes).build().unwrap()
+}
+
+/// A real directory of this test's own, made outside any simulation.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("compio-sim-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("file"), b"contents").unwrap();
+    dir
+}
+
+fn escape_of<T: std::fmt::Debug>(result: Result<T, Error>) -> &'static str {
+    match result {
+        Err(Error::Escape(escape)) => escape.call,
+        other => panic!("expected an escape, got {other:?}"),
+    }
+}
+
+#[test]
+fn reading_a_file_opened_inside_is_an_escape() {
+    let file = scratch("read-inside").join("file");
+    let result = sim(Escapes::fail().allow("open")).block_on(async move {
+        // A plain read: `read_to_string` would first ask for the size (`stat`).
+        let mut buf = [0; 8];
+        File::open(&file).unwrap().read(&mut buf).map(drop)
+    });
+    assert_eq!(escape_of(result), "read");
+}
+
+#[test]
+fn writing_a_file_opened_inside_is_an_escape() {
+    let file = scratch("write-inside").join("file");
+    let result = sim(Escapes::fail().allow("open"))
+        .block_on(async move { File::create(&file).unwrap().write_all(b"x") });
+    assert_eq!(escape_of(result), "write");
+}
+
+#[test]
+fn allowed_reads_and_writes_reach_the_kernel() {
+    let file = scratch("allowed-io").join("file");
+    let escapes = Escapes::fail()
+        .allow("open")
+        .allow("stat")
+        .allow("read")
+        .allow("write");
+    let contents = sim(escapes)
+        .block_on(async move {
+            File::create(&file).unwrap().write_all(b"new").unwrap();
+            fs::read(&file).unwrap()
+        })
+        .unwrap();
+    assert_eq!(contents, b"new");
+}
+
+#[test]
+fn files_opened_outside_can_be_used_inside() {
+    let path = scratch("opened-outside").join("file");
+    let mut file = File::open(&path).unwrap();
+    let mut sim = sim(Escapes::fail());
+    let contents = sim
+        .block_on(async move {
+            let mut buf = String::new();
+            file.read_to_string(&mut buf).unwrap();
+            buf
+        })
+        .unwrap();
+    assert_eq!(contents, "contents");
+}
+
+#[test]
+fn a_closed_fd_is_forgotten() {
+    let path = scratch("closed").join("file");
+    let inside = path.clone();
+    sim(Escapes::fail().allow("open"))
+        .block_on(async move { drop(File::open(&inside).unwrap()) })
+        .unwrap();
+    // Likely the same fd number, now opened outside.
+    let mut file = File::open(&path).unwrap();
+    sim(Escapes::fail())
+        .block_on(async move {
+            let mut buf = Vec::new();
+            file.read_to_end(&mut buf).unwrap();
+        })
+        .unwrap();
+}
+
+#[test]
+fn stdout_and_stderr_are_not_escapes() {
+    sim(Escapes::fail())
+        .block_on(async {
+            println!("to stdout");
+            eprintln!("to stderr");
+        })
+        .unwrap();
+}
+
+#[test]
+fn path_calls_are_escapes() {
+    let dir = scratch("paths");
+    let cases: [(&str, Box<dyn Fn(PathBuf) + Send>); 4] = [
+        ("stat", Box::new(|d| drop(fs::metadata(d.join("file"))))),
+        ("mkdir", Box::new(|d| drop(fs::create_dir(d.join("new"))))),
+        (
+            "unlink",
+            Box::new(|d| drop(fs::remove_file(d.join("file")))),
+        ),
+        (
+            "rename",
+            Box::new(|d| drop(fs::rename(d.join("file"), d.join("moved")))),
+        ),
+    ];
+    for (call, body) in cases {
+        let dir = dir.clone();
+        let result = sim(Escapes::fail()).block_on(async move { body(dir) });
+        assert_eq!(escape_of(result), call);
+    }
+    // Denied, so nothing changed on the real disk.
+    assert!(dir.join("file").exists());
+    assert!(!dir.join("new").exists());
+}
+
+#[test]
+fn file_locks_are_escapes() {
+    let file = File::open(scratch("flock").join("file")).unwrap();
+    let result = sim(Escapes::fail()).block_on(async move { file.lock_shared() });
+    assert_eq!(escape_of(result), "lock");
+
+    let file = File::open(scratch("fcntl").join("file")).unwrap();
+    let result = sim(Escapes::fail()).block_on(async move {
+        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+        lock.l_type = libc::F_RDLCK as _;
+        lock.l_whence = libc::SEEK_SET as _;
+        // SAFETY: a valid fd and a valid `flock`.
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) }
+    });
+    assert_eq!(escape_of(result), "lock");
+}
+
+#[test]
+fn other_fcntl_commands_are_not_escapes() {
+    let file = File::open(scratch("fcntl-flags").join("file")).unwrap();
+    sim(Escapes::fail())
+        .block_on(async move {
+            // SAFETY: a valid fd.
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+            assert!(flags >= 0);
+        })
+        .unwrap();
+}
+
+#[test]
+fn warnings_let_path_calls_through() {
+    let dir = scratch("warn");
+    sim(Escapes::warn())
+        .block_on(async move {
+            assert!(fs::metadata(dir.join("file")).is_ok());
+            fs::create_dir(dir.join("new")).unwrap();
+        })
+        .unwrap();
+}

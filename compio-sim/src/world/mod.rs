@@ -9,6 +9,7 @@
 //! Latencies come from a random stream of their own, derived from the seed,
 //! so the same seed delivers the same bytes at the same virtual instants.
 
+mod cmsg;
 pub(crate) mod disk;
 pub(crate) mod fs;
 mod net;
@@ -442,12 +443,12 @@ impl SimWorld for World {
         _: &mut OpCx<'_>,
         h: SimHandle,
         bufs: &[IoSlice<'_>],
-        _: &[u8],
+        control: &[u8],
         addr: Option<&SockAddr>,
         _: SendFlags,
     ) -> Poll<io::Result<usize>> {
         let data: Vec<u8> = bufs.iter().flat_map(|b| b.iter().copied()).collect();
-        Poll::Ready(self.with_state(|st| net::send(st, h, data, addr)))
+        Poll::Ready(self.with_state(|st| net::send(st, h, data, control, addr)))
     }
 
     fn recv_msg(
@@ -455,10 +456,10 @@ impl SimWorld for World {
         cx: &mut OpCx<'_>,
         h: SimHandle,
         bufs: &mut [&mut [u8]],
-        _: &mut [u8],
+        control: &mut [u8],
         flags: RecvFlags,
     ) -> Poll<io::Result<RecvMeta>> {
-        self.with_state(|st| net::recv(st, cx, h, bufs, flags))
+        self.with_state(|st| net::recv(st, cx, h, bufs, control, flags))
     }
 
     fn open(

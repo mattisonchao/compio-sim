@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-compio = { workspace = true, features = ["runtime", "net", "fs", "time"] }
+compio = { workspace = true, features = ["runtime", "net", "fs", "time", "io-ancillary"] }
 
 # The simulated backend, used with `--cfg compio_sim`.
 [target.'cfg(compio_sim)'.dependencies]

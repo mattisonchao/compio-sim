@@ -2,7 +2,12 @@
 
 use std::{io::ErrorKind, net::Ipv4Addr, time::Duration};
 
-use compio::{BufResult, net::UdpSocket, time::timeout};
+use compio::{
+    BufResult,
+    io::ancillary::{AncillaryBuf, AncillaryIter},
+    net::UdpSocket,
+    time::timeout,
+};
 use compio_sim_conformance::conformance;
 
 const ANY_LOCAL: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 0);
@@ -119,5 +124,38 @@ conformance! {
             .await
             .expect("recv timed out");
         assert_eq!(res.0.unwrap_err().kind(), ErrorKind::ConnectionRefused);
+    }
+
+    /// Pins: with IP_PKTINFO and IP_RECVTOS on, recvmsg reports the datagram's destination address and the sender's TOS byte.
+    async fn pktinfo_and_tos_control_messages() {
+        let (a, b) = (bound().await, bound().await);
+        // SAFETY: each option takes an `int`.
+        #[allow(unsafe_code)]
+        unsafe {
+            b.set_socket_option(libc::IPPROTO_IP, libc::IP_PKTINFO, &1i32).unwrap();
+            b.set_socket_option(libc::IPPROTO_IP, libc::IP_RECVTOS, &1i32).unwrap();
+            // ECT(0) in the ECN bits.
+            a.set_socket_option(libc::IPPROTO_IP, libc::IP_TOS, &2i32).unwrap();
+        }
+        a.send_to(b"x".to_vec(), b.local_addr().unwrap()).await.0.unwrap();
+        let BufResult(res, (_, control)) =
+            b.recv_msg(Vec::with_capacity(8), AncillaryBuf::<128>::new()).await;
+        let (n, _, from, _) = res.unwrap();
+        assert_eq!((n, from), (1, a.local_addr().unwrap()));
+        let (mut dest, mut tos) = (None, None);
+        // SAFETY: `control` holds what recvmsg wrote.
+        #[allow(unsafe_code)]
+        for cmsg in unsafe { AncillaryIter::new(&control) } {
+            match (cmsg.level(), cmsg.ty()) {
+                (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
+                    let info = cmsg.data::<libc::in_pktinfo>().unwrap();
+                    dest = Some(Ipv4Addr::from(info.ipi_addr.s_addr.to_ne_bytes()));
+                }
+                (libc::IPPROTO_IP, libc::IP_TOS) => tos = Some(cmsg.data::<u8>().unwrap()),
+                other => panic!("unexpected control message {other:?}"),
+            }
+        }
+        assert_eq!(dest, Some(Ipv4Addr::LOCALHOST));
+        assert_eq!(tos, Some(2));
     }
 }

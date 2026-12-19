@@ -1,0 +1,992 @@
+//! The simulated network: TCP and Unix streams, UDP datagrams and a name
+//! registry.
+//!
+//! One host for now: every socket shares one address space, and a connection
+//! is a pair of sockets that pass packets with a random one-way delay. A
+//! stream keeps its bytes in order; datagrams may overtake each other.
+//!
+//! TODO(faults): loss, duplication, partitions and clogging hook in at
+//! `transmit`.
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr},
+    path::PathBuf,
+    task::{Poll, Waker},
+    time::Duration,
+};
+
+use compio::driver::{
+    op::{RecvFlags, ReturnFlags},
+    sim::{OpCx, OpId, RecvMeta, SimHandle},
+};
+use socket2::SockAddr;
+
+use super::{Event, Object, State, errno};
+
+const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 32768..=60999;
+
+/// The address of an IPv4 or IPv6 socket that is not bound to one, as seen by
+/// its peers.
+const HOST_V4: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
+const HOST_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Addr {
+    Inet(SocketAddr),
+    /// A Unix socket path; `None` is an unnamed socket.
+    Unix(Option<PathBuf>),
+}
+
+impl Addr {
+    fn from_sock(addr: &SockAddr) -> io::Result<Self> {
+        if let Some(a) = addr.as_socket() {
+            Ok(Self::Inet(a))
+        } else if addr.is_unix() {
+            Ok(Self::Unix(addr.as_pathname().map(PathBuf::from)))
+        } else {
+            Err(errno(libc::EAFNOSUPPORT))
+        }
+    }
+
+    fn to_sock(&self) -> SockAddr {
+        match self {
+            Self::Inet(a) => SockAddr::from(*a),
+            Self::Unix(Some(p)) => SockAddr::unix(p).expect("valid unix path"),
+            Self::Unix(None) => unnamed_unix(),
+        }
+    }
+}
+
+fn unnamed_unix() -> SockAddr {
+    // An unnamed Unix address is just the family field.
+    // SAFETY: an all-zero storage with the family set and the length of the
+    // family field is a valid unnamed `sockaddr_un`.
+    #[allow(unsafe_code)]
+    unsafe {
+        let mut storage = socket2::SockAddrStorage::zeroed();
+        storage.view_as::<libc::sockaddr_un>().sun_family = libc::AF_UNIX as libc::sa_family_t;
+        SockAddr::new(
+            storage,
+            std::mem::size_of::<libc::sa_family_t>() as libc::socklen_t,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Stream,
+    Dgram,
+}
+
+/// A socket object of the world.
+pub(crate) struct Socket {
+    family: i32,
+    kind: Kind,
+    protocol: i32,
+    local: Option<Addr>,
+    peer: Option<Addr>,
+    options: BTreeMap<(i32, i32), Vec<u8>>,
+    state: SocketState,
+}
+
+enum SocketState {
+    Idle,
+    Listening {
+        queue: VecDeque<(SimHandle, Addr)>,
+        waker: Option<Waker>,
+    },
+    Connecting {
+        op: OpId,
+        waker: Waker,
+        result: Option<io::Error>,
+    },
+    Stream(Stream),
+    Dgram(Dgram),
+}
+
+#[derive(Default)]
+struct Stream {
+    peer: Option<SimHandle>,
+    inbox: VecDeque<u8>,
+    reader: Option<Waker>,
+    // The peer sent FIN: reads return 0 once the inbox is empty.
+    eof: bool,
+    // The peer closed its socket (not just its write half).
+    peer_closed: bool,
+    // A RST arrived: the next read fails, writes fail.
+    reset: bool,
+    reset_reported: bool,
+    read_shut: bool,
+    write_shut: bool,
+    // When the last packet towards the peer arrives, so that bytes stay in
+    // order.
+    last_arrival: Duration,
+    // The handshake finished and the connect op has not seen it yet.
+    connect_pending: bool,
+}
+
+#[derive(Default)]
+struct Dgram {
+    inbox: VecDeque<(Vec<u8>, Addr)>,
+    reader: Option<Waker>,
+    error: Option<i32>,
+}
+
+impl Socket {
+    pub(crate) fn new(domain: i32, ty: i32, protocol: i32) -> io::Result<Self> {
+        if ![libc::AF_INET, libc::AF_INET6, libc::AF_UNIX].contains(&domain) {
+            return Err(errno(libc::EAFNOSUPPORT));
+        }
+        let kind = match ty & !(libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) {
+            libc::SOCK_STREAM => Kind::Stream,
+            libc::SOCK_DGRAM => Kind::Dgram,
+            _ => return Err(errno(libc::ESOCKTNOSUPPORT)),
+        };
+        let protocol = match (protocol, kind, domain) {
+            (0, _, libc::AF_UNIX) => 0,
+            (0, Kind::Stream, _) => libc::IPPROTO_TCP,
+            (0, Kind::Dgram, _) => libc::IPPROTO_UDP,
+            (p, ..) => p,
+        };
+        Ok(Self {
+            family: domain,
+            kind,
+            protocol,
+            local: None,
+            peer: None,
+            options: BTreeMap::new(),
+            state: match kind {
+                Kind::Stream => SocketState::Idle,
+                Kind::Dgram => SocketState::Dgram(Dgram::default()),
+            },
+        })
+    }
+
+    fn is_unix(&self) -> bool {
+        self.family == libc::AF_UNIX
+    }
+
+    fn unspecified(&self) -> Addr {
+        match self.family {
+            libc::AF_INET6 => Addr::Inet(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))),
+            libc::AF_UNIX => Addr::Unix(None),
+            _ => Addr::Inet(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))),
+        }
+    }
+
+    pub(crate) fn local_addr(&self) -> SockAddr {
+        self.local
+            .clone()
+            .unwrap_or_else(|| self.unspecified())
+            .to_sock()
+    }
+
+    pub(crate) fn peer_addr(&self) -> io::Result<SockAddr> {
+        match (&self.peer, &self.state) {
+            (Some(peer), SocketState::Stream(_) | SocketState::Dgram(_)) => Ok(peer.to_sock()),
+            _ => Err(errno(libc::ENOTCONN)),
+        }
+    }
+
+    pub(crate) fn getsockopt(&self, level: i32, name: i32, buf: &mut [u8]) -> io::Result<usize> {
+        let int = |v: i32| v.to_ne_bytes().to_vec();
+        let value = match (level, name) {
+            (libc::SOL_SOCKET, libc::SO_TYPE) => int(match self.kind {
+                Kind::Stream => libc::SOCK_STREAM,
+                Kind::Dgram => libc::SOCK_DGRAM,
+            }),
+            (libc::SOL_SOCKET, libc::SO_PROTOCOL) => int(self.protocol),
+            (libc::SOL_SOCKET, libc::SO_DOMAIN) => int(self.family),
+            (libc::SOL_SOCKET, libc::SO_ERROR) => match &self.state {
+                SocketState::Dgram(d) => int(d.error.unwrap_or(0)),
+                _ => int(0),
+            },
+            // compio-net reads a successful get as GSO support: one datagram
+            // per send instead.
+            (libc::SOL_UDP, libc::UDP_SEGMENT | libc::UDP_GRO) => {
+                return Err(errno(libc::ENOPROTOOPT));
+            }
+            key => match self.options.get(&key) {
+                Some(v) => v.clone(),
+                None => default_option(key).ok_or_else(|| errno(libc::ENOPROTOOPT))?,
+            },
+        };
+        let n = value.len().min(buf.len());
+        buf[..n].copy_from_slice(&value[..n]);
+        Ok(n)
+    }
+
+    pub(crate) fn setsockopt(&mut self, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
+        if (level, name) == (libc::SOL_UDP, libc::UDP_GRO)
+            || (level, name) == (libc::SOL_UDP, libc::UDP_SEGMENT)
+        {
+            return Err(errno(libc::ENOPROTOOPT));
+        }
+        // TODO(model): buffer sizes, linger and keepalive are stored but do
+        // not change behaviour yet.
+        self.options.insert((level, name), value.to_vec());
+        Ok(())
+    }
+}
+
+/// What Linux reports for an option that was never set.
+fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
+    let int = |v: i32| Some(v.to_ne_bytes().to_vec());
+    match key {
+        (libc::SOL_SOCKET, libc::SO_LINGER) => Some(vec![0; 8]),
+        (libc::SOL_SOCKET, libc::SO_SNDBUF) => int(16384),
+        (libc::SOL_SOCKET, libc::SO_RCVBUF) => int(131072),
+        (libc::SOL_SOCKET, libc::SO_BINDTODEVICE) => Some(Vec::new()),
+        (libc::IPPROTO_IP, libc::IP_TTL) => int(64),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL) => int(1),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP) => int(1),
+        (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP) => int(1),
+        (
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR | libc::SO_REUSEPORT | libc::SO_KEEPALIVE | libc::SO_BROADCAST,
+        )
+        | (libc::IPPROTO_TCP, libc::TCP_NODELAY | libc::TCP_QUICKACK)
+        | (libc::IPPROTO_IP, libc::IP_TOS)
+        | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS) => int(0),
+        _ => None,
+    }
+}
+
+/// Bound addresses and the name registry.
+#[derive(Default)]
+pub(crate) struct Net {
+    // (kind, address) -> socket, for every bound socket.
+    bound: BTreeMap<(Kind, Addr), SimHandle>,
+    listeners: BTreeMap<Addr, SimHandle>,
+    next_port: u16,
+    hosts: BTreeMap<String, Vec<IpAddr>>,
+}
+
+impl Net {
+    pub(crate) fn add_host(&mut self, name: &str, ip: IpAddr) {
+        self.hosts
+            .entry(name.to_ascii_lowercase())
+            .or_default()
+            .push(ip);
+    }
+
+    pub(crate) fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        let host = host.to_ascii_lowercase();
+        if host == "localhost" && !self.hosts.contains_key(&host) {
+            return Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))]);
+        }
+        match self.hosts.get(&host) {
+            Some(ips) => Ok(ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect()),
+            None => Err(io::Error::other(format!(
+                "failed to lookup address information: {host}: Name or service not known"
+            ))),
+        }
+    }
+
+    fn ephemeral_port(&mut self, kind: Kind, ip: IpAddr) -> io::Result<u16> {
+        let span = EPHEMERAL_PORTS.end() - EPHEMERAL_PORTS.start() + 1;
+        for _ in 0..span {
+            let port = EPHEMERAL_PORTS.start() + self.next_port % span;
+            self.next_port = self.next_port.wrapping_add(1);
+            if !self.in_use(kind, &Addr::Inet(SocketAddr::new(ip, port))) {
+                return Ok(port);
+            }
+        }
+        Err(errno(libc::EADDRINUSE))
+    }
+
+    /// Whether `addr` clashes with a bound address: the same, or a wildcard
+    /// and a specific address on the same port.
+    fn in_use(&self, kind: Kind, addr: &Addr) -> bool {
+        match addr {
+            Addr::Inet(a) => self.bound.keys().any(|(k, b)| {
+                *k == kind
+                    && matches!(b, Addr::Inet(b) if b.port() == a.port()
+                        && b.is_ipv4() == a.is_ipv4()
+                        && (b.ip() == a.ip() || b.ip().is_unspecified() || a.ip().is_unspecified()))
+            }),
+            Addr::Unix(_) => self.bound.contains_key(&(kind, addr.clone())),
+        }
+    }
+
+    /// The socket of `kind` bound to receive at `addr`.
+    fn lookup(&self, kind: Kind, addr: &Addr) -> Option<SimHandle> {
+        if let Some(h) = self.bound.get(&(kind, addr.clone())) {
+            return Some(*h);
+        }
+        let Addr::Inet(a) = addr else { return None };
+        let any = if a.is_ipv4() {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+        };
+        self.bound
+            .get(&(kind, Addr::Inet(SocketAddr::new(any, a.port()))))
+            .copied()
+    }
+
+    fn unbind(&mut self, kind: Kind, addr: &Addr, h: SimHandle) {
+        if self.bound.get(&(kind, addr.clone())) == Some(&h) {
+            self.bound.remove(&(kind, addr.clone()));
+        }
+        if self.listeners.get(addr) == Some(&h) {
+            self.listeners.remove(addr);
+        }
+    }
+}
+
+/// The source address peers see for a socket bound to `local` (or not
+/// bound) sending to `dest`.
+fn source_ip(local: Option<&Addr>, dest: &SocketAddr) -> IpAddr {
+    match local {
+        Some(Addr::Inet(a)) if !a.ip().is_unspecified() => a.ip(),
+        _ => match (dest.ip().is_loopback(), dest.is_ipv4()) {
+            (true, true) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            (true, false) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            (false, true) => IpAddr::V4(HOST_V4),
+            (false, false) => IpAddr::V6(HOST_V6),
+        },
+    }
+}
+
+pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
+    let addr = Addr::from_sock(addr)?;
+    let socket = st.socket(h)?;
+    if socket.local.is_some() {
+        return Err(errno(libc::EINVAL));
+    }
+    let kind = socket.kind;
+    let addr = match addr {
+        Addr::Inet(mut a) => {
+            if a.port() == 0 {
+                a.set_port(st.net.ephemeral_port(kind, a.ip())?);
+            } else if st.net.in_use(kind, &Addr::Inet(a)) {
+                return Err(errno(libc::EADDRINUSE));
+            }
+            Addr::Inet(a)
+        }
+        Addr::Unix(Some(path)) => {
+            // A Unix socket lives in the file system; an existing path, even
+            // a stale socket file, is in use.
+            let now = st.now;
+            st.fs.make_socket_node(&path, now)?;
+            Addr::Unix(Some(path))
+        }
+        Addr::Unix(None) => Addr::Unix(None),
+    };
+    st.net.bound.insert((kind, addr.clone()), h);
+    st.socket_mut(h)?.local = Some(addr);
+    Ok(())
+}
+
+fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io::Result<()> {
+    let socket = st.socket(h)?;
+    if socket.local.is_some() {
+        return Ok(());
+    }
+    if socket.is_unix() {
+        st.socket_mut(h)?.local = Some(Addr::Unix(None));
+        return Ok(());
+    }
+    let kind = socket.kind;
+    let ip = match dest {
+        // A connected stream reports the address its peers see.
+        Some(Addr::Inet(d)) if kind == Kind::Stream => source_ip(None, d),
+        _ => match socket.family {
+            libc::AF_INET6 => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            _ => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        },
+    };
+    let port = st.net.ephemeral_port(kind, ip)?;
+    let addr = Addr::Inet(SocketAddr::new(ip, port));
+    st.net.bound.insert((kind, addr.clone()), h);
+    st.socket_mut(h)?.local = Some(addr);
+    Ok(())
+}
+
+pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
+    let socket = st.socket(h)?;
+    if socket.kind != Kind::Stream {
+        return Err(errno(libc::EOPNOTSUPP));
+    }
+    if matches!(socket.state, SocketState::Listening { .. }) {
+        return Ok(());
+    }
+    autobind(st, h, None)?;
+    let socket = st.socket_mut(h)?;
+    let local = socket.local.clone().expect("bound");
+    socket.state = SocketState::Listening {
+        queue: VecDeque::new(),
+        waker: None,
+    };
+    st.net.listeners.insert(local, h);
+    Ok(())
+}
+
+pub(crate) fn accept(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+) -> Poll<io::Result<(SimHandle, SockAddr)>> {
+    let socket = st.socket_mut(h)?;
+    let SocketState::Listening { queue, waker } = &mut socket.state else {
+        return Poll::Ready(Err(errno(libc::EINVAL)));
+    };
+    match queue.pop_front() {
+        Some((conn, from)) => Poll::Ready(Ok((conn, from.to_sock()))),
+        None => {
+            *waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+pub(crate) fn connect(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+    addr: &SockAddr,
+) -> Poll<io::Result<()>> {
+    let dest = Addr::from_sock(addr)?;
+    let socket = st.socket_mut(h)?;
+    match &mut socket.state {
+        SocketState::Dgram(_) => {
+            // A datagram connect only sets the default peer.
+            autobind(st, h, Some(&dest))?;
+            st.socket_mut(h)?.peer = Some(dest);
+            Poll::Ready(Ok(()))
+        }
+        SocketState::Connecting { op, waker, result } => match result.take() {
+            // Only a failure is left here; success turns the socket into a stream.
+            Some(err) => {
+                socket.state = SocketState::Idle;
+                Poll::Ready(Err(err))
+            }
+            None => {
+                *op = cx.id();
+                *waker = cx.waker().clone();
+                Poll::Pending
+            }
+        },
+        SocketState::Stream(stream) if stream.connect_pending => {
+            stream.connect_pending = false;
+            Poll::Ready(Ok(()))
+        }
+        SocketState::Stream(_) => Poll::Ready(Err(errno(libc::EISCONN))),
+        SocketState::Listening { .. } => Poll::Ready(Err(errno(libc::EINVAL))),
+        SocketState::Idle => {
+            if socket.is_unix() {
+                let Addr::Unix(Some(path)) = &dest else {
+                    return Poll::Ready(Err(errno(libc::EINVAL)));
+                };
+                // Missing path: ENOENT now, as the kernel resolves it at once.
+                if !st.fs.exists(path) {
+                    return Poll::Ready(Err(errno(libc::ENOENT)));
+                }
+            }
+            autobind(st, h, Some(&dest))?;
+            let socket = st.socket_mut(h)?;
+            socket.peer = Some(dest.clone());
+            let from = socket.local.clone().expect("bound");
+            socket.state = SocketState::Connecting {
+                op: cx.id(),
+                waker: cx.waker().clone(),
+                result: None,
+            };
+            transmit(
+                st,
+                None,
+                Packet::Syn {
+                    client: h,
+                    from,
+                    to: dest,
+                },
+            );
+            Poll::Pending
+        }
+    }
+}
+
+pub(crate) fn cancel(st: &mut State, op: OpId) {
+    // A cancelled connect aborts the attempt; the socket is unusable after.
+    let aborted = st.objects.iter().find_map(|(h, o)| match o {
+        Object::Socket(Socket {
+            state: SocketState::Connecting { op: o, .. },
+            ..
+        }) if *o == op => Some(*h),
+        _ => None,
+    });
+    if let Some(h) = aborted
+        && let Ok(socket) = st.socket_mut(h)
+    {
+        socket.state = SocketState::Connecting {
+            op,
+            waker: Waker::noop().clone(),
+            result: Some(errno(libc::ECONNABORTED)),
+        };
+    }
+}
+
+pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Result<()> {
+    let socket = st.socket_mut(h)?;
+    let SocketState::Stream(stream) = &mut socket.state else {
+        return Err(errno(libc::ENOTCONN));
+    };
+    if matches!(how, Shutdown::Read | Shutdown::Both) {
+        stream.read_shut = true;
+        if let Some(w) = stream.reader.take() {
+            w.wake();
+        }
+    }
+    if matches!(how, Shutdown::Write | Shutdown::Both) && !stream.write_shut {
+        stream.write_shut = true;
+        if let Some(peer) = stream.peer {
+            transmit(
+                st,
+                Some(h),
+                Packet::Fin {
+                    to: peer,
+                    closed: false,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
+    if let Some(local) = &socket.local {
+        st.net.unbind(socket.kind, local, h);
+    }
+    match socket.state {
+        SocketState::Listening { queue, .. } => {
+            // Connections nobody accepted are reset.
+            for (conn, _) in queue {
+                if let Some(Object::Socket(s)) = st.objects.remove(&conn) {
+                    close_stream(st, conn, s.state, true);
+                }
+            }
+        }
+        state @ SocketState::Stream(_) => close_stream(st, h, state, false),
+        _ => {}
+    }
+}
+
+fn close_stream(st: &mut State, h: SimHandle, state: SocketState, force_reset: bool) {
+    let SocketState::Stream(stream) = state else {
+        return;
+    };
+    let Some(peer) = stream.peer else { return };
+    // Closing with unread data resets the connection, as Linux does.
+    if force_reset || !stream.inbox.is_empty() {
+        transmit_from(st, stream.last_arrival, Packet::Rst { to: peer });
+    } else {
+        transmit_from(
+            st,
+            stream.last_arrival,
+            Packet::Fin {
+                to: peer,
+                closed: true,
+            },
+        );
+    }
+    let _ = h;
+}
+
+pub(crate) fn send(
+    st: &mut State,
+    h: SimHandle,
+    data: Vec<u8>,
+    addr: Option<&SockAddr>,
+) -> io::Result<usize> {
+    let socket = st.socket(h)?;
+    let unix = socket.is_unix();
+    match &socket.state {
+        SocketState::Dgram(_) => {
+            let dest = match addr {
+                Some(a) => Addr::from_sock(a)?,
+                None => socket
+                    .peer
+                    .clone()
+                    .ok_or_else(|| errno(libc::EDESTADDRREQ))?,
+            };
+            autobind(st, h, Some(&dest))?;
+            let socket = st.socket(h)?;
+            let from = match (&socket.local, &dest) {
+                (local, Addr::Inet(d)) => {
+                    let port = match local {
+                        Some(Addr::Inet(l)) => l.port(),
+                        _ => 0,
+                    };
+                    Addr::Inet(SocketAddr::new(source_ip(local.as_ref(), d), port))
+                }
+                (local, Addr::Unix(_)) => local.clone().unwrap_or(Addr::Unix(None)),
+            };
+            let len = data.len();
+            transmit(
+                st,
+                None,
+                Packet::Datagram {
+                    sender: h,
+                    from,
+                    to: dest,
+                    data,
+                },
+            );
+            Ok(len)
+        }
+        SocketState::Stream(stream) => {
+            if stream.write_shut || stream.reset || (unix && stream.peer_closed) {
+                return Err(errno(libc::EPIPE));
+            }
+            let Some(peer) = stream.peer else {
+                return Err(errno(libc::ENOTCONN));
+            };
+            let len = data.len();
+            // TCP accepts the first write after the peer closed; the closed
+            // peer answers it with a RST, which fails the writes after.
+            transmit(
+                st,
+                Some(h),
+                Packet::Data {
+                    from: h,
+                    to: peer,
+                    data,
+                },
+            );
+            Ok(len)
+        }
+        _ => Err(errno(libc::ENOTCONN)),
+    }
+}
+
+pub(crate) fn recv(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+    bufs: &mut [&mut [u8]],
+    flags: RecvFlags,
+) -> Poll<io::Result<RecvMeta>> {
+    let socket = st.socket_mut(h)?;
+    let peek = flags.contains(RecvFlags::PEEK);
+    match &mut socket.state {
+        SocketState::Stream(stream) => {
+            if !stream.inbox.is_empty() {
+                let mut n = 0;
+                for buf in bufs.iter_mut() {
+                    for b in buf.iter_mut() {
+                        match stream.inbox.get(n) {
+                            Some(v) => {
+                                *b = *v;
+                                n += 1;
+                            }
+                            None => break,
+                        }
+                    }
+                }
+                if !peek {
+                    stream.inbox.drain(..n);
+                }
+                return Poll::Ready(Ok(RecvMeta::new(n)));
+            }
+            if stream.reset && !stream.reset_reported {
+                stream.reset_reported = true;
+                return Poll::Ready(Err(errno(libc::ECONNRESET)));
+            }
+            if stream.eof || stream.read_shut || stream.reset {
+                return Poll::Ready(Ok(RecvMeta::new(0)));
+            }
+            stream.reader = Some(cx.waker().clone());
+            Poll::Pending
+        }
+        SocketState::Dgram(dgram) => {
+            if let Some(e) = dgram.error.take() {
+                return Poll::Ready(Err(errno(e)));
+            }
+            let Some((data, from)) = (if peek {
+                dgram.inbox.front().cloned()
+            } else {
+                dgram.inbox.pop_front()
+            }) else {
+                dgram.reader = Some(cx.waker().clone());
+                return Poll::Pending;
+            };
+            let mut n = 0;
+            for buf in bufs.iter_mut() {
+                let take = (data.len() - n).min(buf.len());
+                buf[..take].copy_from_slice(&data[n..n + take]);
+                n += take;
+            }
+            let mut flags = ReturnFlags::empty();
+            if n < data.len() {
+                flags |= ReturnFlags::TRUNC;
+            }
+            Poll::Ready(Ok(RecvMeta {
+                len: n,
+                addr: Some(from.to_sock()),
+                control_len: 0,
+                flags,
+            }))
+        }
+        SocketState::Connecting { .. } | SocketState::Idle | SocketState::Listening { .. } => {
+            Poll::Ready(Err(errno(libc::ENOTCONN)))
+        }
+    }
+}
+
+/// A packet on its way through the network.
+pub(crate) enum Packet {
+    Syn {
+        client: SimHandle,
+        from: Addr,
+        to: Addr,
+    },
+    SynAck {
+        client: SimHandle,
+        result: io::Result<SimHandle>,
+    },
+    Data {
+        from: SimHandle,
+        to: SimHandle,
+        data: Vec<u8>,
+    },
+    Fin {
+        to: SimHandle,
+        closed: bool,
+    },
+    Rst {
+        to: SimHandle,
+    },
+    Datagram {
+        sender: SimHandle,
+        from: Addr,
+        to: Addr,
+        data: Vec<u8>,
+    },
+}
+
+/// Send a packet. Packets of one stream (`stream` is the sender) arrive in
+/// the order they were sent.
+fn transmit(st: &mut State, stream: Option<SimHandle>, packet: Packet) {
+    let after = stream
+        .and_then(|h| match st.objects.get(&h) {
+            Some(Object::Socket(Socket {
+                state: SocketState::Stream(s),
+                ..
+            })) => Some(s.last_arrival),
+            _ => None,
+        })
+        .unwrap_or(Duration::ZERO);
+    let at = transmit_from(st, after, packet);
+    if let Some(h) = stream
+        && let Ok(Socket {
+            state: SocketState::Stream(s),
+            ..
+        }) = st.socket_mut(h)
+    {
+        s.last_arrival = at;
+    }
+}
+
+fn transmit_from(st: &mut State, after: Duration, packet: Packet) -> Duration {
+    // TODO(faults): drop, duplicate or hold packets here.
+    let delay = st.net_delay();
+    let at = (st.now + delay).max(after);
+    st.schedule(at, Event::Net(packet));
+    at
+}
+
+fn stream_mut(st: &mut State, h: SimHandle) -> Option<&mut Stream> {
+    match st.objects.get_mut(&h) {
+        Some(Object::Socket(Socket {
+            state: SocketState::Stream(s),
+            ..
+        })) => Some(s),
+        _ => None,
+    }
+}
+
+/// A packet reaches its destination.
+pub(crate) fn arrive(st: &mut State, packet: Packet) {
+    match packet {
+        Packet::Syn { client, from, to } => {
+            let listener = st.net.listeners.get(&to).copied().or_else(|| match &to {
+                Addr::Inet(_) => st
+                    .net
+                    .lookup(Kind::Stream, &to)
+                    .filter(|h| st.net.listeners.values().any(|l| l == h)),
+                Addr::Unix(_) => None,
+            });
+            let result = match listener {
+                Some(l) => {
+                    let local = match (&to, st.socket(l).ok().and_then(|s| s.local.clone())) {
+                        (Addr::Inet(dialed), _) => Addr::Inet(*dialed),
+                        (Addr::Unix(_), local) => local.unwrap_or(Addr::Unix(None)),
+                    };
+                    let server = Socket {
+                        family: st.socket(l).map(|s| s.family).unwrap_or(libc::AF_INET),
+                        kind: Kind::Stream,
+                        protocol: st.socket(l).map(|s| s.protocol).unwrap_or(0),
+                        local: Some(local),
+                        peer: Some(from.clone()),
+                        options: BTreeMap::new(),
+                        state: SocketState::Stream(Stream {
+                            peer: Some(client),
+                            last_arrival: st.now,
+                            ..Default::default()
+                        }),
+                    };
+                    let conn = st.new_handle(Object::Socket(server));
+                    if let Ok(Socket {
+                        state: SocketState::Listening { queue, waker },
+                        ..
+                    }) = st.socket_mut(l)
+                    {
+                        queue.push_back((conn, from));
+                        if let Some(w) = waker.take() {
+                            w.wake();
+                        }
+                    }
+                    Ok(conn)
+                }
+                None => Err(errno(libc::ECONNREFUSED)),
+            };
+            let server = result.as_ref().ok().copied();
+            let at = transmit_from(st, Duration::ZERO, Packet::SynAck { client, result });
+            // What the server sends goes out after its SYN-ACK.
+            if let Some(server) = server
+                && let Some(s) = stream_mut(st, server)
+            {
+                s.last_arrival = at;
+            }
+        }
+        Packet::SynAck { client, result } => match st.socket_mut(client) {
+            Ok(
+                socket @ Socket {
+                    state: SocketState::Connecting { result: None, .. },
+                    ..
+                },
+            ) => {
+                let SocketState::Connecting { waker, .. } = std::mem::replace(
+                    &mut socket.state,
+                    SocketState::Connecting {
+                        op: OpId::new(0),
+                        waker: Waker::noop().clone(),
+                        result: None,
+                    },
+                ) else {
+                    unreachable!()
+                };
+                match result {
+                    Ok(server) => {
+                        socket.state = SocketState::Stream(Stream {
+                            peer: Some(server),
+                            connect_pending: true,
+                            ..Default::default()
+                        });
+                    }
+                    Err(e) => {
+                        socket.state = SocketState::Connecting {
+                            op: OpId::new(0),
+                            waker: Waker::noop().clone(),
+                            result: Some(e),
+                        };
+                    }
+                }
+                waker.wake();
+            }
+            _ => {
+                // The client gave up or closed: reset the server side.
+                if let Ok(server) = result {
+                    transmit_from(st, Duration::ZERO, Packet::Rst { to: server });
+                }
+            }
+        },
+        Packet::Data { from, to, data } => {
+            match st.objects.get_mut(&to) {
+                Some(Object::Socket(Socket {
+                    state: SocketState::Stream(s),
+                    ..
+                })) => {
+                    if s.reset {
+                        return;
+                    }
+                    s.inbox.extend(data);
+                    if let Some(w) = s.reader.take() {
+                        w.wake();
+                    }
+                }
+                Some(Object::Socket(Socket {
+                    state: SocketState::Connecting { .. },
+                    ..
+                })) => {
+                    // Data that overtook the handshake: keep it for when the
+                    // connect completes.
+                    let _ = data;
+                }
+                _ => {
+                    // The receiver is gone: answer with a RST.
+                    transmit_from(st, Duration::ZERO, Packet::Rst { to: from });
+                }
+            }
+        }
+        Packet::Fin { to, closed } => {
+            if let Some(s) = stream_mut(st, to) {
+                s.eof = true;
+                s.peer_closed |= closed;
+                if let Some(w) = s.reader.take() {
+                    w.wake();
+                }
+            }
+        }
+        Packet::Rst { to } => {
+            if let Some(s) = stream_mut(st, to) {
+                s.reset = true;
+                s.peer_closed = true;
+                if let Some(w) = s.reader.take() {
+                    w.wake();
+                }
+            }
+        }
+        Packet::Datagram {
+            sender,
+            from,
+            to,
+            data,
+        } => {
+            let Some(receiver) = st.net.lookup(Kind::Dgram, &to) else {
+                // Port unreachable: only a connected sender hears about it.
+                if let Ok(Socket {
+                    peer: Some(peer),
+                    state: SocketState::Dgram(d),
+                    ..
+                }) = st.socket_mut(sender)
+                    && *peer == to
+                {
+                    d.error = Some(libc::ECONNREFUSED);
+                    if let Some(w) = d.reader.take() {
+                        w.wake();
+                    }
+                }
+                return;
+            };
+            if let Ok(Socket {
+                peer,
+                state: SocketState::Dgram(d),
+                ..
+            }) = st.socket_mut(receiver)
+            {
+                // A connected socket only takes datagrams from its peer.
+                if peer.as_ref().is_some_and(|p| *p != from) {
+                    return;
+                }
+                d.inbox.push_back((data, from));
+                if let Some(w) = d.reader.take() {
+                    w.wake();
+                }
+            }
+        }
+    }
+}

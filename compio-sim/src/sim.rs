@@ -9,11 +9,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use compio::runtime::{Runtime, RuntimeBuilder};
 
+#[cfg(compio_sim)]
+use crate::world::{self, World};
 use crate::{clock::VirtualClock, context, context::Shared, trace::Trace};
 
 /// How long, in real time, an idle simulation waits for real I/O by default.
@@ -67,6 +69,9 @@ impl Builder {
     /// tasks still go to the kernel and complete in real time. This grace
     /// period lets them finish. Zero reports a deadlock at once, which suits
     /// code that does no I/O. Defaults to 100 ms.
+    ///
+    /// With `--cfg compio_sim` sockets, files and blocking tasks are simulated
+    /// and the grace period is not used.
     pub fn io_grace(&mut self, grace: Duration) -> &mut Self {
         self.io_grace = grace;
         self
@@ -83,14 +88,34 @@ impl Builder {
     }
 
     /// Builds the simulation, with its own compio runtime.
+    ///
+    /// With `--cfg compio_sim` it also creates the simulated network and
+    /// disks, which compio uses while the simulation runs.
     pub fn build(&self) -> io::Result<Sim> {
         let clock = Arc::new(VirtualClock::new());
-        let runtime = RuntimeBuilder::new().clock(clock.clone()).build()?;
+        let shared = Rc::new(Shared::new(self.seed, clock.clone()));
+        #[cfg(compio_sim)]
+        let (world, context) = {
+            let world = Rc::new(World::new(shared.clone(), world::Config::default()));
+            shared.set_world(&world);
+            let context = compio::driver::sim::SimContext::new(world.clone())?;
+            (world, context)
+        };
+        // The runtime's driver keeps the context it is built in.
+        #[cfg(compio_sim)]
+        let entered = context.enter();
+        let runtime = RuntimeBuilder::new().clock(clock).build()?;
+        #[cfg(compio_sim)]
+        drop(entered);
         Ok(Sim {
             runtime: Some(runtime),
-            shared: Rc::new(Shared::new(self.seed, clock)),
+            shared,
             io_grace: self.io_grace,
             time_limit: self.time_limit,
+            #[cfg(compio_sim)]
+            world,
+            #[cfg(compio_sim)]
+            context,
         })
     }
 }
@@ -115,8 +140,14 @@ pub struct Sim {
     // `None` once a panic tore the runtime down.
     runtime: Option<Runtime>,
     shared: Rc<Shared>,
+    // Unused with `--cfg compio_sim`, where no real I/O happens.
+    #[cfg_attr(compio_sim, allow(dead_code))]
     io_grace: Duration,
     time_limit: Option<Duration>,
+    #[cfg(compio_sim)]
+    world: Rc<World>,
+    #[cfg(compio_sim)]
+    context: compio::driver::sim::SimContext,
 }
 
 impl Sim {
@@ -160,6 +191,8 @@ impl Sim {
             .as_ref()
             .expect("compio-sim: the simulation was torn down by an earlier panic");
         let _entered = context::enter(self.shared.clone());
+        #[cfg(compio_sim)]
+        let _world = self.context.enter();
         runtime.enter(f)
     }
 
@@ -184,6 +217,8 @@ impl Sim {
             .as_ref()
             .expect("compio-sim: the simulation was torn down by an earlier panic");
         let _entered = context::enter(self.shared.clone());
+        #[cfg(compio_sim)]
+        let _world = self.context.enter();
         let result = catch_unwind(AssertUnwindSafe(|| {
             runtime.enter(|| self.drive(runtime, future))
         }));
@@ -223,7 +258,33 @@ impl Sim {
                 continue;
             }
 
-            // No task is queued: only a timer or real I/O can make progress.
+            // No task is queued: only a timer or a world event can make
+            // progress. The world jumps the clock to the earlier of the two.
+            #[cfg(compio_sim)]
+            {
+                let timer = runtime.current_timeout();
+                if timer == Some(Duration::ZERO) {
+                    continue;
+                }
+                let next = match (timer, self.world.next_event_in()) {
+                    (Some(t), Some(e)) => t.min(e),
+                    (t, e) => match t.or(e) {
+                        Some(next) => next,
+                        None => {
+                            return Err(Error::Deadlock {
+                                elapsed: self.elapsed(),
+                            });
+                        }
+                    },
+                };
+                if let Some(limit) = self.time_limit
+                    && self.elapsed() + next > limit
+                {
+                    return Err(Error::TimeLimit { limit });
+                }
+                runtime.poll_with(timer);
+            }
+            #[cfg(not(compio_sim))]
             match runtime.current_timeout() {
                 Some(Duration::ZERO) => {}
                 Some(wait) => {
@@ -247,7 +308,10 @@ impl Sim {
 
     /// Waits up to the grace period for real I/O and reports whether anything
     /// arrived.
+    #[cfg(not(compio_sim))]
     fn wait_for_io(&self, runtime: &Runtime) -> bool {
+        use std::time::Instant;
+
         if self.io_grace.is_zero() {
             return false;
         }

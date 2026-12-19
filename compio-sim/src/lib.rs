@@ -32,11 +32,17 @@
 
 mod clock;
 mod context;
+#[cfg(compio_sim)]
+pub mod fs;
+#[cfg(compio_sim)]
+pub mod net;
 pub mod rand;
 pub mod runner;
 mod sim;
 pub mod time;
 mod trace;
+#[cfg(compio_sim)]
+mod world;
 
 #[cfg(feature = "macros")]
 pub use compio_sim_macros::test;

@@ -14,6 +14,10 @@ compio = { workspace = true, features = ["runtime", "time"] }
 compio-sim-macros = { workspace = true, optional = true }
 thiserror.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+socket2.workspace = true
+
 [features]
 default = ["macros", "io-uring"]
 # The `#[compio_sim::test]` attribute.
@@ -21,6 +25,9 @@ macros = ["dep:compio-sim-macros"]
 # Driver backends of compio; see compio's features of the same names.
 io-uring = ["compio/io-uring"]
 polling = ["compio/polling"]
+
+[dev-dependencies]
+compio = { workspace = true, features = ["net", "fs", "time"] }
 
 [lints]
 workspace = true

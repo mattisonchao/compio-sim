@@ -15,6 +15,8 @@ pub(crate) struct Shared {
     pub(crate) clock: Arc<VirtualClock>,
     rng: RefCell<Rng>,
     trace: RefCell<Trace>,
+    #[cfg(compio_sim)]
+    world: RefCell<std::rc::Weak<crate::world::World>>,
 }
 
 impl Shared {
@@ -24,6 +26,8 @@ impl Shared {
             clock,
             rng: RefCell::new(Rng::new(seed)),
             trace: RefCell::new(Trace::default()),
+            #[cfg(compio_sim)]
+            world: RefCell::new(std::rc::Weak::new()),
         }
     }
 
@@ -44,6 +48,19 @@ impl Shared {
 
     pub(crate) fn trace(&self) -> Trace {
         self.trace.borrow().clone()
+    }
+
+    #[cfg(compio_sim)]
+    pub(crate) fn set_world(&self, world: &Rc<crate::world::World>) {
+        *self.world.borrow_mut() = Rc::downgrade(world);
+    }
+
+    #[cfg(compio_sim)]
+    pub(crate) fn world(&self) -> Rc<crate::world::World> {
+        self.world
+            .borrow()
+            .upgrade()
+            .expect("compio-sim: the simulation has no world")
     }
 }
 

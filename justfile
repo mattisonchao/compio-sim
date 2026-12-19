@@ -65,3 +65,7 @@ release-check: check (sim-test "1000") publish-check
 # Run the op-level conformance suite on both compio drivers.
 conformance *args:
     cargo test -p compio-sim-conformance --features polling {{args}}
+
+# Run the conformance suite on the simulated backend (`--cfg compio_sim`).
+conformance-sim *args:
+    RUSTFLAGS="--cfg compio_sim" cargo test -p compio-sim-conformance {{args}}

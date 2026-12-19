@@ -24,9 +24,12 @@ use compio::time::sleep;
 use super::{DynWorkload, Workload, WorkloadCx, WorkloadResult};
 use crate::{
     machine::{self, Machine},
-    process::{self, Process},
+    process::{self, Process, Role},
     rand,
 };
+
+/// The stream every fault decision is drawn from.
+const FAULTS: rand::In = rand::In(crate::Stream::Faults);
 
 /// Fault workloads, each on with a probability per seed.
 #[derive(Default)]
@@ -100,7 +103,7 @@ fn between((min, max): (Duration, Duration)) -> Duration {
         return min;
     }
     let span = (max - min).as_nanos().min(u128::from(u64::MAX)) as u64;
-    min + Duration::from_nanos(rand::below(span.saturating_add(1)))
+    min + Duration::from_nanos(FAULTS.below(span.saturating_add(1)))
 }
 
 /// Kills and reboots processes, machines and datacenters of the cluster.
@@ -110,7 +113,8 @@ fn between((min, max): (Duration, Duration)) -> Duration {
 /// rarely, takes down a whole datacenter, and brings it back after a drawn
 /// down time. It never takes more processes of a class down at once than
 /// that class's limit: by default a minority, `(n - 1) / 2` of `n`, so a
-/// majority quorum survives.
+/// majority quorum survives. It never kills [testers](Role::Tester), nor the
+/// machines they run on.
 #[derive(Debug, Clone)]
 pub struct Attrition {
     interval: (Duration, Duration),
@@ -195,15 +199,20 @@ impl Attrition {
     }
 
     /// Picks something to take down that is up and safe to take down.
+    /// Testers, and the machines they run on, are never picked.
     fn pick(&self, cx: &WorkloadCx) -> Option<Down> {
-        let processes = cx.all_processes();
-        let kind = rand::below(10);
+        let (processes, testers): (Vec<Process>, Vec<Process>) = cx
+            .all_processes()
+            .into_iter()
+            .partition(|p| process::role(*p) == Role::Server);
+        let spared: Vec<Machine> = testers.iter().map(|p| p.machine()).collect();
+        let kind = FAULTS.below(10);
         if kind == 9 && self.datacenters && cx.datacenters().len() > 1 {
-            let dc = *rand::choose(cx.datacenters())?;
+            let dc = *FAULTS.choose(cx.datacenters())?;
             let machines: Vec<Machine> = cx
                 .all_machines()
                 .into_iter()
-                .filter(|m| m.datacenter() == dc && machine::is_up(*m))
+                .filter(|m| m.datacenter() == dc && machine::is_up(*m) && !spared.contains(m))
                 .collect();
             let victims: Vec<Process> = processes
                 .iter()
@@ -217,11 +226,11 @@ impl Attrition {
             .into_iter()
             .filter(|p| process::is_alive(*p))
             .collect();
-        let victim = *rand::choose(&alive)?;
+        let victim = *FAULTS.choose(&alive)?;
         if !self.safe(cx, &[victim]) {
             return None;
         }
-        if kind >= 6 && self.machines {
+        if kind >= 6 && self.machines && !spared.contains(&victim.machine()) {
             Some(Down::Machines(vec![victim.machine()]))
         } else {
             Some(Down::Process(victim))
@@ -327,11 +336,11 @@ impl Workload for ClockSkew {
         let max = i64::try_from(self.max.as_nanos()).unwrap_or(i64::MAX);
         loop {
             sleep(between(self.interval)).await;
-            let Some(m) = rand::choose(&machines) else {
+            let Some(m) = FAULTS.choose(&machines) else {
                 continue;
             };
             let skew = between((Duration::ZERO, self.max)).as_nanos() as i64;
-            let skew = if rand::chance(0.5) { skew } else { -skew };
+            let skew = if FAULTS.chance(0.5) { skew } else { -skew };
             crate::time::set_clock_skew(*m, skew.clamp(-max, max));
         }
     }
@@ -346,12 +355,11 @@ mod sim {
 
     use compio::time::sleep;
 
-    use super::between;
+    use super::{FAULTS, between};
     use crate::{
         fs::{Disk, DiskFaults},
         machine::Machine,
         net::{self, Group},
-        rand,
         workload::{Workload, WorkloadCx, WorkloadResult},
     };
 
@@ -362,7 +370,7 @@ mod sim {
         if outside {
             nodes.push(None);
         }
-        rand::shuffle(&mut nodes);
+        FAULTS.shuffle(&mut nodes);
         nodes
     }
 
@@ -434,16 +442,16 @@ mod sim {
                 if nodes.len() < 2 {
                     continue;
                 }
-                let (a, b) = match rand::below(3) {
+                let (a, b) = match FAULTS.below(3) {
                     2 if cx.datacenters().len() > 1 => {
-                        let dc = *rand::choose(cx.datacenters()).expect("datacenters");
+                        let dc = *FAULTS.choose(cx.datacenters()).expect("datacenters");
                         let (inside, rest): (Vec<_>, Vec<_>) = nodes
                             .into_iter()
                             .partition(|n| n.is_some_and(|m| m.datacenter() == dc));
                         (group(&inside), group(&rest))
                     }
                     kind => {
-                        let k = rand::range(1..nodes.len() as u64) as usize;
+                        let k = FAULTS.range(1..nodes.len() as u64) as usize;
                         let (a, b) = (group(&nodes[..k]), group(&nodes[k..]));
                         if kind == 1 {
                             net::partition_oneway(a.clone(), b.clone());
@@ -523,7 +531,7 @@ mod sim {
                     continue;
                 }
                 let a = group(&nodes[..1]);
-                match rand::below(3) {
+                match FAULTS.below(3) {
                     0 => {
                         // Every link of one node: a slow machine.
                         net::clog(a, Group::all(), between((Duration::ZERO, self.clog)));
@@ -580,7 +588,7 @@ mod sim {
             let machines = cx.all_machines();
             loop {
                 sleep(between(self.interval)).await;
-                if let Some(m) = rand::choose(&machines) {
+                if let Some(m) = FAULTS.choose(&machines) {
                     net::reset(*m, Group::all());
                 }
             }
@@ -627,9 +635,9 @@ mod sim {
         }
 
         async fn start(&mut self, _: &WorkloadCx) -> WorkloadResult {
-            net::set_udp_loss(rand::f64() * self.loss);
-            net::set_udp_duplication(rand::f64() * self.duplication);
-            net::set_udp_reordering(rand::f64() * self.reordering);
+            net::set_udp_loss(FAULTS.f64() * self.loss);
+            net::set_udp_duplication(FAULTS.f64() * self.duplication);
+            net::set_udp_reordering(FAULTS.f64() * self.reordering);
             pending().await
         }
     }
@@ -689,19 +697,19 @@ mod sim {
         async fn start(&mut self, cx: &WorkloadCx) -> WorkloadResult {
             let t = &self.template;
             for m in cx.all_machines() {
-                if !rand::chance(0.5) {
+                if !FAULTS.chance(0.5) {
                     continue;
                 }
                 let faults = DiskFaults::new()
-                    .fsync_failure(rand::f64() * t.fsync_failure)
-                    .read_error(rand::f64() * t.read_error)
-                    .bit_flip(rand::f64() * t.bit_flip)
-                    .slow(rand::f64() * t.slow, t.slow_latency)
-                    .cancelled_write_lands(rand::f64() * t.cancelled_write_lands);
+                    .fsync_failure(FAULTS.f64() * t.fsync_failure)
+                    .read_error(FAULTS.f64() * t.read_error)
+                    .bit_flip(FAULTS.f64() * t.bit_flip)
+                    .slow(FAULTS.f64() * t.slow, t.slow_latency)
+                    .cancelled_write_lands(FAULTS.f64() * t.cancelled_write_lands);
                 let disk = Disk::of(m);
                 disk.set_faults(faults);
                 if let Some(margin) = self.capacity_margin {
-                    disk.set_capacity(Some(disk.usage() + rand::below(margin + 1)));
+                    disk.set_capacity(Some(disk.usage() + FAULTS.below(margin + 1)));
                 }
             }
             pending().await

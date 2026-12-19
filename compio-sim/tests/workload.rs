@@ -284,3 +284,65 @@ fn the_attribute_runs_a_spec() -> TestSpec {
 fn phases_are_ordered() {
     assert!(Phase::Setup < Phase::Start && Phase::Quiescence < Phase::Check);
 }
+
+/// Watches that attrition never touches the testers.
+struct TestersLive;
+
+impl Workload for TestersLive {
+    fn name(&self) -> String {
+        "TestersLive".into()
+    }
+
+    async fn start(&mut self, cx: &WorkloadCx) -> WorkloadResult {
+        let testers = cx.processes("tester");
+        assert!(
+            testers
+                .iter()
+                .all(|p| process::role(*p) == process::Role::Tester)
+        );
+        while cx.is_running() {
+            compio_sim::always!(
+                testers.iter().all(|p| process::is_alive(*p)),
+                "every tester is up"
+            );
+            sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn attrition_never_kills_testers() {
+    Config::from_env().run_test(
+        "attrition_never_kills_testers",
+        &SpecTest(|| {
+            TestSpec::new()
+                .cluster(
+                    ClusterSpec::new()
+                        .datacenters(1..=2)
+                        .class("server", 1..=3, idle)
+                        .testers("tester", 1..=3, idle),
+                )
+                .workload(TestersLive)
+                .faults(
+                    Faults::none().with(
+                        Attrition::new()
+                            .interval(Duration::from_millis(50), Duration::from_millis(200)),
+                    ),
+                )
+                .duration(Duration::from_secs(20))
+        }),
+    );
+}
+
+#[test]
+fn sim_clients_are_testers() {
+    let mut sim = compio_sim::Sim::new();
+    let server = sim.host("server", std::future::pending);
+    let client = sim.client("client", async {});
+    sim.enter(|| {
+        assert_eq!(process::role(server), process::Role::Server);
+        assert_eq!(process::role(client), process::Role::Tester);
+    });
+    sim.run().unwrap();
+}

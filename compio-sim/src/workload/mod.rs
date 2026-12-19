@@ -80,7 +80,7 @@ pub use self::faults::Faults;
 use crate::{
     Builder, Error, Sim, context,
     machine::{self, Datacenter, Machine},
-    process::{self, Process},
+    process::{self, Process, Role},
     rand,
     runner::Test,
 };
@@ -118,6 +118,9 @@ pub trait Workload: 'static {
         Ok(())
     }
 }
+
+/// The stream the configuration of each seed is drawn from.
+const CONFIG: rand::In = rand::In(crate::Stream::Config);
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
@@ -207,6 +210,7 @@ struct ClassSpec {
     name: Rc<str>,
     count: RangeInclusive<usize>,
     main: MainFactory,
+    role: Role,
 }
 
 /// The shape of a cluster: datacenters and classes of processes. Each
@@ -254,6 +258,20 @@ impl ClusterSpec {
         self
     }
 
+    /// Adds a class of tester processes, which drive or check the cluster
+    /// from inside it: like [`class`](Self::class), but with the
+    /// [`Role::Tester`], so fault workloads never kill them (network faults
+    /// still reach their machines).
+    pub fn testers<F, Fut>(mut self, name: &str, count: RangeInclusive<usize>, main: F) -> Self
+    where
+        F: Fn(Member) -> Fut + 'static,
+        Fut: Future<Output = ()> + 'static,
+    {
+        self = self.class(name, count, main);
+        self.classes.last_mut().expect("just added").role = Role::Tester;
+        self
+    }
+
     /// Adds a class of processes: between `count.start()` and `count.end()`
     /// of them, drawn per seed, each running `main` with its [`Member`] at
     /// every boot.
@@ -274,6 +292,7 @@ impl ClusterSpec {
             name: name.into(),
             count,
             main: Rc::new(move |member| Box::pin(main(member))),
+            role: Role::Server,
         });
         self
     }
@@ -603,7 +622,7 @@ impl Drop for Current {
 }
 
 fn draw(range: &RangeInclusive<u64>) -> u64 {
-    rand::range(*range.start()..range.end().saturating_add(1))
+    CONFIG.range(*range.start()..range.end().saturating_add(1))
 }
 
 async fn execute(spec: TestSpec) {
@@ -630,13 +649,13 @@ async fn execute(spec: TestSpec) {
     let mut fault_workloads = Vec::new();
     let mut fault_names = Vec::new();
     for (fault, p) in faults.into_entries() {
-        if rand::chance(p) {
+        if CONFIG.chance(p) {
             fault_names.push(fault.name());
             fault_workloads.push(fault);
         }
     }
     let knobs: BTreeMap<String, u64> = knobs.iter().map(|(k, r)| (k.clone(), draw(r))).collect();
-    let buggify_on = rand::chance(buggify);
+    let buggify_on = CONFIG.chance(buggify);
     let drawn = Drawn {
         datacenters: dcs,
         classes: cluster
@@ -658,7 +677,9 @@ async fn execute(spec: TestSpec) {
     for (class, &n) in cluster.classes.iter().zip(&counts) {
         let peers: Rc<[String]> = (0..n).map(|i| format!("{}-{i}", class.name)).collect();
         for index in 0..n {
-            let dc = *rand::choose(&datacenters).expect("at least one datacenter");
+            let dc = *CONFIG
+                .choose(&datacenters)
+                .expect("at least one datacenter");
             let m = machine::add(peers[index].clone(), dc);
             let member = Member {
                 class: class.name.clone(),
@@ -667,7 +688,10 @@ async fn execute(spec: TestSpec) {
                 machine: m,
             };
             let main = class.main.clone();
-            let p = process::spawn_on(m, peers[index].clone(), move || main(member.clone()));
+            let p = process::Builder::new(peers[index].clone())
+                .machine(m)
+                .role(class.role)
+                .spawn(move || main(member.clone()));
             members.push((class.name.clone(), p, m));
         }
     }

@@ -25,6 +25,7 @@ fn the_register_is_linearizable_under_faults() -> TestSpec {
 
 - `#[compio_sim::test]` on a `fn() -> TestSpec` builds a fresh spec for every seed (`COMPIO_SIM_SEED`, `COMPIO_SIM_SEEDS` and the other variables work as usual).
 - `class(name, count, main)`: each process runs on a machine of its own named `<class>-<index>`, which resolves through DNS. `main` gets a `Member` (its class, index, name and peers) and runs again at every boot.
+- `testers(name, count, main)` adds a class with the tester role: fault workloads never kill it or its machine, but network faults reach it. `Sim::client` processes are testers too.
 - `knob(name, range)`: read with `cx.knob(name)` in a workload, or `compio_sim::workload::knob(name)` in the cluster's code.
 
 ## Phases
@@ -35,7 +36,7 @@ fn the_register_is_linearizable_under_faults() -> TestSpec {
 4. **quiescence**: faults stop. The network heals, disk faults end, and every machine and process that is down boots again.
 5. **check**: every workload's `check`, which must finish within the liveness window (`TestSpec::liveness`, 60 s by default). A cluster that does not recover fails as "stuck", with a report of its processes and last events.
 
-Workloads run outside any process, as testers that are never killed; `Group::outside()` names them for network faults.
+Workloads run outside any process and are never killed; `Group::outside()` names them for network faults. Fault decisions come from the seed's `faults` random stream and the drawn configuration from its `config` stream, so adding a draw in the code under test does not change them.
 
 ## Faults
 

@@ -1,0 +1,293 @@
+use std::{
+    error::Error as StdError,
+    fmt,
+    future::Future,
+    io,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    pin::pin,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll, Wake, Waker},
+    time::{Duration, Instant},
+};
+
+use compio::runtime::{Runtime, RuntimeBuilder};
+
+use crate::{clock::VirtualClock, context, context::Shared, trace::Trace};
+
+/// How long, in real time, an idle simulation waits for real I/O by default.
+const DEFAULT_IO_GRACE: Duration = Duration::from_millis(100);
+
+/// Configures and builds a [`Sim`].
+///
+/// ```
+/// use std::time::Duration;
+///
+/// let mut sim = compio_sim::Builder::new().seed(1).build().unwrap();
+/// sim.block_on(async {
+///     compio::time::sleep(Duration::from_secs(3600)).await;
+///     assert_eq!(compio_sim::time::elapsed(), Duration::from_secs(3600));
+/// })
+/// .unwrap();
+/// ```
+#[derive(Debug, Clone)]
+pub struct Builder {
+    seed: u64,
+    io_grace: Duration,
+    time_limit: Option<Duration>,
+}
+
+impl Default for Builder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Builder {
+    /// A builder with seed 0, the default I/O grace period and no time limit.
+    pub fn new() -> Self {
+        Self {
+            seed: 0,
+            io_grace: DEFAULT_IO_GRACE,
+            time_limit: None,
+        }
+    }
+
+    /// Sets the seed that every random choice of the simulation follows from.
+    pub fn seed(&mut self, seed: u64) -> &mut Self {
+        self.seed = seed;
+        self
+    }
+
+    /// Sets how long, in real time, the simulation waits for real I/O when
+    /// nothing can run and no timer is pending, before it reports a deadlock.
+    ///
+    /// The simulation does not intercept I/O yet: sockets, files and blocking
+    /// tasks still go to the kernel and complete in real time. This grace
+    /// period lets them finish. Zero reports a deadlock at once, which suits
+    /// code that does no I/O. Defaults to 100 ms.
+    pub fn io_grace(&mut self, grace: Duration) -> &mut Self {
+        self.io_grace = grace;
+        self
+    }
+
+    /// Fails the simulation with [`Error::TimeLimit`] once virtual time would
+    /// pass `limit`. Off by default.
+    ///
+    /// Use it to stop code that keeps a timer going forever, which never
+    /// deadlocks but never finishes either.
+    pub fn time_limit(&mut self, limit: Duration) -> &mut Self {
+        self.time_limit = Some(limit);
+        self
+    }
+
+    /// Builds the simulation, with its own compio runtime.
+    pub fn build(&self) -> io::Result<Sim> {
+        let clock = Arc::new(VirtualClock::new());
+        let runtime = RuntimeBuilder::new().clock(clock.clone()).build()?;
+        Ok(Sim {
+            runtime: Some(runtime),
+            shared: Rc::new(Shared::new(self.seed, clock)),
+            io_grace: self.io_grace,
+            time_limit: self.time_limit,
+        })
+    }
+}
+
+/// A deterministic simulation on a compio runtime.
+///
+/// Tasks run on one thread in compio's own order. When none can run, virtual
+/// time jumps straight to the next timer instead of sleeping, so hours of
+/// timeouts pass in microseconds. Random values come from
+/// [`rand`](crate::rand), seeded from [`Builder::seed`], and every jump and
+/// draw is recorded in a [`Trace`].
+///
+/// # Limitations
+///
+/// Only time and randomness are simulated. Real I/O — sockets, files, blocking
+/// tasks, other threads — still goes to the kernel and completes in real
+/// time, and code that reads [`std::time::Instant`] or
+/// [`std::time::SystemTime`] directly sees real time. A simulation that uses
+/// them is not guaranteed to replay from its seed; see [`Builder::io_grace`].
+#[derive(Debug)]
+pub struct Sim {
+    // `None` once a panic tore the runtime down.
+    runtime: Option<Runtime>,
+    shared: Rc<Shared>,
+    io_grace: Duration,
+    time_limit: Option<Duration>,
+}
+
+impl Sim {
+    /// The seed of this simulation.
+    pub fn seed(&self) -> u64 {
+        self.shared.seed
+    }
+
+    /// Virtual time elapsed since the simulation was built.
+    pub fn elapsed(&self) -> Duration {
+        self.shared.clock.elapsed()
+    }
+
+    /// The events recorded so far.
+    pub fn trace(&self) -> Trace {
+        self.shared.trace()
+    }
+
+    /// Runs `future` to completion inside the simulation.
+    ///
+    /// Tasks it spawns run alongside it and stay alive for later calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Deadlock`] if `future` is still pending when nothing
+    /// can run, no timer is pending and no real I/O finished within the
+    /// [grace period](Builder::io_grace), and [`Error::TimeLimit`] if virtual
+    /// time would pass the [limit](Builder::time_limit).
+    ///
+    /// # Panics
+    ///
+    /// Resumes a panic of `future`; tasks still alive are dropped first and
+    /// the simulation cannot be used again. Also panics if called after that.
+    pub fn block_on<F: Future>(&mut self, future: F) -> Result<F::Output, Error> {
+        let runtime = self
+            .runtime
+            .as_ref()
+            .expect("compio-sim: the simulation was torn down by an earlier panic");
+        let _entered = context::enter(self.shared.clone());
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            runtime.enter(|| self.drive(runtime, future))
+        }));
+        match result {
+            Ok(result) => result,
+            Err(payload) => {
+                // Drop the remaining tasks now that the unwind is over.
+                drop(self.runtime.take());
+                resume_unwind(payload)
+            }
+        }
+    }
+
+    fn drive<F: Future>(&self, runtime: &Runtime, future: F) -> Result<F::Output, Error> {
+        let root = Arc::new(RootWake {
+            woken: AtomicBool::new(true),
+            driver: runtime.waker(),
+        });
+        let waker = Waker::from(root.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut future = pin!(future);
+
+        loop {
+            if root.woken.swap(false, Ordering::AcqRel)
+                && let Poll::Ready(output) = future.as_mut().poll(&mut cx)
+            {
+                runtime.run();
+                return Ok(output);
+            }
+            if runtime.run() || root.is_woken() {
+                continue;
+            }
+            // Pick up finished I/O, expired timers and deferred wakes, and run
+            // whatever they woke.
+            runtime.poll_with(Some(Duration::ZERO));
+            if runtime.run() || root.is_woken() {
+                continue;
+            }
+
+            // No task is queued: only a timer or real I/O can make progress.
+            match runtime.current_timeout() {
+                Some(Duration::ZERO) => {}
+                Some(wait) => {
+                    if let Some(limit) = self.time_limit
+                        && self.elapsed() + wait > limit
+                    {
+                        return Err(Error::TimeLimit { limit });
+                    }
+                    self.shared.advance(wait);
+                }
+                None => {
+                    if !self.wait_for_io(runtime) {
+                        return Err(Error::Deadlock {
+                            elapsed: self.elapsed(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Waits up to the grace period for real I/O and reports whether anything
+    /// arrived.
+    fn wait_for_io(&self, runtime: &Runtime) -> bool {
+        if self.io_grace.is_zero() {
+            return false;
+        }
+        let start = Instant::now();
+        runtime.poll_with(Some(self.io_grace));
+        // The driver returns early only when something completed or woke it.
+        start.elapsed() < self.io_grace
+    }
+}
+
+/// Wakes the future passed to [`Sim::block_on`], which is polled directly
+/// rather than spawned.
+struct RootWake {
+    woken: AtomicBool,
+    // Wakes from other threads must also interrupt a driver waiting for I/O.
+    driver: Waker,
+}
+
+impl RootWake {
+    fn is_woken(&self) -> bool {
+        self.woken.load(Ordering::Acquire)
+    }
+}
+
+impl Wake for RootWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if !self.woken.swap(true, Ordering::AcqRel) {
+            self.driver.wake_by_ref();
+        }
+    }
+}
+
+/// Why a simulation could not finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// The future was pending, no task could run, no timer was pending and no
+    /// real I/O finished within the grace period.
+    Deadlock {
+        /// Virtual time elapsed when the deadlock was found.
+        elapsed: Duration,
+    },
+    /// Virtual time would have passed the configured limit.
+    TimeLimit {
+        /// The configured limit.
+        limit: Duration,
+    },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Deadlock { elapsed } => write!(
+                f,
+                "deadlock at virtual time {elapsed:?}: the future is pending, no task can run \
+                 and no timer is pending"
+            ),
+            Self::TimeLimit { limit } => {
+                write!(f, "virtual time would pass the limit of {limit:?}")
+            }
+        }
+    }
+}
+
+impl StdError for Error {}

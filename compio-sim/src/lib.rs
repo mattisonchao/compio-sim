@@ -1,0 +1,41 @@
+//! Deterministic simulation testing for [compio].
+//!
+//! A [`Sim`] runs async code on a compio runtime whose clock is virtual:
+//! when no task can run, time jumps to the next timer instead of sleeping, so
+//! a test full of long timeouts finishes at once. Random choices come from
+//! [`rand`], seeded per run, and every time jump and draw is recorded in a
+//! [`Trace`], so a failing seed can be replayed and a lost replay pinpointed.
+//!
+//! # Limitations
+//!
+//! Only time and randomness are simulated so far. Sockets, files, blocking
+//! tasks and other threads still use the kernel and real time, and
+//! [`std::time::Instant`] and [`std::time::SystemTime`] read the real clock.
+//! Code that uses them still runs, but is not guaranteed to replay from its
+//! seed. See [`Builder::io_grace`].
+//!
+//! [compio]: https://docs.rs/compio
+
+#![warn(missing_docs)]
+
+mod clock;
+mod context;
+pub mod rand;
+mod sim;
+pub mod time;
+mod trace;
+
+pub use crate::{
+    sim::{Builder, Error, Sim},
+    trace::{Divergence, Event, Trace},
+};
+
+/// Whether this thread is running inside a simulation.
+pub fn is_simulation() -> bool {
+    context::try_with(|_| ()).is_some()
+}
+
+/// The seed of the simulation running on this thread, if any.
+pub fn seed() -> Option<u64> {
+    context::try_with(|shared| shared.seed)
+}

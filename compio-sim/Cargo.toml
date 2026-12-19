@@ -1,0 +1,19 @@
+[package]
+name = "compio-sim"
+description = "Deterministic simulation testing for compio"
+categories = ["asynchronous", "development-tools::testing"]
+keywords = ["async", "simulation", "testing", "deterministic"]
+readme = "../README.md"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+compio = { workspace = true, features = ["runtime", "time"] }
+
+[features]
+default = ["io-uring"]
+# Driver backends of compio; see compio's features of the same names.
+io-uring = ["compio/io-uring"]
+polling = ["compio/polling"]

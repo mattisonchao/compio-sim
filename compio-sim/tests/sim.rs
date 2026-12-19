@@ -1,0 +1,246 @@
+use std::{
+    cell::RefCell,
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use compio::time::{sleep, timeout};
+use compio_sim::{Builder, Error, Event, Sim};
+
+fn sim(seed: u64) -> Sim {
+    Builder::new().seed(seed).build().unwrap()
+}
+
+#[test]
+fn hours_of_sleep_take_no_real_time() {
+    let real = Instant::now();
+    let mut sim = sim(0);
+    sim.block_on(async {
+        let start = compio::time::Instant::now();
+        sleep(Duration::from_secs(10 * 3600)).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(10 * 3600));
+    })
+    .unwrap();
+    assert_eq!(sim.elapsed(), Duration::from_secs(10 * 3600));
+    assert!(real.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn timeouts_fire_in_virtual_time() {
+    let mut sim = sim(0);
+    let result = sim
+        .block_on(async { timeout(Duration::from_secs(5), sleep(Duration::from_secs(60))).await })
+        .unwrap();
+    assert!(result.is_err());
+    assert_eq!(sim.elapsed(), Duration::from_secs(5));
+
+    // The inner future wins when it is faster.
+    let result = sim
+        .block_on(async { timeout(Duration::from_secs(5), sleep(Duration::from_secs(1))).await })
+        .unwrap();
+    assert!(result.is_ok());
+    assert_eq!(sim.elapsed(), Duration::from_secs(6));
+}
+
+#[test]
+fn spawned_tasks_wake_in_deadline_order() {
+    let mut sim = sim(0);
+    let order = sim
+        .block_on(async {
+            let order = Rc::new(RefCell::new(Vec::new()));
+            let handles: Vec<_> = [3u64, 1, 2]
+                .into_iter()
+                .map(|secs| {
+                    let order = order.clone();
+                    compio::runtime::spawn(async move {
+                        sleep(Duration::from_secs(secs)).await;
+                        order.borrow_mut().push((secs, compio_sim::time::elapsed()));
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.await.unwrap();
+            }
+            Rc::try_unwrap(order).unwrap().into_inner()
+        })
+        .unwrap();
+    assert_eq!(
+        order,
+        [1, 2, 3].map(|s| (s, Duration::from_secs(s))).to_vec()
+    );
+}
+
+/// Sleeps for random durations and returns the trace.
+fn random_sleeps(seed: u64) -> compio_sim::Trace {
+    let mut sim = sim(seed);
+    sim.block_on(async {
+        for _ in 0..10 {
+            let ms = compio_sim::rand::below(1000);
+            sleep(Duration::from_millis(ms)).await;
+        }
+    })
+    .unwrap();
+    sim.trace()
+}
+
+#[test]
+fn same_seed_gives_same_trace() {
+    let a = random_sleeps(7);
+    let b = random_sleeps(7);
+    assert_eq!(a, b);
+    assert_eq!(a.hash(), b.hash());
+    assert_eq!(a.first_divergence(&b), None);
+    assert!(
+        a.events()
+            .iter()
+            .any(|e| matches!(e, Event::Advance { .. }))
+    );
+    assert!(a.events().iter().any(|e| matches!(e, Event::Random { .. })));
+}
+
+#[test]
+fn different_seeds_give_different_traces() {
+    let a = random_sleeps(1);
+    let b = random_sleeps(2);
+    assert_ne!(a.hash(), b.hash());
+    assert!(a.first_divergence(&b).is_some());
+}
+
+#[test]
+fn deadlock_is_reported() {
+    let mut sim = Builder::new().io_grace(Duration::ZERO).build().unwrap();
+    let err = sim
+        .block_on(async {
+            sleep(Duration::from_secs(2)).await;
+            std::future::pending::<()>().await
+        })
+        .unwrap_err();
+    assert_eq!(
+        err,
+        Error::Deadlock {
+            elapsed: Duration::from_secs(2)
+        }
+    );
+    assert!(err.to_string().contains("deadlock"));
+}
+
+#[test]
+fn deadlock_is_reported_after_the_io_grace_period() {
+    let mut sim = Builder::new()
+        .io_grace(Duration::from_millis(20))
+        .build()
+        .unwrap();
+    let real = Instant::now();
+    let err = sim.block_on(std::future::pending::<()>()).unwrap_err();
+    assert!(matches!(err, Error::Deadlock { .. }));
+    assert!(real.elapsed() >= Duration::from_millis(20));
+}
+
+#[test]
+fn deadlock_on_a_task_that_never_finishes() {
+    let mut sim = Builder::new().io_grace(Duration::ZERO).build().unwrap();
+    let err = sim
+        .block_on(async {
+            let stuck = compio::runtime::spawn(std::future::pending::<()>());
+            stuck.await
+        })
+        .unwrap_err();
+    assert!(matches!(err, Error::Deadlock { .. }));
+}
+
+#[test]
+fn time_limit_stops_endless_timers() {
+    let mut sim = Builder::new()
+        .time_limit(Duration::from_secs(60))
+        .build()
+        .unwrap();
+    let err = sim
+        .block_on(async {
+            let mut ticks = compio::time::interval(Duration::from_secs(1));
+            loop {
+                ticks.tick().await;
+            }
+        })
+        .unwrap_err();
+    assert_eq!(
+        err,
+        Error::TimeLimit {
+            limit: Duration::from_secs(60)
+        }
+    );
+    assert!(sim.elapsed() <= Duration::from_secs(60));
+}
+
+#[test]
+fn real_blocking_work_finishes_within_the_grace_period() {
+    let mut sim = sim(0);
+    let value = sim
+        .block_on(async {
+            compio::runtime::spawn_blocking(|| {
+                std::thread::sleep(Duration::from_millis(5));
+                42
+            })
+            .await
+            .unwrap()
+        })
+        .unwrap();
+    assert_eq!(value, 42);
+}
+
+#[test]
+fn panic_is_resumed_and_tears_the_simulation_down() {
+    let mut sim = sim(0);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        sim.block_on(async {
+            compio::runtime::spawn(std::future::pending::<()>()).detach();
+            panic!("boom")
+        })
+    }));
+    assert!(result.is_err());
+    let again = catch_unwind(AssertUnwindSafe(|| sim.block_on(async {})));
+    assert!(again.is_err());
+}
+
+#[test]
+fn free_functions_know_the_simulation() {
+    assert!(!compio_sim::is_simulation());
+    assert_eq!(compio_sim::seed(), None);
+    let mut sim = sim(9);
+    sim.block_on(async {
+        assert!(compio_sim::is_simulation());
+        assert_eq!(compio_sim::seed(), Some(9));
+    })
+    .unwrap();
+    assert!(!compio_sim::is_simulation());
+}
+
+#[test]
+fn rand_helpers_stay_in_range() {
+    let mut sim = sim(3);
+    sim.block_on(async {
+        for _ in 0..1000 {
+            assert!(compio_sim::rand::below(7) < 7);
+            assert!((10..20).contains(&compio_sim::rand::range(10..20)));
+            let x = compio_sim::rand::f64();
+            assert!((0.0..1.0).contains(&x));
+        }
+        assert!(!compio_sim::rand::chance(0.0));
+        assert!(compio_sim::rand::chance(1.0));
+        let mut items = [1, 2, 3, 4, 5];
+        compio_sim::rand::shuffle(&mut items);
+        items.sort();
+        assert_eq!(items, [1, 2, 3, 4, 5]);
+        assert_eq!(compio_sim::rand::choose::<u8>(&[]), None);
+        let mut buf = [0u8; 13];
+        compio_sim::rand::fill(&mut buf);
+        assert_ne!(buf, [0; 13]);
+    })
+    .unwrap();
+}
+
+#[test]
+#[should_panic(expected = "inside a simulation")]
+fn rand_outside_a_simulation_panics() {
+    compio_sim::rand::u64();
+}

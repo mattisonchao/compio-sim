@@ -1,0 +1,83 @@
+//! The simulation running on this thread, for the free functions.
+
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+
+use crate::{
+    clock::VirtualClock,
+    rand::Rng,
+    trace::{Event, Trace},
+};
+
+/// State of one simulation that code inside it can reach.
+#[derive(Debug)]
+pub(crate) struct Shared {
+    pub(crate) seed: u64,
+    pub(crate) clock: Arc<VirtualClock>,
+    rng: RefCell<Rng>,
+    trace: RefCell<Trace>,
+}
+
+impl Shared {
+    pub(crate) fn new(seed: u64, clock: Arc<VirtualClock>) -> Self {
+        Self {
+            seed,
+            clock,
+            rng: RefCell::new(Rng::new(seed)),
+            trace: RefCell::new(Trace::default()),
+        }
+    }
+
+    pub(crate) fn next_u64(&self) -> u64 {
+        let value = self.rng.borrow_mut().next_u64();
+        self.record(Event::Random { value });
+        value
+    }
+
+    pub(crate) fn advance(&self, by: Duration) {
+        let to = self.clock.advance(by);
+        self.record(Event::Advance { to });
+    }
+
+    pub(crate) fn record(&self, event: Event) {
+        self.trace.borrow_mut().push(event);
+    }
+
+    pub(crate) fn trace(&self) -> Trace {
+        self.trace.borrow().clone()
+    }
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
+}
+
+/// Makes `shared` the current simulation until the guard is dropped, then
+/// restores the previous one (simulations may nest).
+pub(crate) fn enter(shared: Rc<Shared>) -> EnterGuard {
+    let previous = CURRENT.with(|current| current.borrow_mut().replace(shared));
+    EnterGuard { previous }
+}
+
+pub(crate) struct EnterGuard {
+    previous: Option<Rc<Shared>>,
+}
+
+impl Drop for EnterGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        CURRENT.with(|current| *current.borrow_mut() = previous);
+    }
+}
+
+pub(crate) fn try_with<T>(f: impl FnOnce(&Shared) -> T) -> Option<T> {
+    let shared = CURRENT.with(|current| current.borrow().clone())?;
+    Some(f(&shared))
+}
+
+#[track_caller]
+pub(crate) fn with<T>(f: impl FnOnce(&Shared) -> T) -> T {
+    match try_with(f) {
+        Some(value) => value,
+        None => panic!("compio-sim: this function must be called inside a simulation"),
+    }
+}

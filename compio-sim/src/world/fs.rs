@@ -168,9 +168,10 @@ pub enum ImageEntry {
     },
 }
 
-/// The durable state of a disk, as a power loss right now would keep it with
-/// every unsynced write lost. Taken with
-/// [`Disk::snapshot`](crate::fs::Disk::snapshot), edited, and booted with
+/// The files of a disk. [`Disk::snapshot`](crate::fs::Disk::snapshot) takes
+/// the durable state, as a power loss right now would keep it with every
+/// unsynced write lost; [`Disk::image`](crate::fs::Disk::image) takes what
+/// reads see now. Either can be edited and booted with
 /// [`Disk::boot`](crate::fs::Disk::boot).
 ///
 /// Hard links become independent files.
@@ -381,17 +382,29 @@ impl Fs {
     /// The durable state, as a power loss now would keep it with every
     /// unsynced write lost.
     pub(crate) fn snapshot(&self) -> DiskImage {
+        self.image_of(&self.durable, true)
+    }
+
+    /// The state reads see now, unsynced changes included.
+    pub(crate) fn image(&self) -> DiskImage {
+        self.image_of(&self.entries, false)
+    }
+
+    fn image_of(&self, names: &BTreeMap<PathBuf, u64>, durable: bool) -> DiskImage {
         let mut image = DiskImage::default();
-        for (path, ino) in &self.durable {
+        for (path, ino) in names {
             let inode = &self.inodes[ino];
+            let (data, mode) = if durable {
+                (&inode.durable, inode.durable_mode)
+            } else {
+                (&inode.data, inode.mode)
+            };
             let entry = match inode.kind {
                 Kind::File => ImageEntry::File {
-                    data: inode.durable.clone(),
-                    mode: inode.durable_mode,
+                    data: data.clone(),
+                    mode,
                 },
-                Kind::Dir => ImageEntry::Dir {
-                    mode: inode.durable_mode,
-                },
+                Kind::Dir => ImageEntry::Dir { mode },
                 Kind::Symlink => ImageEntry::Symlink {
                     target: inode.target.clone(),
                 },

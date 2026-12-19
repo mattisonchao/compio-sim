@@ -157,6 +157,13 @@ impl Disk {
         self.with(|st| st.fs().snapshot())
     }
 
+    /// What the disk holds now, as a read would see it: unsynced writes and
+    /// names included. Use it to check the files of a stopped process, or of
+    /// a machine that is down, without running code on it.
+    pub fn image(self) -> DiskImage {
+        self.with(|st| st.fs().image())
+    }
+
     /// Replace the disk with `image`, as a restart onto another disk: open
     /// files are closed and everything in the image is durable.
     pub fn boot(self, image: &DiskImage) {

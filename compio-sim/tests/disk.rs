@@ -372,3 +372,30 @@ fn fadvise_on_a_socket_is_espipe() {
         assert_eq!(res, libc::ESPIPE);
     });
 }
+
+#[test]
+fn a_stopped_process_leaves_its_files_readable_in_the_disk_image() {
+    let mut sim = Builder::new().build().unwrap();
+    sim.block_on(async {
+        let dc = compio_sim::machine::add_datacenter();
+        let m = compio_sim::machine::add("replica", dc);
+        let disk = Disk::of(m);
+        disk.create_dir_all("/data").unwrap();
+        let replica = compio_sim::process::spawn_on(m, "replica", || async {
+            let mut file = open_rw("/data/log").await;
+            file.write_all_at(b"entry".to_vec(), 0).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        while disk.image().read("/data/log") != Some(&b"entry"[..]) {
+            compio::time::sleep(Duration::from_millis(1)).await;
+        }
+        compio_sim::process::kill(replica);
+        // The page cache outlives the process; nothing was synced.
+        assert_eq!(disk.image().read("/data/log"), Some(&b"entry"[..]));
+        assert_eq!(disk.snapshot().read("/data/log"), None);
+        // A power loss leaves only the durable state.
+        compio_sim::machine::kill(m);
+        assert_eq!(disk.image().read("/data/log"), None);
+    })
+    .unwrap();
+}

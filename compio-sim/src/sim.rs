@@ -16,7 +16,7 @@ use compio::runtime::{Runtime, RuntimeBuilder};
 
 #[cfg(compio_sim)]
 use crate::world::{self, World};
-use crate::{clock::VirtualClock, context, context::Shared, trace::Trace};
+use crate::{Scheduling, clock::VirtualClock, context, context::Shared, trace::Trace};
 
 /// How long, in real time, an idle simulation waits for real I/O by default.
 const DEFAULT_IO_GRACE: Duration = Duration::from_millis(100);
@@ -40,6 +40,7 @@ pub struct Builder {
     time_limit: Option<Duration>,
     #[cfg(compio_sim)]
     udp_loss: f64,
+    scheduling: Scheduling,
 }
 
 impl Default for Builder {
@@ -57,6 +58,7 @@ impl Builder {
             time_limit: None,
             #[cfg(compio_sim)]
             udp_loss: 0.0,
+            scheduling: Scheduling::Random,
         }
     }
 
@@ -100,6 +102,13 @@ impl Builder {
         self
     }
 
+    /// Sets how runnable tasks are ordered. Defaults to
+    /// [`Scheduling::Random`].
+    pub fn scheduling(&mut self, scheduling: Scheduling) -> &mut Self {
+        self.scheduling = scheduling;
+        self
+    }
+
     /// Builds the simulation, with its own compio runtime.
     ///
     /// With `--cfg compio_sim` it also creates the simulated network and
@@ -121,7 +130,12 @@ impl Builder {
         // The runtime's driver keeps the context it is built in.
         #[cfg(compio_sim)]
         let entered = context.enter();
-        let runtime = RuntimeBuilder::new().clock(clock).build()?;
+        let mut runtime = RuntimeBuilder::new();
+        runtime.clock(clock);
+        if let Some(factory) = self.scheduling.factory() {
+            runtime.scheduler(factory);
+        }
+        let runtime = runtime.build()?;
         #[cfg(compio_sim)]
         drop(entered);
         Ok(Sim {
@@ -139,7 +153,8 @@ impl Builder {
 
 /// A deterministic simulation on a compio runtime.
 ///
-/// Tasks run on one thread in compio's own order. When none can run, virtual
+/// Tasks run on one thread, in an order drawn from the seed (see
+/// [`Scheduling`](crate::Scheduling)). When none can run, virtual
 /// time jumps straight to the next timer instead of sleeping, so hours of
 /// timeouts pass in microseconds. Random values come from
 /// [`rand`](crate::rand), seeded from [`Builder::seed`], and every jump and

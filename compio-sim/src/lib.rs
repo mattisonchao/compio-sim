@@ -38,6 +38,7 @@ pub mod fs;
 pub mod net;
 pub mod rand;
 pub mod runner;
+mod sched;
 mod sim;
 pub mod time;
 mod trace;
@@ -48,6 +49,7 @@ mod world;
 pub use compio_sim_macros::test;
 
 pub use crate::{
+    sched::Scheduling,
     sim::{Builder, Error, Sim},
     trace::{Divergence, Event, Trace},
 };

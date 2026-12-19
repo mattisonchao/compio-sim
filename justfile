@@ -6,7 +6,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # Build with compio's polling driver instead of io_uring.
 polling := "--no-default-features --features compio-sim/macros,compio-sim/polling"
 # Crates published to crates.io, dependencies first.
-published := "compio-sim-macros compio-sim"
+published := "compio-sim-buggify compio-sim-macros compio-sim"
 
 # List the recipes.
 default:

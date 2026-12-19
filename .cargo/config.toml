@@ -1,0 +1,5 @@
+[env]
+# aws-lc seeds its generators from CPU timing jitter by default, which no
+# simulation can replay. Without it, aws-lc seeds each thread from
+# `getrandom`, which compio-sim answers from the seed under `--cfg compio_sim`.
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"

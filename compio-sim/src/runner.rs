@@ -6,6 +6,7 @@ use std::{
     future::Future,
     ops::Range,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    thread,
 };
 
 use crate::{Builder, Error, Sim, Trace};
@@ -48,7 +49,7 @@ impl<E: Debug> TestResult for Result<(), E> {
 /// See [`Config::run`] and [`Config::from_env`].
 pub fn run<F, Fut>(name: &str, body: F)
 where
-    F: Fn() -> Fut,
+    F: Fn() -> Fut + Sync,
     Fut: Future,
     Fut::Output: TestResult,
 {
@@ -118,7 +119,7 @@ impl Config {
     /// See [`Config::run_test`].
     pub fn run<F, Fut>(&self, name: &str, body: F)
     where
-        F: Fn() -> Fut,
+        F: Fn() -> Fut + Sync,
         Fut: Future,
         Fut::Output: TestResult,
     {
@@ -132,15 +133,22 @@ impl Config {
     /// Panics if a seed fails, deadlocks or (when checking) does not replay.
     /// A panic of the test is printed by the panic hook as usual, followed by
     /// the seed and how to replay it, and is then resumed.
-    pub fn run_test<T: Test + ?Sized>(&self, name: &str, test: &T) {
+    pub fn run_test<T: Test + Sync + ?Sized>(&self, name: &str, test: &T) {
         for seed in self.seeds.clone() {
-            let first = run_seed(name, seed, test);
+            let (first, first_datagrams) = run_seed(name, seed, test);
             if self.check_determinism {
-                let second = run_seed(name, seed, test);
+                let (second, second_datagrams) = run_seed(name, seed, test);
                 if let Some(divergence) = first.first_divergence(&second) {
                     panic!(
                         "compio-sim: `{name}` is not deterministic with seed {seed}, \
                          {divergence}\nreplay with {SEED_ENV}={seed} \
+                         {CHECK_DETERMINISM_ENV}=1 cargo test {name}"
+                    );
+                }
+                if first_datagrams != second_datagrams {
+                    panic!(
+                        "compio-sim: `{name}` is not deterministic with seed {seed}: the two \
+                         runs sent different UDP payloads\nreplay with {SEED_ENV}={seed} \
                          {CHECK_DETERMINISM_ENV}=1 cargo test {name}"
                     );
                 }
@@ -183,7 +191,32 @@ where
     }
 }
 
-fn run_seed<T: Test + ?Sized>(name: &str, seed: u64, test: &T) -> Trace {
+/// Runs one seed on a thread of its own.
+///
+/// Some state is made once per thread from the OS's random source: the
+/// keys of `std`'s hash maps and `rand`'s thread generator. On a new thread
+/// it is made inside the simulation, from the seed, so two runs of a seed
+/// iterate their hash maps in the same order.
+fn run_seed<T: Test + Sync + ?Sized>(name: &str, seed: u64, test: &T) -> (Trace, u64) {
+    let current = thread::current();
+    let mut builder = thread::Builder::new();
+    if let Some(thread_name) = current.name() {
+        builder = builder.name(thread_name.to_owned());
+    }
+    thread::scope(|scope| {
+        let run = builder
+            .spawn_scoped(scope, || run_seed_here(name, seed, test))
+            .expect("compio-sim: failed to start a thread for the seed");
+        match run.join() {
+            Ok(run) => run,
+            Err(payload) => resume_unwind(payload),
+        }
+    })
+}
+
+/// Runs one seed on this thread. Returns its trace and the digest of the
+/// UDP payloads it sent (zero without `--cfg compio_sim`).
+fn run_seed_here<T: Test + ?Sized>(name: &str, seed: u64, test: &T) -> (Trace, u64) {
     let replay = || format!("replay with {SEED_ENV}={seed} cargo test {name}");
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let mut builder = Builder::new();
@@ -194,10 +227,14 @@ fn run_seed<T: Test + ?Sized>(name: &str, seed: u64, test: &T) -> Trace {
             .build()
             .expect("compio-sim: failed to build the runtime");
         let result = test.run(&mut sim);
-        (result, sim.trace())
+        #[cfg(compio_sim)]
+        let datagrams = sim.datagram_digest();
+        #[cfg(not(compio_sim))]
+        let datagrams = 0;
+        (result, (sim.trace(), datagrams))
     }));
     match outcome {
-        Ok((Ok(()), trace)) => trace,
+        Ok((Ok(()), run)) => run,
         Ok((Err(e), _)) => panic!(
             "compio-sim: `{name}` failed with seed {seed}: {e}\n{}",
             replay()

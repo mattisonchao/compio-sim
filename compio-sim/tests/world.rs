@@ -268,3 +268,27 @@ fn a_writer_blocked_on_full_buffers_fails_when_the_peer_closes() {
         })
         .unwrap();
 }
+
+#[test]
+fn net_latency_sets_the_delay_of_every_packet() {
+    let elapsed = |min, max| {
+        Builder::new()
+            .net_latency(min, max)
+            .build()
+            .unwrap()
+            .block_on(echo())
+            .unwrap()
+    };
+    // Handshake, request and response: four one-way trips.
+    let ms = Duration::from_millis(1);
+    assert_eq!(elapsed(ms, ms), 4 * ms);
+    assert_eq!(elapsed(Duration::ZERO, Duration::ZERO), Duration::ZERO);
+    let ranged = elapsed(ms, 2 * ms);
+    assert!((4 * ms..=8 * ms).contains(&ranged), "{ranged:?}");
+}
+
+#[test]
+#[should_panic(expected = "greater than max")]
+fn net_latency_rejects_an_empty_range() {
+    Builder::new().net_latency(Duration::from_millis(2), Duration::from_millis(1));
+}

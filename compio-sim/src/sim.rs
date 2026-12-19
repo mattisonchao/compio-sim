@@ -53,6 +53,8 @@ pub struct Builder {
     udp_loss: f64,
     #[cfg(compio_sim)]
     max_read_chunk: usize,
+    #[cfg(compio_sim)]
+    net_latency: (Duration, Duration),
     scheduling: Scheduling,
 }
 
@@ -75,6 +77,8 @@ impl Builder {
             udp_loss: 0.0,
             #[cfg(compio_sim)]
             max_read_chunk: usize::MAX,
+            #[cfg(compio_sim)]
+            net_latency: world::Config::default().net_latency,
             scheduling: Scheduling::Random,
         }
     }
@@ -149,6 +153,25 @@ impl Builder {
         self
     }
 
+    /// Sets the range the one-way delay of each packet on the simulated
+    /// network is drawn from (`--cfg compio_sim` only). Defaults to 50 µs to
+    /// 2 ms. Equal bounds give every packet the same delay, and zero
+    /// delivers packets at once. Unix sockets never have a delay, and
+    /// [`net::add_latency`](crate::net::add_latency) adds to this.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `min` is greater than `max`.
+    #[cfg(compio_sim)]
+    pub fn net_latency(&mut self, min: Duration, max: Duration) -> &mut Self {
+        assert!(
+            min <= max,
+            "compio-sim: net_latency min {min:?} is greater than max {max:?}"
+        );
+        self.net_latency = (min, max);
+        self
+    }
+
     /// Sets how runnable tasks are ordered. Defaults to
     /// [`Scheduling::Random`].
     pub fn scheduling(&mut self, scheduling: Scheduling) -> &mut Self {
@@ -179,6 +202,7 @@ impl Builder {
             let config = world::Config {
                 udp_loss: self.udp_loss,
                 max_read_chunk: self.max_read_chunk,
+                net_latency: self.net_latency,
                 ..world::Config::default()
             };
             let world = Rc::new(World::new(shared.clone(), config));

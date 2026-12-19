@@ -13,6 +13,12 @@
 //! | `pthread_create` | `std::thread::spawn` |
 //! | `getaddrinfo` | `ToSocketAddrs` for host names |
 //! | `nanosleep`, `clock_nanosleep` | `std::thread::sleep` |
+//! | `stat`, `lstat`, `fstatat`, `statx` and their `64` forms (reported as `stat`) | `std::fs::metadata`, `Path::exists` |
+//! | `mkdir`, `mkdirat` (`mkdir`) | `std::fs::create_dir` |
+//! | `unlink`, `unlinkat` (`unlink`) | `std::fs::remove_file` |
+//! | `rename`, `renameat` (`rename`) | `std::fs::rename` |
+//! | `flock`, and `fcntl` lock commands (`lock`) | `File::lock`, `fd-lock` |
+//! | `read`, `pread`, `readv` and `write`, `pwrite`, `writev` with their `64` forms (`read`, `write`), and `fstat` through `statx` (`stat`), on a real fd made inside the simulation | `std::fs::File` opened inside |
 //!
 //! (`open` itself cannot be replaced from Rust: it is variadic. The standard
 //! library opens files with `open64` on Linux.)
@@ -23,9 +29,12 @@
 //! [`Error::Escape`](crate::Error::Escape). [`Escapes`] lets a test only warn,
 //! or allow some calls.
 //!
-//! Writes to stdout and stderr, the simulation driver's own placeholder fds,
-//! and anything before or after a simulation runs on the thread are not
-//! escapes. Without `--cfg compio_sim`, or off Linux, nothing is caught.
+//! A real fd counts as made inside the simulation when an `open` or `socket`
+//! escape on it was allowed or only warned about. Reads and writes on any
+//! other fd are not escapes: stdin, stdout and stderr, the simulation
+//! driver's own placeholder and epoll fds, and fds opened outside any
+//! simulation. Neither is anything before or after a simulation runs on the
+//! thread. Without `--cfg compio_sim`, or off Linux, nothing is caught.
 
 use std::fmt;
 

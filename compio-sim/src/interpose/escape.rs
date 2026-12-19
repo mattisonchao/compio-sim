@@ -12,30 +12,47 @@ use libc::{
 use crate::{
     context,
     escape::Escape,
-    interpose::{internal, is_internal, real, set_errno},
+    interpose::{fds, internal, is_internal, real, set_errno},
 };
+
+/// What happens to a call that may escape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Verdict {
+    /// No simulation is running on the thread, or compio-sim itself calls.
+    Outside,
+    /// Inside a simulation, allowed or only warned about.
+    Let,
+    /// Inside a simulation, and denied.
+    Deny,
+}
 
 /// Whether `call` may go to libc. `detail` describes its argument.
 fn allowed(call: &'static str, detail: impl FnOnce() -> String) -> bool {
+    check(call, detail) != Verdict::Deny
+}
+
+/// Decides what happens to `call`, reporting it if it escapes.
+pub(super) fn check(call: &'static str, detail: impl FnOnce() -> String) -> Verdict {
     if is_internal() || std::thread::panicking() {
-        return true;
+        return Verdict::Outside;
     }
     let Some(shared) = context::current() else {
-        return true;
+        return Verdict::Outside;
     };
     // Formatting the report and resolving the backtrace open files of their
     // own; those are compio-sim's, not the program's.
-    internal(|| {
+    let lets = internal(|| {
         shared.escape(call, || Escape {
             call,
             detail: detail(),
             backtrace: Backtrace::force_capture().to_string(),
         })
-    })
+    });
+    if lets { Verdict::Let } else { Verdict::Deny }
 }
 
 /// A C string argument for a report.
-fn text(s: *const c_char) -> String {
+pub(super) fn text(s: *const c_char) -> String {
     if s.is_null() {
         return String::new();
     }
@@ -44,7 +61,7 @@ fn text(s: *const c_char) -> String {
     format!("{:?}", s.to_string_lossy())
 }
 
-fn deny() -> c_int {
+pub(super) fn deny() -> c_int {
     set_errno(libc::EPERM);
     -1
 }
@@ -56,12 +73,15 @@ fn deny() -> c_int {
 /// As for libc's function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn socket(domain: c_int, ty: c_int, protocol: c_int) -> c_int {
-    if !allowed("socket", String::new) {
+    let verdict = check("socket", String::new);
+    if verdict == Verdict::Deny {
         return deny();
     }
     let real = real!(c"socket" as unsafe extern "C" fn(c_int, c_int, c_int) -> c_int);
     // SAFETY: forwarded unchanged.
-    unsafe { real(domain, ty, protocol) }
+    let fd = unsafe { real(domain, ty, protocol) };
+    fds::created(verdict, fd);
+    fd
 }
 
 /// `socketpair(2)`.
@@ -76,13 +96,21 @@ pub unsafe extern "C" fn socketpair(
     protocol: c_int,
     fds: *mut c_int,
 ) -> c_int {
-    if !allowed("socketpair", String::new) {
+    let verdict = check("socketpair", String::new);
+    if verdict == Verdict::Deny {
         return deny();
     }
     let real =
         real!(c"socketpair" as unsafe extern "C" fn(c_int, c_int, c_int, *mut c_int) -> c_int);
     // SAFETY: forwarded unchanged.
-    unsafe { real(domain, ty, protocol, fds) }
+    let result = unsafe { real(domain, ty, protocol, fds) };
+    if result == 0 {
+        // SAFETY: on success libc wrote two fds.
+        let pair = unsafe { [*fds, *fds.add(1)] };
+        pair.into_iter()
+            .for_each(|fd| super::fds::created(verdict, fd));
+    }
+    result
 }
 
 /// `bind(2)`.
@@ -128,12 +156,15 @@ pub unsafe extern "C" fn connect(fd: c_int, addr: *const sockaddr, len: socklen_
 /// As for libc's function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn open64(path: *const c_char, flags: c_int, mode: mode_t) -> c_int {
-    if !allowed("open", || text(path)) {
+    let verdict = check("open", || text(path));
+    if verdict == Verdict::Deny {
         return deny();
     }
     let real = real!(c"open64" as unsafe extern "C" fn(*const c_char, c_int, ...) -> c_int);
     // SAFETY: forwarded unchanged.
-    unsafe { real(path, flags, mode) }
+    let fd = unsafe { real(path, flags, mode) };
+    fds::created(verdict, fd);
+    fd
 }
 
 /// `openat(2)`.
@@ -148,12 +179,15 @@ pub unsafe extern "C" fn openat(
     flags: c_int,
     mode: mode_t,
 ) -> c_int {
-    if !allowed("open", || text(path)) {
+    let verdict = check("open", || text(path));
+    if verdict == Verdict::Deny {
         return deny();
     }
     let real = real!(c"openat" as unsafe extern "C" fn(c_int, *const c_char, c_int, ...) -> c_int);
     // SAFETY: forwarded unchanged.
-    unsafe { real(dir, path, flags, mode) }
+    let fd = unsafe { real(dir, path, flags, mode) };
+    fds::created(verdict, fd);
+    fd
 }
 
 /// `openat64(2)`.
@@ -168,13 +202,16 @@ pub unsafe extern "C" fn openat64(
     flags: c_int,
     mode: mode_t,
 ) -> c_int {
-    if !allowed("open", || text(path)) {
+    let verdict = check("open", || text(path));
+    if verdict == Verdict::Deny {
         return deny();
     }
     let real =
         real!(c"openat64" as unsafe extern "C" fn(c_int, *const c_char, c_int, ...) -> c_int);
     // SAFETY: forwarded unchanged.
-    unsafe { real(dir, path, flags, mode) }
+    let fd = unsafe { real(dir, path, flags, mode) };
+    fds::created(verdict, fd);
+    fd
 }
 
 type StartRoutine = extern "C" fn(*mut c_void) -> *mut c_void;
@@ -273,3 +310,4 @@ pub unsafe extern "C" fn clock_nanosleep(
     // SAFETY: forwarded unchanged.
     unsafe { real(clock, flags, req, rem) }
 }
+

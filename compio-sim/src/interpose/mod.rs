@@ -23,6 +23,7 @@ pub(crate) mod clock;
 mod elf;
 pub(crate) mod entropy;
 pub(crate) mod escape;
+mod fds;
 
 use std::{
     cell::Cell,

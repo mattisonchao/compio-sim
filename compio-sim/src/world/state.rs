@@ -60,6 +60,10 @@ pub(crate) enum Object {
 pub(crate) struct Owner {
     pub(crate) host: Host,
     pub(crate) process: Option<crate::process::Process>,
+    // The core of `process` that holds the object: the one that opened it,
+    // or the last one that used it, since a connection can be handed over
+    // to another core.
+    pub(crate) core: Option<usize>,
 }
 
 /// Something that happens at a virtual instant.
@@ -93,6 +97,8 @@ pub(crate) struct State {
     pub(crate) host: Host,
     // The process calling into the world right now, if any.
     pub(crate) process: Option<crate::process::Process>,
+    // The core of `process` calling into the world right now, if any.
+    pub(crate) core: Option<usize>,
     // Draws go to the simulation's `Net` and `Disk` streams.
     pub(super) shared: Rc<Shared>,
     pub(super) now: Duration,
@@ -113,6 +119,7 @@ impl State {
             config,
             host: Host::ROOT,
             process: None,
+            core: None,
             shared,
             now: Duration::ZERO,
             seq: 0,
@@ -164,6 +171,18 @@ impl State {
             .collect();
         for h in owned {
             self.close_object(h, true);
+        }
+    }
+
+    /// The calling core uses `h`: if its process owns `h`, the calling core
+    /// now holds it.
+    pub(crate) fn hold(&mut self, h: SimHandle) {
+        let (process, core) = (self.process, self.core);
+        if let Some(owner) = self.owners.get_mut(&h)
+            && owner.process == process
+            && process.is_some()
+        {
+            owner.core = core;
         }
     }
 
@@ -223,6 +242,7 @@ impl State {
             Owner {
                 host: self.host,
                 process: self.process,
+                core: self.core,
             },
         );
         h

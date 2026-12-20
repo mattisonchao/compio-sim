@@ -42,6 +42,7 @@ impl World {
         let mut state = self.state.borrow_mut();
         state.now = self.shared.clock.elapsed();
         state.process = self.shared.active();
+        state.core = self.shared.active_core();
         state.host = self.shared.host();
         f(&mut state)
     }
@@ -248,11 +249,21 @@ impl SimWorld for World {
     }
 
     fn accept(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<(SimHandle, SockAddr)>> {
-        self.with_state(|st| net::accept(st, cx, h))
+        self.with_state(|st| {
+            st.hold(h);
+            let accepted = net::accept(st, cx, h);
+            if let Poll::Ready(Ok((conn, _))) = &accepted {
+                st.hold(*conn);
+            }
+            accepted
+        })
     }
 
     fn connect(&self, cx: &mut OpCx<'_>, h: SimHandle, addr: &SockAddr) -> Poll<io::Result<()>> {
-        self.with_state(|st| net::connect(st, cx, h, addr))
+        self.with_state(|st| {
+            st.hold(h);
+            net::connect(st, cx, h, addr)
+        })
     }
 
     fn shutdown(&self, _: &mut OpCx<'_>, h: SimHandle, how: Shutdown) -> Poll<io::Result<()>> {
@@ -268,7 +279,10 @@ impl SimWorld for World {
         addr: Option<&SockAddr>,
         _: SendFlags,
     ) -> Poll<io::Result<usize>> {
-        self.with_state(|st| net::send(st, cx, h, bufs, control, addr))
+        self.with_state(|st| {
+            st.hold(h);
+            net::send(st, cx, h, bufs, control, addr)
+        })
     }
 
     fn recv_msg(
@@ -279,7 +293,10 @@ impl SimWorld for World {
         control: &mut [u8],
         flags: RecvFlags,
     ) -> Poll<io::Result<RecvMeta>> {
-        self.with_state(|st| net::recv(st, cx, h, bufs, control, flags))
+        self.with_state(|st| {
+            st.hold(h);
+            net::recv(st, cx, h, bufs, control, flags)
+        })
     }
 
     fn open(

@@ -257,6 +257,10 @@ impl ClusterSpec {
     /// from inside it: like [`class`](Self::class), but with the
     /// [`Role::Tester`], so fault workloads never kill them (network faults
     /// still reach their machines).
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`class`](Self::class) does.
     pub fn testers<F, Fut>(mut self, name: &str, count: RangeInclusive<usize>, main: F) -> Self
     where
         F: Fn(Member) -> Fut + 'static,

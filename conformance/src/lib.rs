@@ -37,8 +37,10 @@ impl Backend {
 
 /// Runs `f` to completion on a fresh runtime using `backend`.
 ///
-/// Panics if the runtime does not use the requested driver, so a backend
-/// can't silently fall back to another one.
+/// # Panics
+///
+/// Panics if the runtime can't be built, or if it does not use the requested
+/// driver, so a backend can't silently fall back to another one.
 pub fn run<F, Fut>(backend: Backend, f: F) -> Fut::Output
 where
     F: FnOnce() -> Fut,
@@ -64,6 +66,10 @@ where
 
 /// Runs `f` to completion in a simulation, on compio's simulated backend
 /// (`--cfg compio_sim`).
+///
+/// # Panics
+///
+/// Panics if the simulation can't be built or doesn't finish.
 #[cfg(compio_sim)]
 pub fn run_sim<F, Fut>(f: F) -> Fut::Output
 where
@@ -83,6 +89,10 @@ pub struct Scratch {
 
 impl Scratch {
     /// Creates a new empty scratch directory.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the directory can't be created.
     pub fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);

@@ -16,8 +16,12 @@ pub(crate) fn parse(control: &[u8]) -> Vec<(i32, i32, &[u8])> {
         if len < hdr || offset + len > control.len() {
             break;
         }
-        let level = i32::from_ne_bytes(field[LEVEL..LEVEL + 4].try_into().unwrap());
-        let ty = i32::from_ne_bytes(field[LEVEL + 4..LEVEL + 8].try_into().unwrap());
+        let level = i32::from_ne_bytes(field[LEVEL..LEVEL + 4].try_into().expect("a 4-byte slice"));
+        let ty = i32::from_ne_bytes(
+            field[LEVEL + 4..LEVEL + 8]
+                .try_into()
+                .expect("a 4-byte slice"),
+        );
         out.push((level, ty, &control[offset + hdr..offset + len]));
         offset += align(len);
     }
@@ -65,9 +69,9 @@ fn read_len(field: &[u8]) -> usize {
     if cfg!(target_env = "musl") {
         // Only the `socklen_t` half carries the length.
         let half = &field[len_offset()..len_offset() + 4];
-        u32::from_ne_bytes(half.try_into().unwrap()) as usize
+        u32::from_ne_bytes(half.try_into().expect("a 4-byte slice")) as usize
     } else {
-        usize::from_ne_bytes(field[..LEVEL].try_into().unwrap())
+        usize::from_ne_bytes(field[..LEVEL].try_into().expect("a usize-sized slice"))
     }
 }
 

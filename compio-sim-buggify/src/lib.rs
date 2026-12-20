@@ -135,6 +135,11 @@ impl<T: Send + Sync + 'static> ProcessLocal<T> {
     }
 
     /// Calls `f` with the value of the current process, made on first use.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the simulator hands back a value of another type, which
+    /// would be a bug in compio-sim.
     pub fn with<R>(&'static self, f: impl FnOnce(&T) -> R) -> R {
         #[cfg(compio_sim)]
         {

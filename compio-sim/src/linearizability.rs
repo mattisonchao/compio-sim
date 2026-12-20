@@ -184,6 +184,11 @@ pub struct Pending<O, R> {
 
 impl<O, R> Pending<O, R> {
     /// Records that the operation returned `ret` now.
+    ///
+    /// # Panics
+    ///
+    /// Only on a bug in compio-sim: the entry of a pending operation stays
+    /// until it completes or fails, and both take the `Pending` by value.
     pub fn complete(self, ret: R) {
         let mut inner = self.history.inner.borrow_mut();
         let seq = inner.next_seq;

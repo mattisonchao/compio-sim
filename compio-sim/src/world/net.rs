@@ -365,7 +365,7 @@ impl Socket {
 fn int_or_byte(data: &[u8]) -> Option<u8> {
     match data.len() {
         1 => Some(data[0]),
-        4 => Some(i32::from_ne_bytes(data.try_into().unwrap()) as u8),
+        4 => Some(i32::from_ne_bytes(data.try_into().expect("4 bytes")) as u8),
         _ => None,
     }
 }

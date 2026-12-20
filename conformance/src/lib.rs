@@ -109,11 +109,13 @@ impl Scratch {
     }
 
     /// The directory path.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// A path inside the directory.
+    #[must_use]
     pub fn join(&self, name: &str) -> PathBuf {
         self.path.join(name)
     }

@@ -46,11 +46,13 @@ pub struct Site {
 
 impl Report {
     /// The counts of every assertion, by name.
+    #[must_use]
     pub fn sites(&self) -> &BTreeMap<String, Site> {
         &self.sites
     }
 
     /// The `sometimes!` assertions that were reached but never true.
+    #[must_use]
     pub fn never_hit(&self) -> Vec<&str> {
         self.sites
             .iter()
@@ -60,6 +62,7 @@ impl Report {
     }
 
     /// Whether no assertion was reached.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.sites.is_empty()
     }
@@ -107,6 +110,7 @@ impl fmt::Display for Report {
 
 /// The coverage the running simulation has recorded so far, or `None`
 /// outside a simulation.
+#[must_use]
 pub fn current() -> Option<Report> {
     context::try_with(|shared| shared.coverage.borrow().clone())
 }

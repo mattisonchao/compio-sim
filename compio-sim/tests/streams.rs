@@ -27,7 +27,7 @@ fn order(seed: u64, extra: usize) -> (Vec<u32>, compio_sim::Trace) {
     let order = sim
         .block_on(async move {
             for _ in 0..extra {
-                compio_sim::rand::u64();
+                let _ = compio_sim::rand::u64();
             }
             let order = Rc::new(RefCell::new(Vec::new()));
             let tasks: Vec<_> = (0..3)
@@ -81,7 +81,7 @@ fn user_draws_do_not_shift_network_latency() {
                 conn.write_all(b"pong".to_vec()).await.unwrap();
             });
             for _ in 0..extra {
-                compio_sim::rand::u64();
+                let _ = compio_sim::rand::u64();
             }
             let mut client = TcpStream::connect("127.0.0.1:9").await.unwrap();
             let (_, reply) = client.read_exact(Vec::with_capacity(4)).await.unwrap();

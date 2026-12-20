@@ -15,6 +15,7 @@ use crate::machine::Machine;
 /// # Panics
 ///
 /// Panics when called outside a simulation.
+#[must_use]
 pub fn elapsed() -> Duration {
     context::with(|shared| shared.clock.elapsed())
 }
@@ -47,6 +48,7 @@ pub fn set_clock_skew(machine: Machine, nanos: i64) {
 /// # Panics
 ///
 /// Panics when called outside a simulation.
+#[must_use]
 pub fn clock_skew(machine: Machine) -> i64 {
     context::with(|shared| {
         shared

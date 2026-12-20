@@ -144,6 +144,7 @@ impl OpenFile {
 
 /// An entry of a [`DiskImage`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImageEntry {
     /// A regular file with its content and permission bits.
     File {
@@ -178,6 +179,7 @@ pub struct DiskImage {
 
 impl DiskImage {
     /// The paths in the image, in order.
+    #[must_use]
     pub fn list(&self) -> Vec<PathBuf> {
         self.entries.keys().cloned().collect()
     }

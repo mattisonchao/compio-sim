@@ -63,6 +63,7 @@ impl Disk {
     /// # Panics
     ///
     /// Panics when called outside a simulation.
+    #[must_use]
     pub fn current() -> Self {
         Self {
             host: context::with(|shared| shared.host()),
@@ -70,6 +71,7 @@ impl Disk {
     }
 
     /// The disk of `machine`.
+    #[must_use]
     pub fn of(machine: Machine) -> Self {
         Self {
             host: Host::of(machine),
@@ -87,6 +89,7 @@ impl Disk {
 
     /// Operations started on this disk that `filter` selects. Run once to
     /// count, then sweep `fail_at` or `crash_at` over `1..=n`.
+    #[must_use]
     pub fn ops(self, filter: &OpFilter) -> u64 {
         self.with(|st| st.disk_mut().ops(filter))
     }
@@ -139,6 +142,7 @@ impl Disk {
     }
 
     /// Whether a `crash_at` lost power and the disk waits for a restart.
+    #[must_use]
     pub fn crashed(self) -> bool {
         self.with(|st| st.disk_mut().crashed)
     }
@@ -152,6 +156,7 @@ impl Disk {
     /// The durable state, as a power loss now would keep it with every
     /// unsynced write lost. A name under a directory whose own name is not
     /// durable is left out, as a power loss would lose it.
+    #[must_use]
     pub fn snapshot(self) -> DiskImage {
         self.with(|st| st.fs().snapshot())
     }
@@ -159,6 +164,7 @@ impl Disk {
     /// What the disk holds now, as a read would see it: unsynced writes and
     /// names included. Use it to check the files of a stopped process, or of
     /// a machine that is down, without running code on it.
+    #[must_use]
     pub fn image(self) -> DiskImage {
         self.with(|st| st.fs().image())
     }
@@ -176,6 +182,7 @@ impl Disk {
     }
 
     /// The random faults of this disk.
+    #[must_use]
     pub fn faults(self) -> DiskFaults {
         self.with(|st| st.disk_mut().faults.clone())
     }
@@ -188,6 +195,7 @@ impl Disk {
     }
 
     /// The bytes the files of this disk hold, as they read now.
+    #[must_use]
     pub fn usage(self) -> u64 {
         self.with(|st| st.fs().used())
     }

@@ -47,6 +47,7 @@ impl fmt::Debug for Faults {
 
 impl Faults {
     /// No faults.
+    #[must_use]
     pub fn none() -> Self {
         Self::default()
     }
@@ -58,6 +59,7 @@ impl Faults {
     /// `DiskFailures` is left out: data a disk corrupts or forgets breaks
     /// stores that are right to trust their disk. Add it when the system
     /// under test is meant to survive it.
+    #[must_use]
     pub fn builtin(p: f64) -> Self {
         let faults = Self::none()
             .maybe(Attrition::new(), p)
@@ -73,16 +75,19 @@ impl Faults {
 
     /// Every built-in fault workload, each on for half the seeds (swarm
     /// testing): see [`builtin`](Self::builtin).
+    #[must_use]
     pub fn random() -> Self {
         Self::builtin(0.5)
     }
 
     /// Adds `fault`, on in every seed.
+    #[must_use]
     pub fn with(self, fault: impl Workload) -> Self {
         self.maybe(fault, 1.0)
     }
 
     /// Adds `fault`, on with probability `p` per seed.
+    #[must_use]
     pub fn maybe(mut self, fault: impl Workload, p: f64) -> Self {
         self.entries.push((Box::new(fault), p));
         self
@@ -140,6 +145,7 @@ enum Down {
 impl Attrition {
     /// A fault every 1 to 10 s; down for 0 to 5 s; machines and datacenters
     /// included.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             interval: (Duration::from_secs(1), Duration::from_secs(10)),
@@ -151,30 +157,35 @@ impl Attrition {
     }
 
     /// Sets the range the time between faults is drawn from.
+    #[must_use]
     pub fn interval(mut self, min: Duration, max: Duration) -> Self {
         self.interval = (min, max);
         self
     }
 
     /// Sets the range the time something stays down is drawn from.
+    #[must_use]
     pub fn down_time(mut self, min: Duration, max: Duration) -> Self {
         self.down = (min, max);
         self
     }
 
     /// Lets at most `n` processes of `class` be down at once.
+    #[must_use]
     pub fn max_down(mut self, class: &str, n: usize) -> Self {
         self.max_down.insert(class.to_owned(), n);
         self
     }
 
     /// Whether whole machines lose power, not only processes. On by default.
+    #[must_use]
     pub fn machines(mut self, on: bool) -> Self {
         self.machines = on;
         self
     }
 
     /// Whether whole datacenters go down. On by default.
+    #[must_use]
     pub fn datacenters(mut self, on: bool) -> Self {
         self.datacenters = on;
         self
@@ -306,6 +317,7 @@ impl Default for ClockSkew {
 
 impl ClockSkew {
     /// A change every 1 to 10 s, up to 5 s either way.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             interval: (Duration::from_secs(1), Duration::from_secs(10)),
@@ -314,12 +326,14 @@ impl ClockSkew {
     }
 
     /// Sets the range the time between changes is drawn from.
+    #[must_use]
     pub fn interval(mut self, min: Duration, max: Duration) -> Self {
         self.interval = (min, max);
         self
     }
 
     /// Sets the largest skew either way.
+    #[must_use]
     pub fn max(mut self, max: Duration) -> Self {
         self.max = max;
         self
@@ -401,6 +415,7 @@ mod sim {
     impl Partitions {
         /// A partition every 1 to 10 s, lasting 0 to 10 s; the workloads may
         /// be cut off too.
+        #[must_use]
         pub fn new() -> Self {
             Self {
                 interval: (Duration::from_secs(1), Duration::from_secs(10)),
@@ -410,12 +425,14 @@ mod sim {
         }
 
         /// Sets the range the time between partitions is drawn from.
+        #[must_use]
         pub fn interval(mut self, min: Duration, max: Duration) -> Self {
             self.interval = (min, max);
             self
         }
 
         /// Sets the range a partition's length is drawn from.
+        #[must_use]
         pub fn duration(mut self, min: Duration, max: Duration) -> Self {
             self.duration = (min, max);
             self
@@ -423,6 +440,7 @@ mod sim {
 
         /// Whether the workloads outside any process may be cut off. On by
         /// default.
+        #[must_use]
         pub fn outside(mut self, on: bool) -> Self {
             self.outside = on;
             self
@@ -490,6 +508,7 @@ mod sim {
 
     impl Clogging {
         /// A fault every 0.1 to 5 s; clogs up to 2 s; latency up to 200 ms.
+        #[must_use]
         pub fn new() -> Self {
             Self {
                 interval: (Duration::from_millis(100), Duration::from_secs(5)),
@@ -499,18 +518,21 @@ mod sim {
         }
 
         /// Sets the range the time between faults is drawn from.
+        #[must_use]
         pub fn interval(mut self, min: Duration, max: Duration) -> Self {
             self.interval = (min, max);
             self
         }
 
         /// Sets the longest clog.
+        #[must_use]
         pub fn clog(mut self, max: Duration) -> Self {
             self.clog = max;
             self
         }
 
         /// Sets the largest added latency.
+        #[must_use]
         pub fn latency(mut self, max: Duration) -> Self {
             self.latency = max;
             self
@@ -565,6 +587,7 @@ mod sim {
 
     impl Resets {
         /// A reset every 1 to 20 s.
+        #[must_use]
         pub fn new() -> Self {
             Self {
                 interval: (Duration::from_secs(1), Duration::from_secs(20)),
@@ -572,6 +595,7 @@ mod sim {
         }
 
         /// Sets the range the time between resets is drawn from.
+        #[must_use]
         pub fn interval(mut self, min: Duration, max: Duration) -> Self {
             self.interval = (min, max);
             self
@@ -611,6 +635,7 @@ mod sim {
 
     impl DatagramChaos {
         /// Up to 5 % loss, 5 % duplication and 30 % reordering.
+        #[must_use]
         pub fn new() -> Self {
             Self {
                 loss: 0.05,
@@ -620,6 +645,7 @@ mod sim {
         }
 
         /// Sets the largest probability of each fault.
+        #[must_use]
         pub fn max(mut self, loss: f64, duplication: f64, reordering: f64) -> Self {
             self.loss = loss;
             self.duplication = duplication;
@@ -663,6 +689,7 @@ mod sim {
         /// Up to 1 % failed fsyncs, 0.1 % latent read errors, 10 % slow
         /// operations by up to 100 ms, and cancelled writes that land half
         /// the time; no bit flips, no space limit.
+        #[must_use]
         pub fn new() -> Self {
             Self {
                 template: DiskFaults::new()
@@ -675,6 +702,7 @@ mod sim {
         }
 
         /// Uses `faults` as the most each fault happens.
+        #[must_use]
         pub fn faults(mut self, faults: DiskFaults) -> Self {
             self.template = faults;
             self
@@ -682,6 +710,7 @@ mod sim {
 
         /// Lets a chosen disk hold up to `bytes` more than it does when the
         /// start phase begins.
+        #[must_use]
         pub fn capacity_margin(mut self, bytes: u64) -> Self {
             self.capacity_margin = Some(bytes);
             self

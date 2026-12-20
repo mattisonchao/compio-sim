@@ -173,27 +173,32 @@ pub struct Member {
 
 impl Member {
     /// The class of the process.
+    #[must_use]
     pub fn class(&self) -> &str {
         &self.class
     }
 
     /// The index of the process within its class, from 0.
+    #[must_use]
     pub fn index(&self) -> usize {
         self.index
     }
 
     /// The name of the process and of its machine, `<class>-<index>`. It
     /// resolves to the machine's address.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.peers[self.index]
     }
 
     /// The names of every process of the class, this one included, by index.
+    #[must_use]
     pub fn peers(&self) -> &[String] {
         &self.peers
     }
 
     /// The machine of the process.
+    #[must_use]
     pub fn machine(&self) -> Machine {
         self.machine
     }
@@ -235,6 +240,7 @@ impl fmt::Debug for ClusterSpec {
 
 impl ClusterSpec {
     /// One datacenter and no processes.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -244,6 +250,7 @@ impl ClusterSpec {
     /// # Panics
     ///
     /// Panics if the range is empty or starts at zero.
+    #[must_use]
     pub fn datacenters(mut self, range: RangeInclusive<u32>) -> Self {
         assert!(
             *range.start() >= 1 && range.start() <= range.end(),
@@ -261,6 +268,7 @@ impl ClusterSpec {
     /// # Panics
     ///
     /// Panics as [`class`](Self::class) does.
+    #[must_use]
     pub fn testers<F, Fut>(mut self, name: &str, count: RangeInclusive<usize>, main: F) -> Self
     where
         F: Fn(Member) -> Fut + 'static,
@@ -278,6 +286,7 @@ impl ClusterSpec {
     /// # Panics
     ///
     /// Panics if the range is empty.
+    #[must_use]
     pub fn class<F, Fut>(mut self, name: &str, count: RangeInclusive<usize>, main: F) -> Self
     where
         F: Fn(Member) -> Fut + 'static,
@@ -340,6 +349,7 @@ impl TestSpec {
     /// An empty cluster, no workloads and no faults; the start phase lasts
     /// 30 s, the liveness window 60 s, and `buggify!` is on for half the
     /// seeds.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             cluster: ClusterSpec::new(),
@@ -355,18 +365,21 @@ impl TestSpec {
     }
 
     /// Sets the cluster.
+    #[must_use]
     pub fn cluster(mut self, cluster: ClusterSpec) -> Self {
         self.cluster = cluster;
         self
     }
 
     /// Adds a workload.
+    #[must_use]
     pub fn workload(mut self, workload: impl Workload) -> Self {
         self.workloads.push(Box::new(workload));
         self
     }
 
     /// Adds fault workloads, each on with its probability per seed.
+    #[must_use]
     pub fn faults(mut self, faults: Faults) -> Self {
         self.faults.extend(faults);
         self
@@ -374,12 +387,14 @@ impl TestSpec {
 
     /// Declares a knob whose value is drawn from `range` per seed. Read it
     /// with [`WorkloadCx::knob`], or [`knob`] from the cluster's code.
+    #[must_use]
     pub fn knob(mut self, name: &str, range: RangeInclusive<u64>) -> Self {
         self.knobs.push((name.to_owned(), range));
         self
     }
 
     /// Sets how long the start phase lasts at most. 30 s by default.
+    #[must_use]
     pub fn duration(mut self, duration: Duration) -> Self {
         self.duration = duration;
         self
@@ -387,6 +402,7 @@ impl TestSpec {
 
     /// Sets how long the checks may take once the faults stopped before the
     /// run fails as stuck. 60 s by default.
+    #[must_use]
     pub fn liveness(mut self, window: Duration) -> Self {
         self.liveness = window;
         self
@@ -394,6 +410,7 @@ impl TestSpec {
 
     /// Sets the probability that `buggify!` fires at all in a seed's start
     /// phase. 0.5 by default; 0 turns it off.
+    #[must_use]
     pub fn buggify(mut self, p: f64) -> Self {
         self.buggify = p;
         self
@@ -401,6 +418,7 @@ impl TestSpec {
 
     /// Fails a run whose virtual time passes `limit`. By default the limit
     /// is an hour beyond the start phase and the liveness window.
+    #[must_use]
     pub fn time_limit(mut self, limit: Duration) -> Self {
         self.time_limit = Some(limit);
         self
@@ -408,6 +426,7 @@ impl TestSpec {
 
     /// Adjusts the simulation before it is built, for settings the spec has
     /// no method for.
+    #[must_use]
     pub fn configure(mut self, f: impl Fn(&mut Builder) + 'static) -> Self {
         self.configure = Some(Box::new(f));
         self
@@ -464,6 +483,7 @@ thread_local! {
 
 /// The value the running test drew for the knob `name`, or `None` outside a
 /// [`TestSpec`] run or for a knob it did not declare.
+#[must_use]
 pub fn knob(name: &str) -> Option<u64> {
     CURRENT.with(|run| {
         run.borrow()
@@ -488,6 +508,7 @@ impl fmt::Debug for WorkloadCx {
 
 impl WorkloadCx {
     /// The configuration this seed drew.
+    #[must_use]
     pub fn drawn(&self) -> &Drawn {
         &self.run.drawn
     }
@@ -497,6 +518,7 @@ impl WorkloadCx {
     /// # Panics
     ///
     /// Panics if the spec did not declare it.
+    #[must_use]
     pub fn knob(&self, name: &str) -> u64 {
         match self.run.drawn.knobs.get(name) {
             Some(v) => *v,
@@ -505,6 +527,7 @@ impl WorkloadCx {
     }
 
     /// The classes of the cluster, in the order the spec added them.
+    #[must_use]
     pub fn classes(&self) -> Vec<String> {
         self.run
             .drawn
@@ -515,6 +538,7 @@ impl WorkloadCx {
     }
 
     /// The processes of `class`, by index.
+    #[must_use]
     pub fn processes(&self, class: &str) -> Vec<Process> {
         self.members()
             .filter(|(c, _, _)| &**c == class)
@@ -523,6 +547,7 @@ impl WorkloadCx {
     }
 
     /// The machines of the processes of `class`, by index.
+    #[must_use]
     pub fn machines(&self, class: &str) -> Vec<Machine> {
         self.members()
             .filter(|(c, _, _)| &**c == class)
@@ -531,16 +556,19 @@ impl WorkloadCx {
     }
 
     /// Every process of the cluster.
+    #[must_use]
     pub fn all_processes(&self) -> Vec<Process> {
         self.members().map(|(_, p, _)| p).collect()
     }
 
     /// Every machine of the cluster.
+    #[must_use]
     pub fn all_machines(&self) -> Vec<Machine> {
         self.members().map(|(_, _, m)| m).collect()
     }
 
     /// The class of `process`, if it belongs to the cluster.
+    #[must_use]
     pub fn class_of(&self, process: Process) -> Option<String> {
         self.members()
             .find(|(_, p, _)| *p == process)
@@ -548,26 +576,31 @@ impl WorkloadCx {
     }
 
     /// The datacenters of the cluster.
+    #[must_use]
     pub fn datacenters(&self) -> &[Datacenter] {
         &self.run.datacenters
     }
 
     /// The phase the run is in.
+    #[must_use]
     pub fn phase(&self) -> Phase {
         self.run.phase.get()
     }
 
     /// Whether fault workloads are injecting faults: the start phase.
+    #[must_use]
     pub fn faults_active(&self) -> bool {
         self.phase() == Phase::Start
     }
 
     /// Whether the start phase is on and its duration not over yet.
+    #[must_use]
     pub fn is_running(&self) -> bool {
         self.phase() == Phase::Start && crate::time::elapsed() < self.run.start_ends.get()
     }
 
     /// The most the start phase lasts.
+    #[must_use]
     pub fn duration(&self) -> Duration {
         self.run.duration
     }

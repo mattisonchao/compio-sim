@@ -57,6 +57,7 @@ pub struct Process(pub(crate) u32);
 
 impl Process {
     /// The number of this process within its simulation.
+    #[must_use]
     pub fn id(self) -> u32 {
         self.0
     }
@@ -66,6 +67,7 @@ impl Process {
     /// # Panics
     ///
     /// Panics when called outside the simulation of the process.
+    #[must_use]
     pub fn machine(self) -> Machine {
         context::with(|shared| shared.cluster.borrow().process(self).machine)
     }
@@ -75,6 +77,7 @@ impl Process {
     /// # Panics
     ///
     /// Panics when called outside the simulation of the process.
+    #[must_use]
     pub fn cores(self) -> usize {
         context::with(|shared| shared.cluster.borrow().process(self).cores)
     }
@@ -224,6 +227,7 @@ pub fn spawn_on_core<F: Future + 'static>(core: usize, future: F) -> JoinHandle<
 }
 
 /// The core the calling task runs on, or `None` outside any process.
+#[must_use]
 pub fn core_index() -> Option<usize> {
     current()?;
     context::with(|shared| shared.active_core())
@@ -280,11 +284,13 @@ pub fn restart(process: Process) {
 ///
 /// A process whose `main` returned is still up, with whatever tasks it left
 /// running.
+#[must_use]
 pub fn is_alive(process: Process) -> bool {
     context::with(|shared| shared.cluster.borrow().process(process).alive)
 }
 
 /// The process the calling task belongs to, or `None` outside any process.
+#[must_use]
 pub fn current() -> Option<Process> {
     context::with(|_| ());
     cluster::process_of(Runtime::with_current(|rt| rt.current_tag()))
@@ -380,6 +386,7 @@ pub enum Role {
 /// # Panics
 ///
 /// Panics when called outside the simulation of the process.
+#[must_use]
 pub fn role(process: Process) -> Role {
     context::with(|shared| shared.cluster.borrow().process(process).role)
 }

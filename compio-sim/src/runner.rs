@@ -88,6 +88,7 @@ impl Config {
     /// # Panics
     ///
     /// Panics if a seed variable is set but is not a number.
+    #[must_use]
     pub fn from_env() -> Self {
         let seeds = match env_u64(SEED_ENV) {
             Some(seed) => seed..seed.saturating_add(1),
@@ -105,6 +106,7 @@ impl Config {
     }
 
     /// Sets the seeds to run.
+    #[must_use]
     pub fn seeds(mut self, seeds: Range<u64>) -> Self {
         self.seeds = seeds;
         self
@@ -112,6 +114,7 @@ impl Config {
 
     /// Sets whether each seed runs twice, failing at the first event where the
     /// two [`Trace`]s differ.
+    #[must_use]
     pub fn check_determinism(mut self, check: bool) -> Self {
         self.check_determinism = check;
         self
@@ -120,6 +123,7 @@ impl Config {
     /// Sets whether the sweep checks its coverage: after the last seed it
     /// prints how often each `sometimes!` and `always!` was reached and true,
     /// and fails if a `sometimes!` was reached but never true.
+    #[must_use]
     pub fn check_coverage(mut self, check: bool) -> Self {
         self.check_coverage = check;
         self

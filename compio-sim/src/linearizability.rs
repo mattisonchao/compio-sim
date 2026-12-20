@@ -118,6 +118,7 @@ fn now() -> Duration {
 
 impl<O, R> History<O, R> {
     /// An empty history.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             inner: Rc::new(RefCell::new(Inner {
@@ -149,11 +150,13 @@ impl<O, R> History<O, R> {
     }
 
     /// The number of operations recorded.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.inner.borrow().entries.iter().flatten().count()
     }
 
     /// Whether no operation was recorded.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -161,6 +164,7 @@ impl<O, R> History<O, R> {
 
 impl<O: Clone, R: Clone> History<O, R> {
     /// The recorded operations, in the order they were invoked.
+    #[must_use]
     pub fn entries(&self) -> Vec<Entry<O, R>> {
         self.inner
             .borrow()
@@ -212,6 +216,7 @@ impl<O, R> Pending<O, R> {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("history is not linearizable{}:\n{}", key.as_ref().map(|k| format!(" for key {k}")).unwrap_or_default(), ops.join("\n"))]
 #[non_exhaustive]
+#[must_use]
 pub struct Violation {
     /// The key whose operations failed the check, for [`check_kv`].
     pub key: Option<String>,

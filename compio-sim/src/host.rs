@@ -15,6 +15,7 @@ impl Sim {
     ///
     /// Panics if the runtime cannot be built; [`Builder::build`] returns the
     /// error instead.
+    #[must_use]
     pub fn new() -> Self {
         Builder::new()
             .build()

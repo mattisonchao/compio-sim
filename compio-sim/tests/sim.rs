@@ -257,7 +257,7 @@ fn rand_helpers_stay_in_range() {
 #[test]
 #[should_panic(expected = "inside a simulation")]
 fn rand_outside_a_simulation_panics() {
-    compio_sim::rand::u64();
+    let _ = compio_sim::rand::u64();
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn runner_determinism_check_finds_the_divergent_step() {
             .seeds(0..1)
             .check_determinism(true)
             .run("leaky", || async {
-                compio_sim::rand::u64();
+                let _ = compio_sim::rand::u64();
                 let extra = RUNS.fetch_add(1, Ordering::Relaxed);
                 sleep(Duration::from_secs(1 + extra)).await;
             });

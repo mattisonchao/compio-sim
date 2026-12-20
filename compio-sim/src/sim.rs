@@ -71,6 +71,7 @@ impl Default for Builder {
 impl Builder {
     /// A builder with seed 0 and the default I/O grace period, time limit and
     /// livelock limit.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             seed: 0,
@@ -671,6 +672,7 @@ impl Wake for RootWake {
 /// Why a simulation could not finish.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
+#[must_use]
 pub enum Error {
     /// The future was pending, no task could run, no timer was pending and no
     /// real I/O finished within the grace period.

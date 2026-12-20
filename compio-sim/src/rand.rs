@@ -28,11 +28,13 @@ use std::ops::Range;
 use crate::context;
 
 /// Returns a uniformly random `u64`.
+#[must_use]
 pub fn u64() -> u64 {
     context::with(|shared| shared.next_u64())
 }
 
 /// Returns a uniformly random `u32`.
+#[must_use]
 pub fn u32() -> u32 {
     (u64() >> 32) as u32
 }
@@ -65,6 +67,7 @@ pub(crate) fn below_with(n: u64, mut draw: impl FnMut() -> u64) -> u64 {
 /// # Panics
 ///
 /// Panics if `range` is empty.
+#[must_use]
 pub fn range(range: Range<u64>) -> u64 {
     assert!(
         range.start < range.end,
@@ -74,6 +77,7 @@ pub fn range(range: Range<u64>) -> u64 {
 }
 
 /// Returns a uniformly random `f64` in `[0, 1)`.
+#[must_use]
 pub fn f64() -> f64 {
     // The top 53 bits fill an f64 mantissa exactly.
     (u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
@@ -83,6 +87,7 @@ pub fn f64() -> f64 {
 ///
 /// Values of `p` at or below 0 never return `true`; at or above 1 always do.
 /// One value is drawn either way, so the trace does not depend on `p`.
+#[must_use]
 pub fn chance(p: f64) -> bool {
     f64() < p
 }

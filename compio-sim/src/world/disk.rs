@@ -59,17 +59,20 @@ pub struct OpFilter {
 
 impl OpFilter {
     /// Every operation.
+    #[must_use]
     pub fn any() -> Self {
         Self::default()
     }
 
     /// Only operations on paths under `prefix` (or `prefix` itself).
+    #[must_use]
     pub fn under(mut self, prefix: impl AsRef<Path>) -> Self {
         self.prefix = Some(prefix.as_ref().to_path_buf());
         self
     }
 
     /// Only operations of these kinds.
+    #[must_use]
     pub fn kinds(mut self, kinds: impl IntoIterator<Item = DiskOp>) -> Self {
         self.kinds = Some(kinds.into_iter().collect());
         self
@@ -87,6 +90,7 @@ impl OpFilter {
 /// When [`Disk::crash_at`](crate::fs::Disk::crash_at) loses power, relative
 /// to the chosen operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CrashPoint {
     /// The operation does not happen; it fails with `EIO`.
     Before,
@@ -343,29 +347,34 @@ pub struct DiskFaults {
 
 impl DiskFaults {
     /// No faults.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Sets [`fsync_failure`](Self::fsync_failure).
+    #[must_use]
     pub fn fsync_failure(mut self, p: f64) -> Self {
         self.fsync_failure = p;
         self
     }
 
     /// Sets [`read_error`](Self::read_error).
+    #[must_use]
     pub fn read_error(mut self, p: f64) -> Self {
         self.read_error = p;
         self
     }
 
     /// Sets [`bit_flip`](Self::bit_flip).
+    #[must_use]
     pub fn bit_flip(mut self, p: f64) -> Self {
         self.bit_flip = p;
         self
     }
 
     /// Makes an operation slow with probability `p`, by up to `latency`.
+    #[must_use]
     pub fn slow(mut self, p: f64, latency: Duration) -> Self {
         self.slow = p;
         self.slow_latency = latency;
@@ -373,6 +382,7 @@ impl DiskFaults {
     }
 
     /// Sets [`cancelled_write_lands`](Self::cancelled_write_lands).
+    #[must_use]
     pub fn cancelled_write_lands(mut self, p: f64) -> Self {
         self.cancelled_write_lands = p;
         self

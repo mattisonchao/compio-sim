@@ -70,6 +70,7 @@ pub struct Group {
 impl Group {
     /// The code outside any process: the test body and the workloads that
     /// run on it.
+    #[must_use]
     pub fn outside() -> Self {
         Self {
             outside: true,
@@ -79,6 +80,7 @@ impl Group {
 
     /// Every machine, those added later included, and the code outside any
     /// process.
+    #[must_use]
     pub fn all() -> Self {
         Self {
             outside: true,
@@ -88,6 +90,7 @@ impl Group {
     }
 
     /// This group and `other`.
+    #[must_use]
     pub fn and(mut self, other: impl Into<Group>) -> Self {
         let other = other.into();
         self.machines.extend(other.machines);

@@ -182,16 +182,19 @@ impl Trace {
     }
 
     /// The recorded events, oldest first.
+    #[must_use]
     pub fn events(&self) -> &[Event] {
         &self.events
     }
 
     /// The number of recorded events.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.events.len()
     }
 
     /// Whether no event was recorded.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.events.is_empty()
     }
@@ -201,6 +204,7 @@ impl Trace {
     ///
     /// It is stable across platforms and releases of the same compio-sim
     /// minor version, so it can be stored and compared later.
+    #[must_use]
     pub fn hash(&self) -> u64 {
         self.hash
     }
@@ -208,6 +212,7 @@ impl Trace {
     /// Finds the first event where `self` and `other` differ.
     ///
     /// Returns `None` if the traces are equal.
+    #[must_use]
     pub fn first_divergence(&self, other: &Trace) -> Option<Divergence> {
         let len = self.events.len().max(other.events.len());
         (0..len).find_map(|step| {
@@ -220,6 +225,7 @@ impl Trace {
 
 /// Where two [`Trace`]s first differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Divergence {
     /// The index of the first differing event.
     pub step: usize,

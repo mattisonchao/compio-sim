@@ -41,6 +41,7 @@ pub struct Datacenter(pub(crate) u32);
 
 impl Datacenter {
     /// The number of this datacenter within its simulation.
+    #[must_use]
     pub fn id(self) -> u32 {
         self.0
     }
@@ -55,6 +56,7 @@ pub struct Machine(pub(crate) u32);
 
 impl Machine {
     /// The number of this machine within its simulation.
+    #[must_use]
     pub fn id(self) -> u32 {
         self.0
     }
@@ -65,6 +67,7 @@ impl Machine {
     /// # Panics
     ///
     /// Panics when called outside the simulation of the machine.
+    #[must_use]
     pub fn ip(self) -> IpAddr {
         context::with(|shared| shared.cluster.borrow().machine(self).ip)
     }
@@ -74,6 +77,7 @@ impl Machine {
     /// # Panics
     ///
     /// Panics when called outside the simulation of the machine.
+    #[must_use]
     pub fn datacenter(self) -> Datacenter {
         context::with(|shared| shared.cluster.borrow().machine(self).datacenter)
     }
@@ -84,6 +88,7 @@ impl Machine {
 /// # Panics
 ///
 /// Panics past 256 datacenters.
+#[must_use]
 pub fn add_datacenter() -> Datacenter {
     context::with(|shared| shared.cluster.borrow_mut().add_datacenter())
 }
@@ -122,6 +127,7 @@ pub fn add(name: impl Into<String>, datacenter: Datacenter) -> Machine {
 }
 
 /// Whether `machine` is up.
+#[must_use]
 pub fn is_up(machine: Machine) -> bool {
     context::with(|shared| shared.cluster.borrow().machine(machine).up)
 }

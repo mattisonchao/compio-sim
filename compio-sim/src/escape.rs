@@ -53,12 +53,14 @@ pub struct Escapes {
 
 impl Escapes {
     /// Fail the run at the first escape (the default).
+    #[must_use]
     pub fn fail() -> Self {
         Self::default()
     }
 
     /// Print a warning once per kind of call, and let the call reach the
     /// kernel.
+    #[must_use]
     pub fn warn() -> Self {
         Self {
             warn: true,
@@ -68,6 +70,7 @@ impl Escapes {
 
     /// Let calls of the libc function `call` (for example `"open"` or
     /// `"pthread_create"`) through without a report.
+    #[must_use]
     pub fn allow(mut self, call: &'static str) -> Self {
         self.allowed.push(call);
         self

@@ -1,10 +1,16 @@
 //! Runs a test body under the simulation once per seed.
 
+use std::any::Any;
+use std::collections::BTreeMap;
 use std::fmt::{self, Debug};
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 use std::{env, thread};
 
 use crate::{Builder, Error, Sim, Trace, coverage};
@@ -20,6 +26,8 @@ pub const CHECK_DETERMINISM_ENV: &str = "COMPIO_SIM_CHECK_DETERMINISM";
 /// Set to `1` to print the coverage of `sometimes!`, `always!` and `buggify!`
 /// after the seeds, and to fail if a `sometimes!` was reached but never true.
 pub const COVERAGE_ENV: &str = "COMPIO_SIM_COVERAGE";
+/// How many seeds of a test may run at once; see [`Config::jobs`].
+pub const JOBS_ENV: &str = "COMPIO_SIM_JOBS";
 
 /// The prefix of the variables [`Config::from_env`] reads.
 pub const DEFAULT_ENV_PREFIX: &str = "COMPIO_SIM";
@@ -70,6 +78,7 @@ pub struct Config {
     seeds: Range<u64>,
     check_determinism: bool,
     check_coverage: bool,
+    jobs: usize,
     env_prefix: String,
     replay_hint: Option<ReplayHint>,
 }
@@ -82,6 +91,7 @@ impl Default for Config {
             seeds: 0..DEFAULT_SEEDS,
             check_determinism: false,
             check_coverage: false,
+            jobs: DEFAULT_JOBS,
             env_prefix: DEFAULT_ENV_PREFIX.to_owned(),
             replay_hint: None,
         }
@@ -94,6 +104,7 @@ impl Debug for Config {
             .field("seeds", &self.seeds)
             .field("check_determinism", &self.check_determinism)
             .field("check_coverage", &self.check_coverage)
+            .field("jobs", &self.jobs)
             .field("env_prefix", &self.env_prefix)
             .field("replay_hint", &self.replay_hint.as_ref().map(|_| "custom"))
             .finish()
@@ -113,6 +124,7 @@ impl PartialEq for Config {
         self.seeds == other.seeds
             && self.check_determinism == other.check_determinism
             && self.check_coverage == other.check_coverage
+            && self.jobs == other.jobs
             && self.env_prefix == other.env_prefix
             && same_hint
     }
@@ -129,6 +141,8 @@ impl Config {
     /// - `COMPIO_SIM_CHECK_DETERMINISM=1` runs each seed twice and compares.
     /// - `COMPIO_SIM_COVERAGE=1` checks the coverage of the sweep; see
     ///   [`Config::check_coverage`].
+    /// - `COMPIO_SIM_JOBS=<n>` runs up to `n` seeds at once, or one per CPU
+    ///   with `0`; see [`Config::jobs`].
     ///
     /// # Panics
     ///
@@ -141,9 +155,9 @@ impl Config {
     /// Reads the configuration from variables named after `prefix`, for a
     /// project that names its own. With the prefix `MYAPP_SIM` it reads
     /// `MYAPP_SIM_SEED`, `MYAPP_SIM_SEEDS`, `MYAPP_SIM_FIRST_SEED`,
-    /// `MYAPP_SIM_CHECK_DETERMINISM` and `MYAPP_SIM_COVERAGE`, with the meanings
-    /// [`Config::from_env`] gives the `COMPIO_SIM_` ones, and a failed seed
-    /// prints `replay with MYAPP_SIM_SEED=<seed> cargo test <name>`.
+    /// `MYAPP_SIM_CHECK_DETERMINISM`, `MYAPP_SIM_COVERAGE` and `MYAPP_SIM_JOBS`,
+    /// with the meanings [`Config::from_env`] gives the `COMPIO_SIM_` ones, and
+    /// a failed seed prints `replay with MYAPP_SIM_SEED=<seed> cargo test <name>`.
     ///
     /// [`Config::from_env`] is `from_env_with_prefix("COMPIO_SIM")`.
     ///
@@ -175,6 +189,9 @@ impl Config {
             seeds,
             check_determinism: flag("CHECK_DETERMINISM"),
             check_coverage: flag("COVERAGE"),
+            jobs: number("JOBS").map_or(DEFAULT_JOBS, |n| {
+                jobs_for(usize::try_from(n).unwrap_or(usize::MAX))
+            }),
             env_prefix: prefix.to_owned(),
             replay_hint: None,
         }
@@ -202,6 +219,27 @@ impl Config {
     #[must_use]
     pub fn check_coverage(mut self, check: bool) -> Self {
         self.check_coverage = check;
+        self
+    }
+
+    /// Sets how many seeds of a test may run at once, each on a thread of its
+    /// own. Each seed is a simulation of its own, so for a test that keeps to
+    /// the simulation this changes only how long a sweep takes: every seed
+    /// still replays exactly, and a failing sweep still reports the lowest
+    /// seed that failed. Seeds of several tests that run at once share the
+    /// limit: past it, a test runs one seed at a time.
+    ///
+    /// Seeds then run in any order, and state that a test shares between its
+    /// seeds, such as a `static`, sees several of them at once.
+    ///
+    /// `0` runs one seed per CPU. The default is 1, as seeds of one test may
+    /// share more than the test shows: a test that reaches real files or
+    /// ports (an [escape](crate::Escapes)) under a fixed name would see its
+    /// seeds collide. With `--cfg compio_sim`, where the network and the
+    /// disks are simulated, more jobs are safe for tests that keep to them.
+    #[must_use]
+    pub fn jobs(mut self, jobs: usize) -> Self {
+        self.jobs = jobs_for(jobs);
         self
     }
 
@@ -262,25 +300,13 @@ impl Config {
     /// the seed and how to replay it, and is then resumed.
     pub fn run_test<T: Test + Sync + ?Sized>(&self, name: &str, test: &T) {
         let mut sweep = coverage::Report::default();
-        for seed in self.seeds.clone() {
-            let replay = self.replay_line(seed, name, Determinism::Unchecked);
-            let (first, first_datagrams, report) = run_seed(name, seed, test, &replay);
-            sweep.merge(&report);
-            if self.check_determinism {
-                let (second, second_datagrams, _) = run_seed(name, seed, test, &replay);
-                let replay = self.replay_line(seed, name, Determinism::Failed);
-                if let Some(divergence) = first.first_divergence(&second) {
-                    panic!(
-                        "compio-sim: `{name}` is not deterministic with seed {seed}, \
-                         {divergence}\n{replay}"
-                    );
-                }
-                if first_datagrams != second_datagrams {
-                    panic!(
-                        "compio-sim: `{name}` is not deterministic with seed {seed}: the two \
-                         runs sent different UDP payloads\n{replay}"
-                    );
-                }
+        // Seeds end in seed order up to the first failure, which ends the
+        // sweep.
+        for end in self.sweep(name, test) {
+            match end {
+                SeedEnd::Passed(report) => sweep.merge(&report),
+                SeedEnd::Panicked(payload) => resume_unwind(payload),
+                SeedEnd::Diverged(message) => panic!("{message}"),
             }
         }
         if self.check_coverage && !sweep.is_empty() {
@@ -331,6 +357,189 @@ where
     }
 }
 
+/// How one seed of a sweep ended.
+enum SeedEnd {
+    /// It passed (both runs, when checking determinism), with its coverage.
+    Passed(coverage::Report),
+    /// The test panicked; the panic hook already printed it.
+    Panicked(Box<dyn Any + Send>),
+    /// Its two runs differed, as the message says.
+    Diverged(String),
+}
+
+impl SeedEnd {
+    fn passed(&self) -> bool {
+        matches!(self, Self::Passed(_))
+    }
+}
+
+/// Seeds running now in the whole process, over every sweep.
+// Sweeps run on the threads of the test harness, so the count is shared
+// between threads.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// How long a sweep's extra worker waits before it looks for a free slot
+/// again.
+const SLOT_POLL: Duration = Duration::from_millis(5);
+
+/// The number of seeds a sweep runs at once unless told otherwise.
+const DEFAULT_JOBS: usize = 1;
+
+/// The seeds to run at once for `jobs`, where 0 means one per CPU.
+fn jobs_for(jobs: usize) -> usize {
+    if jobs == 0 {
+        thread::available_parallelism().map_or(1, NonZeroUsize::get)
+    } else {
+        jobs
+    }
+}
+
+/// A slot in [`RUNNING`], given back on drop.
+struct Slot;
+
+impl Slot {
+    /// Takes a slot whatever the count, for the one worker every sweep has.
+    fn take() -> Self {
+        RUNNING.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+
+    /// Takes a slot if fewer than `limit` seeds are running.
+    fn try_take(limit: usize) -> Option<Self> {
+        let mut running = RUNNING.load(Ordering::Acquire);
+        while running < limit {
+            match RUNNING.compare_exchange_weak(
+                running,
+                running + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self),
+                Err(now) => running = now,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl Config {
+    /// Runs the seeds, up to [`Config::jobs`] at once, and returns how they
+    /// ended in seed order, up to and including the lowest one that failed.
+    ///
+    /// Workers take seeds in increasing order, so when a seed fails, every
+    /// lower seed has been taken and still runs to its end; higher seeds not
+    /// started yet are skipped.
+    fn sweep<T: Test + Sync + ?Sized>(&self, name: &str, test: &T) -> Vec<SeedEnd> {
+        let first = self.seeds.start;
+        let count = usize::try_from(self.seeds.end.saturating_sub(first)).unwrap_or(usize::MAX);
+        let workers = self.jobs.min(count);
+        if workers <= 1 {
+            let mut ends = Vec::new();
+            for seed in self.seeds.clone() {
+                let end = self.check_seed(name, seed, test);
+                let passed = end.passed();
+                ends.push(end);
+                if !passed {
+                    break;
+                }
+            }
+            return ends;
+        }
+
+        let next = AtomicUsize::new(0);
+        let lowest_failure = AtomicUsize::new(usize::MAX);
+        let (sender, receiver) = mpsc::channel();
+        // Workers carry the test's thread name, as the seeds' threads do.
+        let thread_name = thread::current().name().map(str::to_owned);
+        thread::scope(|scope| {
+            for worker in 0..workers {
+                let sender = sender.clone();
+                let (next, lowest_failure) = (&next, &lowest_failure);
+                let mut builder = thread::Builder::new();
+                if let Some(thread_name) = &thread_name {
+                    builder = builder.name(thread_name.clone());
+                }
+                let work = move || {
+                    loop {
+                        if next.load(Ordering::Acquire) >= count {
+                            return;
+                        }
+                        let slot = if worker == 0 {
+                            Slot::take()
+                        } else if let Some(slot) = Slot::try_take(self.jobs) {
+                            slot
+                        } else {
+                            thread::park_timeout(SLOT_POLL);
+                            continue;
+                        };
+                        let index = next.fetch_add(1, Ordering::AcqRel);
+                        if index >= count || index > lowest_failure.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let end = self.check_seed(name, first + index as u64, test);
+                        drop(slot);
+                        if !end.passed() {
+                            lowest_failure.fetch_min(index, Ordering::AcqRel);
+                        }
+                        if sender.send((index, end)).is_err() {
+                            return;
+                        }
+                    }
+                };
+                builder
+                    .spawn_scoped(scope, work)
+                    .expect("compio-sim: failed to start a thread for the sweep");
+            }
+        });
+        drop(sender);
+        let mut ends: BTreeMap<usize, SeedEnd> = receiver.into_iter().collect();
+        let stop = lowest_failure.load(Ordering::Acquire);
+        let mut ordered = Vec::with_capacity(ends.len());
+        for index in 0..count.min(stop.saturating_add(1)) {
+            match ends.remove(&index) {
+                Some(end) => ordered.push(end),
+                None => break,
+            }
+        }
+        ordered
+    }
+
+    /// Runs `seed`, twice when checking determinism, and says how it ended.
+    fn check_seed<T: Test + Sync + ?Sized>(&self, name: &str, seed: u64, test: &T) -> SeedEnd {
+        let replay = self.replay_line(seed, name, Determinism::Unchecked);
+        let (first, first_datagrams, report) = match run_seed(name, seed, test, &replay) {
+            Ok(run) => run,
+            Err(payload) => return SeedEnd::Panicked(payload),
+        };
+        if self.check_determinism {
+            let (second, second_datagrams, _) = match run_seed(name, seed, test, &replay) {
+                Ok(run) => run,
+                Err(payload) => return SeedEnd::Panicked(payload),
+            };
+            let replay = self.replay_line(seed, name, Determinism::Failed);
+            if let Some(divergence) = first.first_divergence(&second) {
+                return SeedEnd::Diverged(format!(
+                    "compio-sim: `{name}` is not deterministic with seed {seed}, \
+                     {divergence}\n{replay}"
+                ));
+            }
+            if first_datagrams != second_datagrams {
+                return SeedEnd::Diverged(format!(
+                    "compio-sim: `{name}` is not deterministic with seed {seed}: the two \
+                     runs sent different UDP payloads\n{replay}"
+                ));
+            }
+        }
+        SeedEnd::Passed(report)
+    }
+}
+
 /// Runs one seed on a thread of its own.
 ///
 /// Some state is made once per thread from the OS's random source: the
@@ -342,20 +551,17 @@ fn run_seed<T: Test + Sync + ?Sized>(
     seed: u64,
     test: &T,
     replay: &str,
-) -> (Trace, u64, coverage::Report) {
+) -> thread::Result<(Trace, u64, coverage::Report)> {
     let current = thread::current();
     let mut builder = thread::Builder::new();
     if let Some(thread_name) = current.name() {
         builder = builder.name(thread_name.to_owned());
     }
     thread::scope(|scope| {
-        let run = builder
+        builder
             .spawn_scoped(scope, || run_seed_here(name, seed, test, replay))
-            .expect("compio-sim: failed to start a thread for the seed");
-        match run.join() {
-            Ok(run) => run,
-            Err(payload) => resume_unwind(payload),
-        }
+            .expect("compio-sim: failed to start a thread for the seed")
+            .join()
     })
 }
 
@@ -536,7 +742,7 @@ mod tests {
 
     #[test]
     fn the_default_hint_names_compio_sim() {
-        let (seeds, message) = failing_run(&Config::default().seeds(2..4));
+        let (seeds, message) = failing_run(&Config::default().seeds(2..4).jobs(1));
         assert_eq!(seeds, [2]);
         assert!(
             message.ends_with("\nreplay with COMPIO_SIM_SEED=2 cargo test fails"),
@@ -572,5 +778,92 @@ mod tests {
     #[should_panic(expected = "MYAPP_SIM_SEEDS=\"many\" is not a number")]
     fn a_bad_number_names_the_prefixed_variable() {
         let _ = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_SEEDS", "many")]));
+    }
+
+    /// A test that passes below `fails_from` and deadlocks from it on,
+    /// recording the seeds it ran.
+    struct FailsFrom {
+        fails_from: u64,
+        #[allow(
+            clippy::disallowed_types,
+            reason = "the runner runs each seed on a thread of its own"
+        )]
+        seeds: Mutex<Vec<u64>>,
+    }
+
+    impl FailsFrom {
+        fn new(fails_from: u64) -> Self {
+            Self {
+                fails_from,
+                seeds: Vec::new().into(),
+            }
+        }
+
+        fn seeds(&self) -> Vec<u64> {
+            let mut seeds = self.seeds.lock().expect("not poisoned").clone();
+            seeds.sort_unstable();
+            seeds
+        }
+    }
+
+    impl Test for FailsFrom {
+        fn run(&self, sim: &mut Sim) -> Result<(), Error> {
+            self.seeds.lock().expect("not poisoned").push(sim.seed());
+            if sim.seed() >= self.fails_from {
+                sim.block_on(std::future::pending::<()>())
+            } else {
+                sim.block_on(async {})
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_seeds_each_run_once() {
+        let test = FailsFrom::new(u64::MAX);
+        Config::default()
+            .seeds(3..40)
+            .jobs(4)
+            .check_determinism(true)
+            .run_test("passes", &test);
+        let twice: Vec<u64> = (3..40).flat_map(|seed| [seed, seed]).collect();
+        assert_eq!(test.seeds(), twice);
+    }
+
+    #[test]
+    fn parallel_seeds_report_the_lowest_failure() {
+        let test = FailsFrom::new(9);
+        #[allow(clippy::disallowed_methods, reason = "checks the failure message")]
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            Config::default()
+                .seeds(0..64)
+                .jobs(8)
+                .run_test("fails", &test);
+        }))
+        .expect_err("seeds from 9 fail");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .expect("the runner panics with a String");
+        assert!(
+            message.contains("with seed 9:"),
+            "unexpected message: {message}"
+        );
+        let seeds = test.seeds();
+        // Every seed below the failure ran.
+        assert_eq!(seeds[..9], (0..9).collect::<Vec<u64>>()[..]);
+    }
+
+    #[test]
+    fn jobs_come_from_the_environment() {
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_JOBS", "3")]));
+        assert_eq!(config.jobs, 3);
+        let cpus = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_JOBS", "0")]));
+        assert_eq!(config.jobs, cpus);
+        assert_eq!(Config::default().jobs(0).jobs, cpus);
+        // One seed at a time unless asked.
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[]));
+        assert_eq!(config.jobs, 1);
+        assert_eq!(Config::default().jobs, 1);
     }
 }

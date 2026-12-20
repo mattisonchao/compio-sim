@@ -269,7 +269,10 @@ fn runner_runs_each_seed() {
         .run("runner_runs_each_seed", move || async move {
             seen_ref.lock().unwrap().push(compio_sim::seed().unwrap());
         });
-    assert_eq!(seen.into_inner().unwrap(), [5, 6, 7]);
+    // Seeds may run at once, in any order.
+    let mut seen = seen.into_inner().unwrap();
+    seen.sort_unstable();
+    assert_eq!(seen, [5, 6, 7]);
 }
 
 #[test]

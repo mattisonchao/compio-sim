@@ -60,6 +60,7 @@ pub struct Builder {
     #[cfg(compio_sim)]
     connect_timeout: Option<Duration>,
     scheduling: Scheduling,
+    buggify: crate::buggify::Plan,
 }
 
 impl Default for Builder {
@@ -89,6 +90,7 @@ impl Builder {
             #[cfg(compio_sim)]
             connect_timeout: None,
             scheduling: Scheduling::Random,
+            buggify: crate::buggify::Plan::default(),
         }
     }
 
@@ -215,6 +217,59 @@ impl Builder {
         self
     }
 
+    /// Forces the `buggify!` failpoint `name` to fire each time it is
+    /// reached, from the start of the simulation, as
+    /// [`buggify::force`](crate::buggify::force) does inside it.
+    pub fn buggify_force(&mut self, name: &'static str) -> &mut Self {
+        self.buggify_force_with(name, 1.0)
+    }
+
+    /// Forces the `buggify!` failpoint `name` to fire with probability `p`,
+    /// from the start of the simulation, as
+    /// [`buggify::force_with`](crate::buggify::force_with) does inside it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `p` is not between 0 and 1.
+    pub fn buggify_force_with(&mut self, name: &'static str, p: f64) -> &mut Self {
+        crate::buggify::check_probability(p);
+        let planned = crate::buggify::Planned::Fire(p);
+        self.buggify.forces.push((name, planned));
+        self
+    }
+
+    /// Makes the `buggify!` failpoint `name` never fire, from the start of
+    /// the simulation, as [`buggify::disable`](crate::buggify::disable) does
+    /// inside it.
+    pub fn buggify_disable(&mut self, name: &'static str) -> &mut Self {
+        let planned = crate::buggify::Planned::Disable;
+        self.buggify.forces.push((name, planned));
+        self
+    }
+
+    /// Hands the `buggify!` failpoint `name` a value, from the start of the
+    /// simulation, as [`buggify::force_value`](crate::buggify::force_value)
+    /// does inside it. Each simulation built gets its own clone.
+    pub fn buggify_force_value<T: Clone + Send + Sync + 'static>(
+        &mut self,
+        name: &'static str,
+        value: T,
+    ) -> &mut Self {
+        let make = move || -> Rc<dyn std::any::Any> { Rc::new(value.clone()) };
+        let planned = crate::buggify::Planned::Value(Arc::new(make));
+        self.buggify.forces.push((name, planned));
+        self
+    }
+
+    /// Sets whether the simulation may end with forced `buggify!` names that
+    /// no site reached; see
+    /// [`buggify::allow_unreached`](crate::buggify::allow_unreached).
+    /// Defaults to `false`: such a name fails the run.
+    pub fn buggify_allow_unreached(&mut self, allow: bool) -> &mut Self {
+        self.buggify.allow_unreached = allow;
+        self
+    }
+
     /// Builds the simulation, with its own compio runtime.
     ///
     /// With `--cfg compio_sim` it also creates the simulated network and
@@ -228,6 +283,12 @@ impl Builder {
                 .unwrap_or_default(),
         );
         shared.set_escapes(self.escapes.clone());
+        for (name, planned) in &self.buggify.forces {
+            shared.forces.apply(&shared, name, planned.forcing());
+        }
+        shared
+            .forces
+            .set_allow_unreached(self.buggify.allow_unreached);
         // Build inside the simulation: the runtime makes hash maps, and on a
         // new thread the first one draws the thread's hash keys from the
         // simulation's entropy.
@@ -327,6 +388,24 @@ impl Sim {
     /// Virtual time elapsed since the simulation was built.
     pub fn elapsed(&self) -> Duration {
         self.shared.clock.elapsed()
+    }
+
+    /// Checks that every `buggify!` failpoint forced in this simulation was
+    /// reached by a site; the runner calls it after a test passes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ForcedUnreached`] with the names that were forced but
+    /// never reached, unless that was
+    /// [allowed](crate::buggify::allow_unreached). Without `--cfg compio_sim`
+    /// no site can reach a name, and it always returns `Ok`.
+    pub fn check_forced(&self) -> Result<(), Error> {
+        let names = self.shared.forces.unreached();
+        if names.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::ForcedUnreached { names })
+        }
     }
 
     /// The events recorded so far.
@@ -700,4 +779,21 @@ pub enum Error {
     /// See [`escape`](crate::escape).
     #[error("{0}")]
     Escape(Box<Escape>),
+    /// A `buggify!` failpoint was forced but no site reached it by the end
+    /// of the run; see [`buggify`](mod@crate::buggify).
+    #[error(
+        "forced site {} never reached; force only failpoints the run reaches, or allow it with \
+         compio_sim::buggify::allow_unreached",
+        quoted(names)
+    )]
+    ForcedUnreached {
+        /// The names forced and never reached, in order.
+        names: Vec<String>,
+    },
+}
+
+/// `names`, each quoted, separated by commas.
+fn quoted(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("{name:?}")).collect();
+    quoted.join(", ")
 }

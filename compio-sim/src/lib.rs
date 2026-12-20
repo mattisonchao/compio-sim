@@ -36,8 +36,7 @@
 //!
 //! [compio]: https://docs.rs/compio
 
-#[cfg(compio_sim)]
-mod buggify;
+pub mod buggify;
 mod clock;
 mod cluster;
 mod context;

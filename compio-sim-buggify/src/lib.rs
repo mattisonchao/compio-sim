@@ -3,8 +3,8 @@
 //!
 //! This crate is small and has no dependencies, so library code can depend
 //! on it directly while compio-sim itself stays a dev-dependency. Without
-//! `--cfg compio_sim` it compiles away: [`buggify!`] is `false` and
-//! [`process_local!`] is a plain lazily made static.
+//! `--cfg compio_sim` it compiles away: [`buggify!`] is `false`, [`value`] is
+//! `None` and [`process_local!`] is a plain lazily made static.
 //!
 //! # `buggify!`
 //!
@@ -26,6 +26,31 @@
 //!     Duration::from_secs(1)
 //! }
 //! # assert_eq!(flush_interval(), Duration::from_secs(1));
+//! ```
+//!
+//! # Named failpoints
+//!
+//! `buggify!(name = "wal-read")` (or `buggify!(name = "wal-read", p = 0.1)`)
+//! gives the site a name. Sites that share a name are one failpoint: they are
+//! enabled together, and the trace and the coverage report show the name. A
+//! test can force a named failpoint on, with a probability, or off, and hand
+//! it a value of any type that the site reads with [`value`]; the forcing
+//! functions are in compio-sim's `buggify` module. This replaces a failpoint
+//! registry:
+//!
+//! ```
+//! use std::io;
+//!
+//! use compio_sim_buggify::buggify;
+//!
+//! fn read_next() -> io::Result<Vec<u8>> {
+//!     if buggify!(name = "wal-read-next", p = 0.01) {
+//!         let kind = compio_sim_buggify::value("wal-read-next").unwrap_or(io::ErrorKind::Other);
+//!         return Err(io::Error::from(kind));
+//!     }
+//!     Ok(Vec::new())
+//! }
+//! # assert!(read_next().is_ok());
 //! ```
 //!
 //! # `process_local!`
@@ -53,9 +78,11 @@
 
 mod macros;
 mod process_local;
+mod value;
 
 #[cfg(compio_sim)]
 #[doc(hidden)]
 pub mod hook;
 
 pub use self::process_local::ProcessLocal;
+pub use self::value::value;

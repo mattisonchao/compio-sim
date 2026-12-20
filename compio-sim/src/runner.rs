@@ -16,8 +16,8 @@ pub const SEEDS_ENV: &str = "COMPIO_SIM_SEEDS";
 pub const FIRST_SEED_ENV: &str = "COMPIO_SIM_FIRST_SEED";
 /// Set to `1` to run every seed twice and compare the traces.
 pub const CHECK_DETERMINISM_ENV: &str = "COMPIO_SIM_CHECK_DETERMINISM";
-/// Set to `1` to print the coverage of `sometimes!` and `always!` after the
-/// seeds, and to fail if a `sometimes!` was reached but never true.
+/// Set to `1` to print the coverage of `sometimes!`, `always!` and `buggify!`
+/// after the seeds, and to fail if a `sometimes!` was reached but never true.
 pub const COVERAGE_ENV: &str = "COMPIO_SIM_COVERAGE";
 
 /// Seeds run by default.
@@ -121,8 +121,9 @@ impl Config {
     }
 
     /// Sets whether the sweep checks its coverage: after the last seed it
-    /// prints how often each `sometimes!` and `always!` was reached and true,
-    /// and fails if a `sometimes!` was reached but never true.
+    /// prints how often each `sometimes!` and `always!` was reached and true
+    /// (and each `buggify!` failpoint reached and fired), and fails if a
+    /// `sometimes!` was reached but never true.
     #[must_use]
     pub fn check_coverage(mut self, check: bool) -> Self {
         self.check_coverage = check;
@@ -267,7 +268,7 @@ fn run_seed_here<T: Test + ?Sized>(
         let mut sim = builder
             .build()
             .expect("compio-sim: failed to build the runtime");
-        let result = test.run(&mut sim);
+        let result = test.run(&mut sim).and_then(|()| sim.check_forced());
         #[cfg(compio_sim)]
         let datagrams = sim.datagram_digest();
         #[cfg(not(compio_sim))]

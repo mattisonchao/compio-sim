@@ -1,6 +1,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::buggify::Force;
+
 /// One nondeterministic choice the simulation made.
 ///
 /// Two runs of the same seed must produce the same events in the same order;
@@ -29,9 +31,11 @@ pub enum Event {
         /// How many bytes were handed out.
         len: u64,
     },
-    /// A `buggify!` site was reached for the first time, and was enabled or
-    /// not for this seed.
+    /// A `buggify!` site (or the first site of a named failpoint) was reached
+    /// for the first time, and was enabled or not for this seed.
     BuggifySite {
+        /// The name of its failpoint, if it has one.
+        name: Option<&'static str>,
         /// The file of the site.
         file: &'static str,
         /// Its line.
@@ -41,8 +45,10 @@ pub enum Event {
         /// Whether it may fire in this run.
         enabled: bool,
     },
-    /// An enabled `buggify!` site was reached, and fired or not.
+    /// An enabled or forced `buggify!` site was reached, and fired or not.
     Buggify {
+        /// The name of its failpoint, if it has one.
+        name: Option<&'static str>,
         /// The file of the site.
         file: &'static str,
         /// Its line.
@@ -51,6 +57,14 @@ pub enum Event {
         column: u32,
         /// Whether it fired.
         fired: bool,
+    },
+    /// A test forced the named failpoint `name`; see
+    /// [`buggify`](mod@crate::buggify).
+    BuggifyForce {
+        /// The name of the failpoint.
+        name: &'static str,
+        /// How it was forced.
+        force: Force,
     },
 }
 
@@ -127,23 +141,44 @@ impl fmt::Display for Event {
             }
             Self::Entropy { len } => write!(f, "hand out {len} bytes of entropy"),
             Self::BuggifySite {
+                name,
                 file,
                 line,
                 column,
                 enabled,
             } => {
                 let state = if *enabled { "enabled" } else { "disabled" };
-                write!(f, "buggify site {file}:{line}:{column} {state}")
+                let site = SiteName(*name, file, *line, *column);
+                write!(f, "buggify site {site} {state}")
             }
             Self::Buggify {
+                name,
                 file,
                 line,
                 column,
                 fired,
             } => {
                 let state = if *fired { "fired" } else { "did not fire" };
-                write!(f, "buggify at {file}:{line}:{column} {state}")
+                let site = SiteName(*name, file, *line, *column);
+                write!(f, "buggify at {site} {state}")
             }
+            Self::BuggifyForce { name, force } => {
+                write!(f, "buggify failpoint {name:?} forced to {force}")
+            }
+        }
+    }
+}
+
+/// A `buggify!` site as the trace shows it: its failpoint's name, or else
+/// where it is.
+struct SiteName<'a>(Option<&'static str>, &'a str, u32, u32);
+
+impl fmt::Display for SiteName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(name, file, line, column) = self;
+        match name {
+            Some(name) => write!(f, "{name:?} ({file}:{line}:{column})"),
+            None => write!(f, "{file}:{line}:{column}"),
         }
     }
 }
@@ -165,17 +200,20 @@ impl Trace {
             Event::Random { stream, value } => (2 | ((stream.index() as u64 + 1) << 8), value),
             Event::Entropy { len } => (3, len),
             Event::BuggifySite {
+                name,
                 file,
                 line,
                 column,
                 enabled,
-            } => (4, site_hash(file, line, column) ^ u64::from(enabled)),
+            } => (4, site_hash(name, file, line, column) ^ u64::from(enabled)),
             Event::Buggify {
+                name,
                 file,
                 line,
                 column,
                 fired,
-            } => (5, site_hash(file, line, column) ^ u64::from(fired)),
+            } => (5, site_hash(name, file, line, column) ^ u64::from(fired)),
+            Event::BuggifyForce { name, force } => (6, str_hash(name) ^ mix(force.code())),
         };
         self.hash = mix(mix(self.hash ^ tag) ^ value);
         self.events.push(event);
@@ -252,12 +290,22 @@ impl fmt::Display for Divergence {
 }
 
 /// A hash of a source location, the same on every platform.
-fn site_hash(file: &str, line: u32, column: u32) -> u64 {
+/// Its failpoint's name counts too; an unnamed site hashes as it always did.
+fn site_hash(name: Option<&str>, file: &str, line: u32, column: u32) -> u64 {
+    let at = mix(str_hash(file) ^ (u64::from(line) << 32 | u64::from(column))) << 1;
+    match name {
+        Some(name) => at ^ (str_hash(name) << 1),
+        None => at,
+    }
+}
+
+/// A hash of a string, the same on every platform.
+fn str_hash(s: &str) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for b in file.bytes() {
+    for b in s.bytes() {
         h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
     }
-    mix(h ^ (u64::from(line) << 32 | u64::from(column))) << 1
+    h
 }
 
 /// A 64-bit finalizer that spreads every input bit over the output.
@@ -296,6 +344,30 @@ mod tests {
         assert_ne!(trace(&[a, b]).digest(), trace(&[b, a]).digest());
         assert_ne!(trace(&[a]).digest(), trace(&[t]).digest());
         assert_ne!(trace(&[]).digest(), trace(&[a]).digest());
+    }
+
+    #[test]
+    fn a_name_changes_the_hash_of_a_site() {
+        let site = |name| Event::Buggify {
+            name,
+            file: "src/wal.rs",
+            line: 3,
+            column: 9,
+            fired: true,
+        };
+        assert_ne!(
+            trace(&[site(None)]).digest(),
+            trace(&[site(Some("wal-read"))]).digest()
+        );
+        assert_ne!(
+            trace(&[site(Some("a"))]).digest(),
+            trace(&[site(Some("b"))]).digest()
+        );
+        assert_eq!(site(None).to_string(), "buggify at src/wal.rs:3:9 fired");
+        assert_eq!(
+            site(Some("wal-read")).to_string(),
+            "buggify at \"wal-read\" (src/wal.rs:3:9) fired"
+        );
     }
 
     #[test]

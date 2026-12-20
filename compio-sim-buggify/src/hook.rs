@@ -8,6 +8,9 @@ use std::rc::Rc;
 /// A `buggify!` call site.
 #[derive(Debug)]
 pub struct Site {
+    /// The failpoint the site belongs to, from `buggify!(name = ..)`. Sites
+    /// that share a name are one failpoint.
+    pub name: Option<&'static str>,
     /// The file of the call.
     pub file: &'static str,
     /// The line of the call.
@@ -20,6 +23,9 @@ pub struct Site {
 pub trait Hook {
     /// Whether `site` fires now, `fire` being its firing probability.
     fn buggify(&self, site: &'static Site, fire: f64) -> bool;
+
+    /// The value forced for the failpoint `name`, if any.
+    fn value(&self, name: &str) -> Option<Rc<dyn Any>>;
 
     /// The value of the process-local static `key` for the current
     /// process, made with `init` if it has none yet.
@@ -52,6 +58,10 @@ fn current() -> Option<Rc<dyn Hook>> {
 )]
 pub fn buggify(site: &'static Site, fire: f64) -> bool {
     current().is_some_and(|hook| hook.buggify(site, fire))
+}
+
+pub(crate) fn value(name: &str) -> Option<Rc<dyn Any>> {
+    current().and_then(|hook| hook.value(name))
 }
 
 pub(crate) fn local(key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Option<Rc<dyn Any>> {

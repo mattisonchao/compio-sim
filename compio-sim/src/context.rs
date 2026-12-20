@@ -41,6 +41,8 @@ pub(crate) struct Shared {
     escaped: RefCell<Option<Escape>>,
     // The calls already warned about, when escapes only warn.
     warned: RefCell<Vec<&'static str>>,
+    // The `buggify!` failpoints the test forced.
+    pub(crate) forces: crate::buggify::Forces,
     #[cfg(compio_sim)]
     pub(crate) buggify: crate::buggify::State,
     #[cfg(compio_sim)]
@@ -80,6 +82,7 @@ impl Shared {
             escapes: RefCell::new(Escapes::default()),
             escaped: RefCell::new(None),
             warned: RefCell::new(Vec::new()),
+            forces: crate::buggify::Forces::default(),
             #[cfg(compio_sim)]
             buggify: crate::buggify::State::new(seed),
             #[cfg(compio_sim)]

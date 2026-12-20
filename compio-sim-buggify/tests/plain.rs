@@ -31,3 +31,19 @@ fn process_local_is_one_value() {
         .unwrap();
     assert!(seen >= 11);
 }
+
+#[test]
+#[cfg(not(compio_sim))]
+fn named_buggify_is_false_and_does_not_evaluate() {
+    fn never() -> f64 {
+        panic!("evaluated")
+    }
+    assert!(!buggify!(name = "plain"));
+    assert!(!buggify!(name = "plain", p = never()));
+    assert!(!buggify!(never()));
+}
+
+#[test]
+fn value_is_none() {
+    assert_eq!(compio_sim_buggify::value::<u32>("plain"), None);
+}

@@ -7,6 +7,10 @@
 //! never true. [`always!`](crate::always) is the opposite: a condition that
 //! must hold every time, which fails the run at once.
 //!
+//! With `--cfg compio_sim` the report also counts how often each `buggify!`
+//! failpoint was reached and fired ([`Report::buggify`]), by name or, for an
+//! unnamed site, by `file:line:column`.
+//!
 //! ```
 //! let mut sim = compio_sim::Builder::new().build().unwrap();
 //! sim.block_on(async {
@@ -26,6 +30,7 @@ use crate::context;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     sites: BTreeMap<String, Site>,
+    buggify: BTreeMap<String, Site>,
 }
 
 /// The counts of one named assertion.
@@ -51,6 +56,14 @@ impl Report {
         &self.sites
     }
 
+    /// How often each `buggify!` failpoint was reached and fired, by its name,
+    /// or by `file:line:column` for an unnamed site (`--cfg compio_sim`
+    /// only). `hit` counts the times it fired; `always` is false.
+    #[must_use]
+    pub fn buggify(&self) -> &BTreeMap<String, Site> {
+        &self.buggify
+    }
+
     /// The `sometimes!` assertions that were reached but never true.
     #[must_use]
     pub fn never_hit(&self) -> Vec<&str> {
@@ -61,10 +74,10 @@ impl Report {
             .collect()
     }
 
-    /// Whether no assertion was reached.
+    /// Whether no assertion and no `buggify!` site was reached.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.sites.is_empty()
+        self.sites.is_empty() && self.buggify.is_empty()
     }
 
     fn record(&mut self, name: &str, always: bool, cond: bool) {
@@ -76,16 +89,32 @@ impl Report {
         site.runs_hit |= u64::from(cond);
     }
 
+    /// Records that the `buggify!` site `name` was reached `reached` times in
+    /// one run, and fired `fired` times.
+    #[cfg_attr(not(compio_sim), allow(dead_code))]
+    pub(crate) fn record_buggify(&mut self, name: &str, reached: u64, fired: u64) {
+        let site = self.buggify.entry(name.to_owned()).or_default();
+        site.reached += reached;
+        site.hit += fired;
+        site.runs = 1;
+        site.runs_hit |= u64::from(fired > 0);
+    }
+
     /// Adds the counts of another run or sweep.
     pub fn merge(&mut self, other: &Report) {
-        for (name, theirs) in &other.sites {
-            let ours = self.sites.entry(name.clone()).or_default();
-            ours.always |= theirs.always;
-            ours.reached += theirs.reached;
-            ours.hit += theirs.hit;
-            ours.runs += theirs.runs;
-            ours.runs_hit += theirs.runs_hit;
-        }
+        merge(&mut self.sites, &other.sites);
+        merge(&mut self.buggify, &other.buggify);
+    }
+}
+
+fn merge(ours: &mut BTreeMap<String, Site>, theirs: &BTreeMap<String, Site>) {
+    for (name, theirs) in theirs {
+        let ours = ours.entry(name.clone()).or_default();
+        ours.always |= theirs.always;
+        ours.reached += theirs.reached;
+        ours.hit += theirs.hit;
+        ours.runs += theirs.runs;
+        ours.runs_hit += theirs.runs_hit;
     }
 }
 
@@ -104,6 +133,13 @@ impl fmt::Display for Report {
                 site.hit, site.reached, site.runs_hit, site.runs
             )?;
         }
+        for (name, site) in &self.buggify {
+            writeln!(
+                f,
+                "  buggify   {name:?}: fired {}/{} times, in {}/{} runs",
+                site.hit, site.reached, site.runs_hit, site.runs
+            )?;
+        }
         Ok(())
     }
 }
@@ -112,12 +148,24 @@ impl fmt::Display for Report {
 /// outside a simulation.
 #[must_use]
 pub fn current() -> Option<Report> {
-    context::try_with(|shared| shared.coverage.borrow().clone())
+    context::try_with(|shared| {
+        #[cfg_attr(not(compio_sim), allow(unused_mut))]
+        let mut report = shared.coverage.borrow().clone();
+        #[cfg(compio_sim)]
+        shared.buggify.add_counts(&mut report);
+        report
+    })
 }
 
-/// Takes the coverage of the running simulation, leaving it empty.
+/// The coverage of the running simulation, at its end.
 pub(crate) fn take() -> Report {
-    context::with(|shared| std::mem::take(&mut *shared.coverage.borrow_mut()))
+    context::with(|shared| {
+        #[cfg_attr(not(compio_sim), allow(unused_mut))]
+        let mut report = std::mem::take(&mut *shared.coverage.borrow_mut());
+        #[cfg(compio_sim)]
+        shared.buggify.add_counts(&mut report);
+        report
+    })
 }
 
 #[doc(hidden)]

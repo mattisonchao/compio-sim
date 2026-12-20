@@ -48,7 +48,7 @@ Each compio-sim version works with one compio version. Your code must use that s
 
 | compio-sim | compio |
 |---|---|
-| 0.0.1 | `compio-dst` =0.19.2-dst.1: compio 0.19.2 with the simulation hooks, under the library name `compio` |
+| 0.1.0 | `compio-dst` =0.19.2-dst.1: compio 0.19.2 with the simulation hooks, under the library name `compio` |
 
 Recent stable Rust (follows compio). Linux (io_uring or polling) and macOS.
 
@@ -62,7 +62,7 @@ compio = { version = "0.19.2", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
 compio = { package = "compio-dst", version = "=0.19.2-dst.1", features = ["time"] }
-compio-sim = "0.0.1"
+compio-sim = "0.1.0"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }

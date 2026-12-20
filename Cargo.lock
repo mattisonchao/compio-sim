@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "compio-sim"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "compio-dst",
  "compio-sim-buggify",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "compio-sim-buggify"
-version = "0.2.2"
+version = "0.3.0"
 
 [[package]]
 name = "compio-sim-conformance"
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "compio-sim-macros"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "quote",

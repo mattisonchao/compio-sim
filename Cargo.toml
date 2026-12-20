@@ -16,7 +16,7 @@ compio-sim-macros = { path = "./compio-sim-macros", version = "0.2.2" }
 compio-sim-buggify = { path = "./compio-sim-buggify", version = "0.2.2" }
 # compio with the simulation hooks: the interim `compio-dst` crates, compio
 # 0.19.2 plus the hooks. The library is still `compio`.
-compio = { package = "compio-dst", version = "=0.19.2-dst.1", default-features = false }
+compio = { package = "compio-dst", version = "=0.19.2-dst.2", default-features = false }
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }

@@ -3,6 +3,20 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.3.1
+
+### Fixed
+
+- Closing a simulated socket's fd now releases its address at once, as
+  close(2) does, so a synchronous bind right after dropping a listener no
+  longer fails with AddrInUse (#24).
+
+### Tests
+
+- Two core-local tests that counted dropped values in one shared counter
+  could fail now and then when the test harness ran them at the same time;
+  each now counts its own drops (#12).
+
 ## 0.3.0
 
 ### Fixed

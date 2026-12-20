@@ -34,6 +34,7 @@ rcgen.workspace = true
 rand.workspace = true
 getrandom.workspace = true
 fastrand.workspace = true
+quanta.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The io_uring library a compio driver uses, for the escape test of a real ring.

@@ -36,6 +36,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: just fmt-check
       - run: just lint
+      - run: just style
       - run: just doc
       - run: just test
 

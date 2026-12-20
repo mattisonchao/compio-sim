@@ -8,7 +8,7 @@ Run every task through [`just`](https://github.com/casey/just). Running `just` w
 
 | Command | What it does |
 |---|---|
-| `just check` | The gate for every change: formatting, clippy, tests and docs, once with the default features and once with compio's polling driver |
+| `just check` | The gate for every change: formatting, clippy, the style checks, tests and docs, once with the default features and once with compio's polling driver |
 | `just test [args]` | The tests with the default features, using the runner's default of 4 seeds |
 | `just sim-test [seeds] [args]` | The tests with more seeds (64 by default), checking that each seed replays |
 | `just sim-replay <seed> [filter]` | Run one seed again, exactly as it failed |
@@ -29,7 +29,7 @@ Prefer the recipes to raw cargo commands, so that local runs and CI use the same
 
 ## Style
 
-We follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) on top of rustfmt and clippy, with the same API conventions as grpc-compio. `just style` checks what tools can check: clippy's style lints on both backends, the accessor names (`style/accessors.sh`) and, with a nightly toolchain, the import granularity in `style/rustfmt.toml`. It reports without failing until the existing code is clean; then it joins `just check`.
+We follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) on top of rustfmt and clippy, with the same API conventions as grpc-compio. `just style` checks what tools can check: clippy's style lints on both backends, the accessor names and module files (`style/audit.sh`) and, with a nightly toolchain, the import granularity in `style/rustfmt.toml`. It runs as part of `just check`.
 
 The rules in brief:
 - **Imports:** one module per `use` line, with no `::` inside `{}`. No glob imports, except `use super::*` in a test module and `use Enum::*` inside a function about that enum.
@@ -43,8 +43,8 @@ The rules in brief:
 compio-sim's exceptions, where the simulator needs them:
 - **`Rc`, `RefCell` and `Cell` are the norm** (the guide says to avoid them). A simulation runs on one thread, and its world, runtimes and processes share state only with each other.
 - **Locks and atomics** appear only where a libc hook can reach state from any thread: the virtual clock, and the set of fds the simulation owns. Each has an `#[allow]` and a comment saying why.
-- **Real clocks, sleeps and threads** (`Instant::now`, `SystemTime::now`, `thread::sleep`, `thread::spawn`) appear only where compio-sim deals with the real machine. That covers the virtual clock's origin, the self-test of libc interposition and the grace period for real I/O, plus tests that check escapes. Each use has an `#[allow]`.
-- **`catch_unwind` is used in three places.** The runner catches a failing seed's panic to report the seed. `Sim::block_on` catches a panic to tear the runtime down before it re-raises the panic. The libc hooks catch panics so they never unwind into C.
+- **Real clocks, sleeps and threads** (`Instant::now`, `SystemTime::now`, `thread::sleep`, `thread::spawn`) appear only where compio-sim deals with the real machine. That covers the virtual clock's origin, the self-test of libc interposition and the grace period for real I/O, plus tests that check how a simulation treats them. Each use has an `#[allow]` with its reason.
+- **`catch_unwind` is used in three places**, plus tests that check a panic leaves a simulation. The runner catches a failing seed's panic to report the seed. `Sim::block_on` catches a panic to tear the runtime down before it re-raises the panic. The libc hooks catch panics so they never unwind into C.
 - **`unsafe` is denied crate-wide** and allowed only where C types need it: the modules that interpose libc and read ELF symbols, and the zeroed `stat` and socket address structs the world fills in.
 - **Cargo's layout** (`src/`, `tests/`), not the guide's flat Chromium layout.
 - **Tests use `#[test]` and `#[compio_sim::test]`**, not a framework of their own.

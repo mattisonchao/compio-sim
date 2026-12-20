@@ -49,7 +49,7 @@ doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
 # The gate every change must pass.
-check: fmt-check lint lint-polling test test-polling doc
+check: fmt-check lint lint-polling style test test-polling doc
 
 # Check that every published crate packages.
 publish-check:
@@ -79,17 +79,20 @@ conformance-sim *args:
     RUSTFLAGS="--cfg compio_sim" cargo test -p compio-sim-conformance {{args}}
 
 # Lints from Google's Rust style guide (see AGENTS.md): on every target...
-style_lints := "-W clippy::undocumented_unsafe_blocks -W clippy::wildcard_imports -W clippy::exhaustive_enums -W clippy::needless_for_each -W clippy::disallowed_methods -W clippy::disallowed_types -W clippy::fn_params_excessive_bools"
+style_lints := "-D clippy::undocumented_unsafe_blocks -D clippy::wildcard_imports -D clippy::exhaustive_enums -D clippy::needless_for_each -D clippy::disallowed_methods -D clippy::disallowed_types -D clippy::fn_params_excessive_bools"
 # ...and on library code only, where tests may unwrap.
-style_lib_lints := "-W clippy::unwrap_used -W clippy::missing_panics_doc -W clippy::must_use_candidate -W clippy::return_self_not_must_use"
+style_lib_lints := "-D clippy::unwrap_used -D clippy::missing_panics_doc -D clippy::must_use_candidate -D clippy::return_self_not_must_use"
 
-# Report style-guide findings: clippy's style lints on both backends, the accessor names, and the nightly rustfmt options.
+# Check the style rules tools can check: clippy's style lints on both backends, style/audit.sh, and the nightly rustfmt options when a nightly toolchain is installed.
 style:
-    -CLIPPY_CONF_DIR=style cargo clippy --workspace --all-targets -- {{style_lints}}
-    -CLIPPY_CONF_DIR=style cargo clippy --workspace --lib -- {{style_lints}} {{style_lib_lints}}
-    -RUSTFLAGS="--cfg compio_sim" CLIPPY_CONF_DIR=style cargo clippy --workspace --all-targets -- {{style_lints}}
-    -RUSTFLAGS="--cfg compio_sim" CLIPPY_CONF_DIR=style cargo clippy --workspace --lib -- {{style_lints}} {{style_lib_lints}}
-    -style/accessors.sh
-    -@if command -v rustup >/dev/null && rustup toolchain list | grep -q nightly; then \
+    CLIPPY_CONF_DIR=style cargo clippy --workspace --all-targets -- {{style_lints}}
+    CLIPPY_CONF_DIR=style cargo clippy --workspace --lib -- {{style_lints}} {{style_lib_lints}}
+    # The simulation driver, and so `--cfg compio_sim`, is Linux only.
+    if [[ "$(uname)" == Linux ]]; then \
+        RUSTFLAGS="--cfg compio_sim" CLIPPY_CONF_DIR=style cargo clippy --workspace --all-targets -- {{style_lints}}; \
+        RUSTFLAGS="--cfg compio_sim" CLIPPY_CONF_DIR=style cargo clippy --workspace --lib -- {{style_lints}} {{style_lib_lints}}; \
+    fi
+    style/audit.sh
+    @if command -v rustup >/dev/null && rustup toolchain list | grep -q nightly; then \
         cargo +nightly fmt --all --check -- --config-path style/rustfmt.toml; \
     else echo "style: install a nightly toolchain with rustup to check the nightly-only rustfmt options"; fi

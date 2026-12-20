@@ -31,6 +31,10 @@ thread_local! {
 }
 
 /// Installs `hook` for this thread and returns the one it replaces.
+#[allow(
+    clippy::must_use_candidate,
+    reason = "restoring the previous hook drops the one it replaces"
+)]
 pub fn install(hook: Option<Rc<dyn Hook>>) -> Option<Rc<dyn Hook>> {
     HOOK.with(|current| current.replace(hook))
 }
@@ -42,6 +46,10 @@ fn current() -> Option<Rc<dyn Hook>> {
 }
 
 #[doc(hidden)]
+#[allow(
+    clippy::must_use_candidate,
+    reason = "`buggify!();` as a statement only marks the site as reached"
+)]
 pub fn buggify(site: &'static Site, fire: f64) -> bool {
     current().is_some_and(|hook| hook.buggify(site, fire))
 }

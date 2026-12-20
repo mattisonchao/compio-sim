@@ -7,9 +7,8 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::Faults;
-use super::Workload;
 use super::run::{BoxFuture, DynWorkload};
+use super::{Faults, Workload};
 use crate::Builder;
 use crate::machine::Machine;
 use crate::process::Role;

@@ -138,6 +138,10 @@ fn probe_aws_lc() -> Result<(), String> {
     }
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "checks that the real clocks and the OS random source reach the hooks"
+)]
 fn probe_interposition() -> Result<(), String> {
     use std::hash::RandomState;
     use std::thread;

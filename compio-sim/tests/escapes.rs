@@ -145,6 +145,7 @@ fn file_locks_are_escapes() {
 
     let file = File::open(scratch("fcntl").join("file")).unwrap();
     let result = sim(Escapes::fail()).block_on(async move {
+        // SAFETY: `flock` is plain old data; all zeroes is a valid value.
         let mut lock: libc::flock = unsafe { std::mem::zeroed() };
         lock.l_type = libc::F_RDLCK as _;
         lock.l_whence = libc::SEEK_SET as _;

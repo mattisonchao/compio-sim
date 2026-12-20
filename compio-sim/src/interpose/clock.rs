@@ -28,6 +28,10 @@ thread_local! {
 }
 
 /// An `Instant` that reads [`MONOTONIC_BASE`], for the virtual clock's origin.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "reads the interposed monotonic clock on purpose"
+)]
 pub(crate) fn origin() -> std::time::Instant {
     ORIGIN.with(|origin| origin.set(true));
     let now = std::time::Instant::now();

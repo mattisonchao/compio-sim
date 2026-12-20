@@ -1,5 +1,9 @@
 //! QUIC with compio-quic on the simulated network, with `--cfg compio_sim`.
 #![cfg(all(compio_sim, target_os = "linux"))]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "warms up the TLS library on a real thread, outside any simulation"
+)]
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Once};

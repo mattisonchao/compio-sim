@@ -1,6 +1,9 @@
 //! Without a simulation: `buggify!` never fires and `process_local!` is a
 //! plain static.
-
+#![allow(
+    clippy::disallowed_methods,
+    reason = "checks that a process-local value is shared by real threads"
+)]
 // Without the cfg, `buggify!` is the constant `false`: that is the point.
 #![allow(clippy::assertions_on_constants)]
 

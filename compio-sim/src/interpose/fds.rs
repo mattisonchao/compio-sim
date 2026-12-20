@@ -17,6 +17,14 @@
 //! socket reach the world, so options and addresses read or set through
 //! `socket2` or `libc` on compio's fd work as on a real socket.
 
+// libc hooks run on any thread, so the fds they record sit behind a lock,
+// and they must never unwind into C.
+#![allow(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "libc hooks run on any thread and must not unwind into C"
+)]
+
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};

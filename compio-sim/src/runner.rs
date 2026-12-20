@@ -253,6 +253,8 @@ fn run_seed_here<T: Test + ?Sized>(
     test: &T,
 ) -> (Trace, u64, coverage::Report) {
     let replay = || format!("replay with {SEED_ENV}={seed} cargo test {name}");
+    // Catch the panic to report the seed that failed, then re-raise it.
+    #[allow(clippy::disallowed_methods, reason = "reports the failing seed")]
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let mut builder = Builder::new();
         builder.seed(seed);

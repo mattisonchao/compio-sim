@@ -1,5 +1,9 @@
 //! `buggify!` and `process_local!` in a simulation, with `--cfg compio_sim`.
 #![cfg(compio_sim)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "a static collects what every process incarnation saw"
+)]
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};

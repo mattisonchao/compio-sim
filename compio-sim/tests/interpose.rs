@@ -1,6 +1,10 @@
 //! libc interposition: clocks, entropy and escapes, with `--cfg compio_sim`
 //! on Linux.
 #![cfg(all(compio_sim, target_os = "linux"))]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "checks the real clocks, sleeps and threads inside a simulation"
+)]
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};

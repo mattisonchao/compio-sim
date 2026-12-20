@@ -16,6 +16,10 @@ pub(crate) struct VirtualClock {
 }
 
 impl VirtualClock {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "without interposition the origin is the real instant the simulation starts"
+    )]
     pub(crate) fn new() -> Self {
         Self {
             // With libc interposed, the origin is a fixed instant, the one the

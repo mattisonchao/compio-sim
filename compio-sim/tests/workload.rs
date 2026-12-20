@@ -1,5 +1,9 @@
 //! Test specs, workloads, phases and the built-in fault workloads that work
 //! without `--cfg compio_sim`.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "checks that a stuck cluster fails the run with a panic"
+)]
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;

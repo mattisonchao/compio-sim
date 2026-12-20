@@ -106,8 +106,9 @@ pub unsafe extern "C" fn socketpair(
     if result == 0 {
         // SAFETY: on success libc wrote two fds.
         let pair = unsafe { [*fds, *fds.add(1)] };
-        pair.into_iter()
-            .for_each(|fd| super::fds::created(verdict, fd));
+        for fd in pair {
+            super::fds::created(verdict, fd);
+        }
     }
     result
 }

@@ -407,6 +407,12 @@ impl Sim {
         #[cfg(compio_sim)]
         let _world = self.context.enter();
         let root = self.shared.root_guard(runtime);
+        // Catch a panic to drop the simulation's tasks on this thread before
+        // the panic goes on.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "tears the runtime down, then re-raises"
+        )]
         let result = catch_unwind(AssertUnwindSafe(|| {
             runtime.enter(|| self.drive(runtime, future))
         }));
@@ -614,6 +620,10 @@ impl Sim {
     /// Waits up to the grace period for real I/O in any runtime and reports
     /// whether anything arrived.
     #[cfg(not(compio_sim))]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "real I/O completes in real time, so the grace period is real time"
+    )]
     fn wait_for_io(&self, runtimes: &[(Active, Runtime)]) -> bool {
         use std::time::Instant;
 

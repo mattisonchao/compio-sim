@@ -1,4 +1,9 @@
 //! Tests of `Sim`, `rand`, `Trace` and the runner.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "checks real blocking work, panics and real time, and collects results across threads"
+)]
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};

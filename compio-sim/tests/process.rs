@@ -1,4 +1,8 @@
 //! Tests of simulated processes.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "checks that a panic leaves the simulation"
+)]
 
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};

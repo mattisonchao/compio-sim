@@ -196,7 +196,7 @@ dependencies = [
 [[package]]
 name = "compio-buf"
 version = "0.8.3"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "arrayvec",
  "bytes",
@@ -206,7 +206,7 @@ dependencies = [
 [[package]]
 name = "compio-dst"
 version = "0.19.2-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -223,7 +223,7 @@ dependencies = [
 [[package]]
 name = "compio-dst-driver"
 version = "0.12.6-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "bitflags",
  "cfg_aliases",
@@ -251,7 +251,7 @@ dependencies = [
 [[package]]
 name = "compio-dst-executor"
 version = "0.1.4-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "compio-log",
  "compio-send-wrapper",
@@ -263,7 +263,7 @@ dependencies = [
 [[package]]
 name = "compio-dst-fs"
 version = "0.12.1-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
@@ -281,7 +281,7 @@ dependencies = [
 [[package]]
 name = "compio-dst-io"
 version = "0.10.1-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "bytemuck",
  "compio-buf",
@@ -297,7 +297,7 @@ dependencies = [
 [[package]]
 name = "compio-dst-net"
 version = "0.12.5-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -317,7 +317,7 @@ dependencies = [
 [[package]]
 name = "compio-dst-quic"
 version = "0.8.2-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
@@ -341,7 +341,7 @@ dependencies = [
 [[package]]
 name = "compio-dst-runtime"
 version = "0.12.6-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -360,7 +360,7 @@ dependencies = [
 [[package]]
 name = "compio-dst-tls"
 version = "0.10.0-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "compio-buf",
  "compio-dst-io",
@@ -372,7 +372,7 @@ dependencies = [
 [[package]]
 name = "compio-dst-ws"
 version = "0.4.0-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "async-tungstenite",
  "compio-buf",
@@ -388,7 +388,7 @@ dependencies = [
 [[package]]
 name = "compio-log"
 version = "0.2.1"
-source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
 dependencies = [
  "tracing",
 ]

@@ -1,0 +1,102 @@
+//! Sockets made and set up through libc (`socket`, `bind`, `listen`,
+//! `connect`), with `socket2` and `std::net`, then adopted by compio.
+
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, SocketAddr};
+
+use compio::BufResult;
+use compio::io::{AsyncReadExt, AsyncWriteExt};
+use compio::net::{TcpListener, TcpStream, UdpSocket};
+use compio_sim_conformance::conformance;
+use socket2::{Domain, Socket, Type};
+
+fn any_local() -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+}
+
+/// A TCP socket bound through socket2.
+fn bound_stream(addr: SocketAddr) -> std::io::Result<Socket> {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+    socket.bind(&addr.into())?;
+    Ok(socket)
+}
+
+conformance! {
+    /// Pins: a socket2 listener (SO_REUSEADDR, bind, listen) adopted with from_std accepts a compio client, and both ends agree on the addresses.
+    async fn socket2_listener_from_std_accepts() {
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        socket.set_reuse_address(true).unwrap();
+        socket.bind(&any_local().into()).unwrap();
+        socket.listen(16).unwrap();
+        let addr = socket.local_addr().unwrap().as_socket().unwrap();
+        assert_ne!(addr.port(), 0);
+        let listener = TcpListener::from_std(socket.into()).unwrap();
+        assert_eq!(listener.local_addr().unwrap(), addr);
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let (mut server, from) = listener.accept().await.unwrap();
+        assert_eq!(from, client.local_addr().unwrap());
+        client.write_all(b"hi".to_vec()).await.unwrap();
+        let BufResult(res, buf) = server.read_exact(vec![0; 2]).await;
+        res.unwrap();
+        assert_eq!(buf, b"hi");
+    }
+
+    /// Pins: a blocking std connect to a compio listener completes from the backlog, and the stream works once adopted with from_std.
+    async fn std_connect_then_from_std() {
+        let listener = TcpListener::bind(any_local()).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let conn = std::net::TcpStream::connect(addr).unwrap();
+        assert_eq!(conn.peer_addr().unwrap(), addr);
+        let mut client = TcpStream::from_std(conn).unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        server.write_all(b"back".to_vec()).await.unwrap();
+        let BufResult(res, buf) = client.read_exact(vec![0; 4]).await;
+        res.unwrap();
+        assert_eq!(buf, b"back");
+    }
+
+    /// Pins: a blocking std connect to a port nobody listens on fails with ConnectionRefused.
+    async fn std_connect_refused() {
+        let port = {
+            let socket = bound_stream(any_local()).unwrap();
+            socket.local_addr().unwrap().as_socket().unwrap().port()
+        };
+        let err = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ConnectionRefused);
+    }
+
+    /// Pins: binding a port another socket holds fails with AddrInUse; binding a socket twice fails with EINVAL.
+    async fn bind_in_use_and_twice() {
+        let first = bound_stream(any_local()).unwrap();
+        let addr = first.local_addr().unwrap().as_socket().unwrap();
+        let err = bound_stream(addr).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+        let err = first.bind(&any_local().into()).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+    }
+
+    /// Pins: listen on a datagram socket fails with EOPNOTSUPP.
+    async fn listen_on_udp_unsupported() {
+        let socket = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
+        socket.bind(&any_local().into()).unwrap();
+        let err = socket.listen(1).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EOPNOTSUPP));
+    }
+
+    /// Pins: listen without bind picks a port; a std UDP socket connected through libc sends to its peer once adopted.
+    async fn listen_autobinds_and_udp_connect() {
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        socket.listen(1).unwrap();
+        assert_ne!(socket.local_addr().unwrap().as_socket().unwrap().port(), 0);
+
+        let a = UdpSocket::from_std(std::net::UdpSocket::bind(any_local()).unwrap()).unwrap();
+        let b = std::net::UdpSocket::bind(any_local()).unwrap();
+        b.connect(a.local_addr().unwrap()).unwrap();
+        assert_eq!(b.peer_addr().unwrap(), a.local_addr().unwrap());
+        let b = UdpSocket::from_std(b).unwrap();
+        b.send(b"ping".to_vec()).await.0.unwrap();
+        let BufResult(res, buf) = a.recv_from(Vec::with_capacity(8)).await;
+        assert_eq!(res.unwrap(), (4, b.local_addr().unwrap()));
+        assert_eq!(buf, b"ping");
+    }
+}

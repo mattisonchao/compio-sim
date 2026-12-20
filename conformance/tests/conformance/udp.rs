@@ -158,4 +158,21 @@ conformance! {
         assert_eq!(dest, Some(Ipv4Addr::LOCALHOST));
         assert_eq!(tos, Some(2));
     }
+
+    /// Pins: an IPv6-only UDP socket refuses to bind an IPv4-mapped address
+    /// with EINVAL, and a dual-stack one binds it.
+    async fn mapped_bind_follows_ipv6_only() {
+        use socket2::{Domain, Socket, Type};
+        let mapped: std::net::SocketAddr = (Ipv4Addr::LOCALHOST.to_ipv6_mapped(), 0).into();
+        let only = Socket::new(Domain::IPV6, Type::DGRAM, None).unwrap();
+        only.set_only_v6(true).unwrap();
+        let err = only.bind(&mapped.into()).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+
+        let dual = Socket::new(Domain::IPV6, Type::DGRAM, None).unwrap();
+        dual.set_only_v6(false).unwrap();
+        dual.bind(&mapped.into()).unwrap();
+        let local = dual.local_addr().unwrap().as_socket().unwrap();
+        assert_eq!(local.ip(), Ipv4Addr::LOCALHOST.to_ipv6_mapped());
+    }
 }

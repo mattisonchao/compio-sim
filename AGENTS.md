@@ -62,11 +62,12 @@ compio-sim's exceptions, where the simulator needs them:
 - User-facing guides and examples live in `skills/`. Each topic gets its own folder with a `SKILL.md`, which starts with `name` and `description` frontmatter and then gives a short guide.
 - API documentation lives in rustdoc. Every public item is documented.
 - Keep the README short: why the project exists, its status, compatibility, install, contributing and license.
-- There is no changelog file. GitHub Releases generates release notes from the commits.
+- `CHANGELOG.md` lists what each release adds or changes, starting with 0.3.0; GitHub Releases also generates notes from the commits.
 
 ## Releases
 
 - Versions ship in order: 0.1, 0.2, and so on.
+- A release that adds a feature is the next minor version. Patch versions only fix bugs.
 - A version ships only when every feature planned for it is implemented and tested. A release is never only a version bump.
 - Each compio-sim version supports one compio minor version. The README records which one.
 - Publish the crates by hand with `just publish` (dependencies first), then push the `v*` tag. The tag opens the GitHub release if it does not exist yet; CI publishes nothing, since the repository keeps no crates.io token.

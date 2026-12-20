@@ -1,0 +1,152 @@
+# Changelog
+
+Each release that adds a feature is the next minor version; patch versions
+only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
+
+## 0.3.0
+
+### Fixed
+
+- A real io_uring inside a simulation is now an escape (#5). The
+  `io-uring` crate, which a compio that is not the simulated one drives,
+  calls `syscall(SYS_io_uring_setup)` and `io_uring_enter` by number, going
+  around the libc wrappers that escape detection watched. libc's `syscall`
+  is now interposed: `io_uring_setup` inside a simulation is an escape, and
+  so are `io_uring_enter` and `io_uring_register` on a ring made inside.
+  `SYS_getrandom` still gets seeded bytes, and every other number goes to
+  libc unchanged.
+- TIME_WAIT starts when the peer's FIN arrives, not at close (#9). The side
+  that closes first holds its address in FIN_WAIT until the peer's FIN, at
+  most 60 s as Linux's `tcp_fin_timeout` for an orphan, and then for the
+  TIME_WAIT duration. A RST frees the port in either state, and so does data
+  that reaches the closed side in FIN_WAIT. Packets to a closed socket that
+  still holds its address respect partitions.
+- `SO_LINGER` with a zero timeout aborts the connection (#7). It was stored
+  but ignored: now close sends a RST, the peer's next read fails with
+  `ConnectionReset`, and no TIME_WAIT is left. A value shorter than
+  `struct linger` fails with `EINVAL`, as on Linux.
+- Binding an IPv4-mapped address (`::ffff:a.b.c.d`) on an IPv6-only socket
+  fails with `EINVAL`, as on Linux, instead of succeeding (#8). A dual-stack
+  socket still binds it.
+- libc I/O on a socket made through libc no longer acts on its placeholder
+  fd (#6). `send`, `recv` and their `to`, `from` and `msg` forms, `read`,
+  `write`, `readv`, `writev` and `shutdown` on a simulated socket go to the
+  world. A blocking call waits while the packets it needs are on the
+  network; if it would wait for another task, which cannot run while the
+  thread blocks, it is an escape that says to hand the socket to compio with
+  `from_std` (with `MSG_DONTWAIT`, `EAGAIN`). `accept`, `accept4`,
+  `sendmmsg` and `recvmmsg` on a simulated socket are always escapes.
+- The run loop no longer builds its list of runtimes again at every step,
+  which took 7% of the time of a long network test; it rebuilds the list
+  only after a process boots for the first time (#10).
+- A busy-wait on the clock inside one poll now ends (#16). It used to hang:
+  virtual time stood still within a scheduler step. Past 100,000 clock reads
+  in one step, each read moves virtual time by 100 ns, so a loop waiting for
+  a moment passes it, and at 10,000,000 reads (about a second of virtual
+  time spinning) the run fails with `Error::Livelock`.
+  `Builder::clock_spin` takes a `time::ClockSpin` with the threshold, step
+  and limit, or `None` to keep the clock still within a step.
+
+### Added
+
+- Sockets built with `socket2` or `std::net` run on the simulated network
+  (#1). While a simulation runs on the thread, libc's `socket`, `bind`,
+  `listen` and `connect` are interposed: `socket` for an IPv4, IPv6 or Unix
+  stream or datagram socket creates a simulated socket of the calling
+  process, and `bind`, `listen` and `connect` on it go to the world, with the
+  same address rules as compio's own ops. A listener built the usual way
+  (`SO_REUSEADDR`, bind, listen) and adopted with `TcpListener::from_std`
+  takes simulated clients. Socket options set through libc reach the world,
+  so `SO_REUSEPORT` groups with a `SO_ATTACH_REUSEPORT_CBPF` program and
+  `IPV6_V6ONLY` work for `socket2`-built sockets, UDP included.
+- A blocking `connect` through libc (`std::net::TcpStream::connect`)
+  connects to simulated servers (#1). It stops the simulation until the
+  handshake ends, running only the world's events, and fails with
+  `ETIMEDOUT` after Linux's 127 s of SYN retries, or the connect timeout if
+  shorter.
+- Linux bind-conflict semantics (#2): open TCP connections, accepted ones
+  included, and connections in TIME_WAIT hold their port, so a `bind` over
+  them fails with `AddrInUse` unless both sockets set `SO_REUSEADDR` (or both
+  `SO_REUSEPORT`). `Builder::time_wait` sets how long TIME_WAIT lasts:
+  60 virtual seconds by default, as Linux's `TCP_TIMEWAIT_LEN`, or `None` to
+  turn it off.
+- `Process::stop_core` stops one core of a running process while its other
+  cores keep going: the core's tasks are dropped and the sockets it holds
+  are closed. `Process::start_core` brings the core back empty, and
+  `Process::is_core_stopped` tells whether it is stopped. Spawning on a
+  stopped core with `process::try_spawn_on_core` fails with
+  `SpawnError::Stopped`. The trace records `Event::CoreStop` and
+  `Event::CoreStart` (#3).
+- `runner::Config::from_env_with_prefix` reads the seed settings from
+  `<PREFIX>_SEED`, `<PREFIX>_SEEDS`, `<PREFIX>_FIRST_SEED`,
+  `<PREFIX>_CHECK_DETERMINISM` and `<PREFIX>_COVERAGE`, and the replay hint of a failing seed names
+  the same variables. `runner::Config::replay_hint` replaces that hint for
+  projects that replay another way (#4).
+- Lenient rename ordering (#13). `Disk::set_rename_ordering` with
+  `fs::RenameOrdering::Lenient` orders a rename that replaces an existing
+  file after the moved file's earlier writes, as ext4 does with its default
+  `data=ordered` and `auto_da_alloc` options: after a power loss that keeps
+  the rename, the name holds the whole new content. `RenameOrdering::Strict`,
+  all that POSIX promises, stays the default, with the same outcomes per
+  seed as before; `Disk::rename_ordering` reads the setting.
+- `core_local!` and `CoreLocal`, in `compio-sim-buggify` and re-exported by
+  compio-sim (#12): thread-locals with one value per simulated core. With
+  `--cfg compio_sim`, each core of each process incarnation has its own
+  value, made on first use and dropped when the process is killed or the
+  core stopped, so a per-thread registry is no longer shared by every core
+  and machine of a simulation. Outside a simulation, and without the cfg,
+  each static is the `thread_local!` it declares.
+- `Builder::cancelled_accept_lands(p)`, a fault for the race on io_uring
+  where an accept completes in the kernel just as it is cancelled and the
+  driver closes the connection it took (#11): when an accept that waits on a
+  listener is cancelled while a connection is queued, the head of the queue
+  is taken and closed with probability `p`, so its client sees the
+  connection close. `net::set_cancelled_accept_lands` changes it at run time
+  until `net::heal_all`. Off by default; existing seeds replay unchanged.
+- `runner::Config::jobs`, and `COMPIO_SIM_JOBS` (`<PREFIX>_JOBS` with
+  `from_env_with_prefix`), run up to that many seeds of a test at once, each
+  on a thread of its own; 0 means one per CPU (#10). The seeds running at
+  once are counted across the process, and a sweep still reports the lowest
+  failing seed. The default stays 1, since seeds of one test may share real
+  files or ports under a fixed name.
+
+### Changed
+
+- `Error::Livelock` gains a `cause` field, a `LivelockCause` (`Steps` or
+  `ClockSpin`, non-exhaustive), saying which kind of livelock ended the run
+  (#16). Code that matches every field of the variant must name it, or use
+  `..`.
+- Bind conflicts follow Linux (#2). A server that closes its listener and
+  binds the same port again while connections on it are open, or during
+  TIME_WAIT, now gets `AddrInUse` unless it sets `SO_REUSEADDR`. Restart
+  tests that passed only because the simulator let the bind through need the
+  option, or `Builder::time_wait(None)`.
+- Sockets made with `socket2` or `std::net` inside a simulation are now
+  simulated, instead of being escapes that fail the run (#1). `socket` for any
+  other kind of socket (`AF_NETLINK`, `SOCK_RAW`, ...), `socketpair`, and
+  `bind` or `connect` on a real socket still are escapes.
+- compio-sim takes `compio-dst` =0.19.2-dst.2, which adds
+  `compio::driver::sim::new_socket`, `bind_now` and `listen_now`.
+
+### Tests
+
+- Conformance cases, run on the kernel and on the simulator, for `socket`,
+  `bind`, `listen` and `connect` through libc (#1) and for each
+  bind-conflict rule (#2).
+- Simulated tests for libc-built sockets, TIME_WAIT in virtual time,
+  stopping one core of a serving process, lenient renames across power
+  loss, io_uring escapes, core-local values, the cancelled-accept fault,
+  running seeds in parallel and busy-waiting on the clock.
+- Conformance cases on io_uring, polling and the simulated world for the
+  usual dual-stack probe (an IPv6 socket with `IPV6_V6ONLY` off binding the
+  mapped IPv4 loopback, then listening and taking IPv4 clients) and for a
+  cancelled accept racing a connect (#14).
+- Conformance cases for FIN_WAIT holding the port and data after close
+  freeing it (#9), and for the zero-linger reset, the non-zero close and the
+  short value (#7).
+- Conformance cases for an IPv4-mapped bind on IPv6-only and dual-stack
+  sockets, TCP and UDP (#8), and for std stream and datagram I/O on sockets
+  made through libc (#6).
+- Seeded replay tests for TIME_WAIT under network faults: a partition that
+  holds the FIN, one longer than FIN_WAIT's limit, and an explicit client
+  port with extra latency (#15).

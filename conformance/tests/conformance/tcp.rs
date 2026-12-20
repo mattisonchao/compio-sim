@@ -416,4 +416,35 @@ conformance! {
         client.close().await.unwrap();
         bind_again(addr, false).await.unwrap();
     }
+
+    /// Pins: a connection closed first holds its port in FIN_WAIT while the
+    /// peer keeps its end open.
+    async fn fin_wait_holds_the_port_while_the_peer_stays_open() {
+        let first = listener(false).await;
+        let addr = first.local_addr().unwrap();
+        let (mut client, server) = connect_to(&first).await;
+        first.close().await.unwrap();
+        server.close().await.unwrap();
+        let compio::BufResult(n, _) = client.read(vec![0u8; 16]).await;
+        assert_eq!(n.unwrap(), 0, "the client sees the server's FIN");
+        let err = bind_again(addr, false).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+        drop(client);
+    }
+
+    /// Pins: data that reaches a connection closed first, while it waits
+    /// for the peer's FIN, resets it and frees its port.
+    async fn data_after_close_frees_the_port() {
+        let first = listener(false).await;
+        let addr = first.local_addr().unwrap();
+        let (mut client, server) = connect_to(&first).await;
+        first.close().await.unwrap();
+        server.close().await.unwrap();
+        let compio::BufResult(n, _) = client.read(vec![0u8; 16]).await;
+        assert_eq!(n.unwrap(), 0);
+        let compio::BufResult(n, _) = client.write_all(vec![1u8; 4]).await;
+        n.unwrap();
+        compio::time::sleep(Duration::from_millis(20)).await;
+        bind_again(addr, false).await.unwrap();
+    }
 }

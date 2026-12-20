@@ -83,6 +83,12 @@ pub(super) fn io_allowed(call: &'static str, fd: c_int) -> bool {
 /// As for libc's function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn close(fd: c_int) -> c_int {
+    // A simulated socket's address goes before close returns, as Linux's
+    // does; the driver reports the rest of the close when it next runs.
+    let _ = simulated_socket(fd, |world, h| {
+        world.release_on_close(h);
+        Ok(())
+    });
     forget(fd);
     let real = real!(c"close" as unsafe extern "C" fn(c_int) -> c_int);
     // SAFETY: forwarded unchanged.

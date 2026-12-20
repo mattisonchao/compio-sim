@@ -1478,12 +1478,8 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
     let unix = socket.is_unix();
     // `SO_LINGER` with a zero timeout aborts: a RST, and no TIME_WAIT.
     let abort = socket.lingers_zero();
-    if !abort {
-        enter_time_wait(st, h, &socket);
-    }
-    if let Some(local) = &socket.local {
-        st.net.unbind(socket.kind, socket.host, local, h);
-    }
+    let mut socket = socket;
+    release_local(st, h, &mut socket);
     st.net.programs.remove(&h);
     match socket.state {
         SocketState::Listening { queue, .. } => {
@@ -1497,6 +1493,37 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
         state @ SocketState::Stream(_) => close_stream(st, socket.host, unix, state, abort),
         _ => {}
     }
+}
+
+/// Socket `h` is closing: its address goes, or stays held in TIME_WAIT,
+/// as Linux decides at `close(2)`. Done once: the socket keeps no local
+/// address after.
+fn release_local(st: &mut State, h: SimHandle, socket: &mut Socket) {
+    if socket.local.is_none() {
+        return;
+    }
+    // `SO_LINGER` with a zero timeout aborts: no TIME_WAIT.
+    if !socket.lingers_zero() {
+        enter_time_wait(st, h, socket);
+    }
+    if let Some(local) = socket.local.take() {
+        st.net.unbind(socket.kind, socket.host, &local, h);
+    }
+}
+
+/// The program closed the last fd of socket `h`: release its address now,
+/// before `close(2)` returns, as Linux does. The world's close, which the
+/// driver reports when it next runs, does the rest: FIN or RST, and the
+/// connections waiting to be accepted.
+pub(crate) fn release_on_close(st: &mut State, h: SimHandle) {
+    if !matches!(st.objects.get(&h), Some(Object::Socket(_))) {
+        return;
+    }
+    let Some(Object::Socket(mut socket)) = st.objects.remove(&h) else {
+        return;
+    };
+    release_local(st, h, &mut socket);
+    st.objects.insert(h, Object::Socket(socket));
 }
 
 /// Socket `h` is closing: when it closes a TCP connection first, with a FIN

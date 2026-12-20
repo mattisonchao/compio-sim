@@ -147,6 +147,12 @@ impl World {
         }
     }
 
+    /// The program closes the fd of socket `h`: its address is released now,
+    /// before the driver reports the close.
+    pub(crate) fn release_on_close(&self, h: SimHandle) {
+        self.with_state(|st| net::release_on_close(st, h));
+    }
+
     /// Whether `h` is a socket (and not a file or directory).
     pub(crate) fn is_socket(&self, h: SimHandle) -> bool {
         self.state.borrow().socket(h).is_ok()

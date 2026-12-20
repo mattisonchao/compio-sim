@@ -40,7 +40,7 @@ COMPIO_SIM_CHECK_DETERMINISM=1 cargo test             # run each seed twice, com
 
 ### Status
 
-Early development; not yet on crates.io. Time and randomness are always simulated. With `RUSTFLAGS="--cfg compio_sim"` (Linux), sockets and files run on an in-memory network and disk; without it, I/O still uses the kernel. QUIC and HTTP/3 (compio-quic) run on the simulated network, with seeded UDP loss. On Linux it also replaces libc's clocks and random source, so `std` clocks, hash maps, `rand` and TLS replay from the seed, and it reports calls that go around compio to the real machine. `buggify!` and `process_local!` come in the small `compio-sim-buggify` crate. Tests use `#[compio_sim::test]`, replay a seed with `COMPIO_SIM_SEED=<n>` and check that a run replays with `COMPIO_SIM_CHECK_DETERMINISM=1`.
+Early development. The 0.0.x releases are interim: they run on `compio-dst`, compio with the simulation hooks, until the hooks are released in compio ([compio-rs/compio#1217](https://github.com/compio-rs/compio/issues/1217)). Time and randomness are always simulated. With `RUSTFLAGS="--cfg compio_sim"` (Linux), sockets and files run on an in-memory network and disk; without it, I/O still uses the kernel. QUIC and HTTP/3 (compio-quic) run on the simulated network, with seeded UDP loss. On Linux it also replaces libc's clocks and random source, so `std` clocks, hash maps, `rand` and TLS replay from the seed, and it reports calls that go around compio to the real machine. `buggify!` and `process_local!` come in the small `compio-sim-buggify` crate. Tests use `#[compio_sim::test]`, replay a seed with `COMPIO_SIM_SEED=<n>` and check that a run replays with `COMPIO_SIM_CHECK_DETERMINISM=1`.
 
 ### Compatibility
 
@@ -48,19 +48,27 @@ Each compio-sim version works with one compio version. Your code must use that s
 
 | compio-sim | compio |
 |---|---|
-| 0.1 | git `mattisonchao/compio` at `fa9bd163` (branch `dst`: upstream master with the simulation hooks) |
+| 0.0.1 | `compio-dst` =0.19.2-dst.1: compio 0.19.2 with the simulation hooks, under the library name `compio` |
 
 Recent stable Rust (follows compio). Linux (io_uring or polling) and macOS.
 
 ### Install
 
-```toml
-[dependencies]
-compio = { git = "https://github.com/mattisonchao/compio", rev = "8877a044ddbfe6571ac8314dd3df14a6e09fc8e2", features = ["time"] }
+Use compio-sim and `compio-dst` only under `--cfg compio_sim`, and the compio release they fork otherwise. Both libraries are named `compio`, so the code is the same either way:
 
-[dev-dependencies]
-compio-sim = { git = "https://github.com/mattisonchao/compio-sim" }
+```toml
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { version = "0.19.2", features = ["time"] }
+
+[target.'cfg(compio_sim)'.dependencies]
+compio = { package = "compio-dst", version = "=0.19.2-dst.1", features = ["time"] }
+compio-sim = "0.0.1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }
 ```
+
+Run the simulated tests with `RUSTFLAGS="--cfg compio_sim" RUSTDOCFLAGS="--cfg compio_sim" cargo test`. In a workspace, declare both `compio` and `compio-dst` in `[workspace.dependencies]`, and give each member `compio-dst = { workspace = true }` under `cfg(compio_sim)`: the dependency is still called `compio` in the code. A crate must not see both: a second compio would not see the simulated clock.
 
 Next, [getting started](skills/getting-started/SKILL.md) walks through a first test, replaying a seed and the determinism check.
 

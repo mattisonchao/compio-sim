@@ -110,3 +110,78 @@ fn a_real_socket_outside_a_simulation_still_reaches_the_kernel() {
     let err = SockRef::from(&listener).peer_addr().unwrap_err();
     assert_eq!(err.raw_os_error(), Some(libc::ENOTCONN));
 }
+
+/// Connects to a new loopback listener on port 80 and returns both ends.
+async fn loopback_pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:80").await.unwrap();
+    let connect = compio::runtime::spawn(TcpStream::connect("127.0.0.1:80"));
+    let (accepted, _) = listener.accept().await.unwrap();
+    (connect.await.unwrap().unwrap(), accepted)
+}
+
+/// The fds whose local and peer addresses are `local` and `peer`.
+fn scan(local: SocketAddr, peer: SocketAddr) -> Vec<RawFd> {
+    (0..1024)
+        .filter(|&fd| {
+            // SAFETY: as in `peer_of`.
+            let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+            let sock = SockRef::from(&fd);
+            sock.local_addr().ok().and_then(|a| a.as_socket()) == Some(local)
+                && sock.peer_addr().ok().and_then(|a| a.as_socket()) == Some(peer)
+        })
+        .collect()
+}
+
+#[test]
+fn each_process_sees_only_its_own_sockets() {
+    Builder::new()
+        .seed(0)
+        .build()
+        .unwrap()
+        .block_on(async {
+            // The root host and a machine each hold a loopback connection,
+            // and the two may get the same pair of addresses.
+            let (client, _server) = loopback_pair().await;
+            let (local, peer) = (client.local_addr().unwrap(), client.peer_addr().unwrap());
+            let dc = machine::add_datacenter();
+            let m = machine::add("twin", dc);
+            let theirs = process::spawn_on(m, "twin", move || async move {
+                let (client, _server) = loopback_pair().await;
+                let (l, p) = (client.local_addr().unwrap(), client.peer_addr().unwrap());
+                assert_eq!(scan(l, p), vec![client.as_raw_fd()]);
+                std::future::pending::<()>().await;
+            });
+            compio::time::sleep(Duration::from_millis(10)).await;
+            assert!(process::is_alive(theirs));
+            assert_eq!(scan(local, peer), vec![client.as_raw_fd()]);
+        })
+        .unwrap();
+}
+
+#[test]
+fn another_process_s_socket_is_a_bad_fd() {
+    Builder::new()
+        .seed(0)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("other", dc);
+            let (tx, rx) = std::sync::mpsc::channel();
+            process::spawn_on(m, "other", move || {
+                let tx = tx.clone();
+                async move {
+                    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                    tx.send(listener.as_raw_fd()).unwrap();
+                    std::future::pending::<()>().await;
+                }
+            });
+            compio::time::sleep(Duration::from_millis(10)).await;
+            let fd = rx.try_recv().unwrap();
+            // SAFETY: borrowed for the call only.
+            let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+            let err = SockRef::from(&fd).local_addr().unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EBADF));
+        })
+        .unwrap();
+}

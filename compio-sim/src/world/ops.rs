@@ -46,6 +46,14 @@ impl World {
         f(&mut state)
     }
 
+    /// Whether the calling code may see `h` through a libc call on its fd:
+    /// only the process that opened it (or accepted it on a listener of its
+    /// own) has it in its fd table. Code outside any process sees what was
+    /// opened outside any process.
+    pub(crate) fn is_callers(&self, h: SimHandle) -> bool {
+        self.with_state(|st| st.owners.get(&h).is_some_and(|o| o.process == st.process))
+    }
+
     /// `posix_fadvise` on `h`: counted and traced as a disk op that changes
     /// nothing. Returns 0 or an `errno`, as `posix_fadvise` does.
     pub(crate) fn advise(&self, h: SimHandle, offset: i64, len: i64, advice: i32) -> i32 {

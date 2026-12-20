@@ -15,7 +15,8 @@
 //!
 //! `setsockopt`, `getsockopt`, `getsockname` and `getpeername` on a simulated
 //! socket reach the world, so options and addresses read or set through
-//! `socket2` or `libc` on compio's fd work as on a real socket.
+//! `socket2` or `libc` on compio's fd work as on a real socket. Each simulated
+//! process sees only its own sockets this way; another's fail with `EBADF`.
 
 // libc hooks run on any thread, so the fds they record sit behind a lock,
 // and they must never unwind into C.
@@ -350,6 +351,11 @@ pub unsafe extern "C" fn posix_fadvise64(
 
 /// Runs `f` on the socket of the simulation behind `fd`, with its world.
 /// `None` for any other fd, or outside a simulation.
+///
+/// Each simulated process has an fd table of its own, though all their fds
+/// are fds of the one test process: a socket that another process (or the
+/// code outside any process) opened fails with `EBADF`, so code that scans
+/// fd numbers for its sockets finds only its own.
 fn simulated_socket<T>(
     fd: c_int,
     f: impl FnOnce(&crate::world::World, compio::driver::sim::SimHandle) -> std::io::Result<T>,
@@ -361,6 +367,9 @@ fn simulated_socket<T>(
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let world = crate::context::current()?.try_world()?;
         let handle = compio::driver::sim::handle_of(fd).ok()?;
+        if !world.is_callers(handle) {
+            return Some(Err(std::io::Error::from_raw_os_error(libc::EBADF)));
+        }
         Some(f(&world, handle))
     }))
     .ok()

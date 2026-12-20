@@ -1,6 +1,6 @@
 ---
 name: escapes
-description: Find code that goes around compio to the real machine during a simulated test (std::fs, std::net, threads, DNS, sleeps), and allow or silence it. Use when a run fails with an escape, or when porting code to compio-sim.
+description: Find code that goes around compio to the real machine during a simulated test (std::fs, unmodelled sockets, threads, DNS, sleeps), and allow or silence it. Use when a run fails with an escape, or when porting code to compio-sim.
 ---
 
 # Escapes
@@ -9,7 +9,7 @@ With `RUSTFLAGS="--cfg compio_sim"` on Linux, compio's sockets and files run on 
 
 | Call | Made by, for example |
 |---|---|
-| `socket`, `socketpair`, `bind`, `connect` | `std::net`, `socket2` |
+| `socket` for a kind of socket the world does not model (`AF_NETLINK`, `SOCK_RAW`, ...), `socketpair`, and `bind`, `connect` on a real socket made inside | `socket2`, `std::os::unix::net::UnixStream::pair` |
 | `open64`, `openat`, `openat64` (reported as `open`) | `std::fs` |
 | `pthread_create` | `std::thread::spawn` |
 | `getaddrinfo` | `ToSocketAddrs` for host names |
@@ -20,6 +20,8 @@ With `RUSTFLAGS="--cfg compio_sim"` on Linux, compio's sockets and files run on 
 | `rename`, `renameat` (`rename`) | `std::fs::rename` |
 | `flock`, and `fcntl` lock commands (`lock`) | `File::lock`, `fd-lock` |
 | `read`, `pread`, `readv`, `write`, `pwrite`, `writev` and their `64` forms (`read`, `write`), and `fstat` through `statx` (`stat`), on a real fd made inside the simulation | a `std::fs::File` opened inside |
+
+Sockets made through libc are not escapes: `socket` for an IPv4, IPv6 or Unix stream or datagram socket creates a simulated socket, and `bind`, `listen`, `connect` and the socket options on it go to the world, so a listener built with `socket2` or `std::net` and handed to compio with `from_std` runs on the simulated network. A blocking `connect` (`std::net::TcpStream::connect`) stops the whole simulation until the handshake ends, so prefer compio's connect where the network may be slow.
 
 By default, the first escape fails the run. The call returns `EPERM` (a sleep returns at once). compio-sim prints the call and a backtrace, and `Sim::block_on` returns `Error::Escape`:
 

@@ -8,7 +8,7 @@
 //!
 //! | Call | Made by, for example |
 //! |---|---|
-//! | `socket`, `socketpair`, `bind`, `connect` | `std::net`, `socket2` |
+//! | `socket` for a kind of socket the world does not model (`AF_NETLINK`, `SOCK_RAW`, ...), `socketpair`, and `bind`, `connect` on a real socket made inside | `socket2`, `std::os::unix::net::UnixStream::pair` |
 //! | `open64`, `openat`, `openat64` (reported as `open`) | `std::fs` |
 //! | `pthread_create` | `std::thread::spawn` |
 //! | `getaddrinfo` | `ToSocketAddrs` for host names |
@@ -22,6 +22,12 @@
 //!
 //! (`open` itself cannot be replaced from Rust: it is variadic. The standard
 //! library opens files with `open64` on Linux.)
+//!
+//! Sockets made through libc are simulated instead of caught: `socket` for an
+//! IPv4, IPv6 or Unix stream or datagram socket creates a simulated socket of
+//! the calling process, and `bind`, `listen`, `connect` and the socket options
+//! on it go to the world. A blocking TCP `connect` stops the simulation until
+//! the handshake ends, running only the world's own events meanwhile.
 //!
 //! By default the first escape fails the run: the call returns `EPERM` (a
 //! sleep returns at once), its name and a backtrace are printed, and

@@ -68,4 +68,4 @@ compio-sim's exceptions, where the simulator needs them:
 - Versions ship in order: 0.1, 0.2, and so on.
 - A version ships only when every feature planned for it is implemented and tested. A release is never only a version bump.
 - Each compio-sim version supports one compio minor version. The README records which one.
-- Pushing a `v*` tag publishes the crates and creates the GitHub release.
+- Publish the crates by hand with `just publish` (dependencies first), then push the `v*` tag. The tag opens the GitHub release if it does not exist yet; CI publishes nothing, since the repository keeps no crates.io token.

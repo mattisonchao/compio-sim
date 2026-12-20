@@ -9,7 +9,7 @@ use std::time::Duration;
 use compio::fs::{File, OpenOptions, Permissions};
 use compio::io::{AsyncReadAtExt, AsyncWriteAtExt};
 use compio_sim::Builder;
-use compio_sim::fs::{CrashPoint, Disk, DiskImage, DiskOp, OpFilter};
+use compio_sim::fs::{CrashPoint, Disk, DiskImage, DiskOp, OpFilter, RenameOrdering};
 
 fn run<T>(seed: u64, f: impl AsyncFnOnce(Disk) -> T) -> T {
     let mut sim = Builder::new().seed(seed).build().unwrap();
@@ -460,4 +460,126 @@ fn snapshot_and_power_loss_agree_on_unsynced_directories() {
         }));
     }
     assert_eq!(outcomes.len(), 2, "both outcomes over the seeds");
+}
+
+/// Replace `/data/f` (two durable sectors of `a`s) by writing four sectors of
+/// `b`s to a temporary file and renaming it over, with no fsync, under
+/// `ordering`; then lose power and read `/data/f` back.
+fn replace_via_rename(seed: u64, ordering: RenameOrdering, target: &str) -> Vec<u8> {
+    run(seed, async |disk| {
+        disk.set_rename_ordering(ordering);
+        let mut file = open_rw("/data/f").await;
+        file.write_all_at(vec![b'a'; 1024], 0).await.unwrap();
+        file.sync_all().await.unwrap();
+        sync_dir("/data").await;
+
+        let mut tmp = open_rw("/data/f.tmp").await;
+        tmp.write_all_at(vec![b'b'; 2048], 0).await.unwrap();
+        compio::fs::rename("/data/f.tmp", target).await.unwrap();
+        disk.power_loss();
+        match File::open(target).await {
+            Ok(file) => file.read_to_end_at(Vec::new(), 0).await.unwrap().1,
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) => panic!("open {target}: {e}"),
+        }
+    })
+}
+
+#[test]
+fn rename_ordering_is_strict_by_default() {
+    run(1, async |disk| {
+        assert_eq!(disk.rename_ordering(), RenameOrdering::Strict);
+        disk.set_rename_ordering(RenameOrdering::Lenient);
+        assert_eq!(disk.rename_ordering(), RenameOrdering::Lenient);
+        disk.power_loss();
+        disk.restart();
+        assert_eq!(disk.rename_ordering(), RenameOrdering::Lenient);
+    });
+}
+
+#[test]
+fn lenient_rename_over_keeps_the_old_or_the_whole_new_file() {
+    let old = vec![b'a'; 1024];
+    let new = vec![b'b'; 2048];
+    let mut seen = BTreeSet::new();
+    for seed in 0..200 {
+        let data = replace_via_rename(seed, RenameOrdering::Lenient, "/data/f");
+        assert!(
+            data == old || data == new,
+            "seed {seed}: {} bytes, neither the old nor the new file",
+            data.len()
+        );
+        seen.insert(data);
+    }
+    assert!(seen.contains(&old), "some seed loses the rename");
+    assert!(seen.contains(&new), "some seed keeps the rename");
+    // The same seed gives the same outcome.
+    assert_eq!(
+        replace_via_rename(17, RenameOrdering::Lenient, "/data/f"),
+        replace_via_rename(17, RenameOrdering::Lenient, "/data/f")
+    );
+}
+
+#[test]
+fn strict_rename_over_can_keep_the_rename_without_the_data() {
+    let old = vec![b'a'; 1024];
+    let new = vec![b'b'; 2048];
+    let mut torn = 0;
+    for seed in 0..200 {
+        let data = replace_via_rename(seed, RenameOrdering::Strict, "/data/f");
+        if data != old && data != new {
+            torn += 1;
+        }
+    }
+    assert!(
+        torn > 0,
+        "some seed keeps the rename but not all of its data"
+    );
+}
+
+#[test]
+fn lenient_rename_to_a_new_name_is_not_ordered() {
+    let new = vec![b'b'; 2048];
+    let mut torn = 0;
+    for seed in 0..200 {
+        let data = replace_via_rename(seed, RenameOrdering::Lenient, "/data/g");
+        if !data.is_empty() && data != new {
+            torn += 1;
+        }
+    }
+    assert!(torn > 0, "a rename that replaces nothing orders no data");
+}
+
+#[test]
+fn lenient_rename_does_not_order_writes_made_after_it() {
+    let mut seen = BTreeSet::new();
+    for seed in 0..200 {
+        let data = run(seed, async |disk| {
+            disk.set_rename_ordering(RenameOrdering::Lenient);
+            let mut file = open_rw("/data/f").await;
+            file.write_all_at(vec![b'a'; 512], 0).await.unwrap();
+            file.sync_all().await.unwrap();
+            sync_dir("/data").await;
+
+            let mut tmp = open_rw("/data/f.tmp").await;
+            tmp.write_all_at(vec![b'b'; 512], 0).await.unwrap();
+            compio::fs::rename("/data/f.tmp", "/data/f").await.unwrap();
+            tmp.write_all_at(vec![b'c'; 512], 512).await.unwrap();
+            disk.power_loss();
+            read("/data/f").await
+        });
+        if data.starts_with(&[b'b'; 512]) {
+            // The rename survived with its data; the later write may not.
+            assert!(
+                data.len() == 512 || data[512..].iter().all(|b| *b == b'c' || *b == 0),
+                "seed {seed}: the tail holds {:?}",
+                &data[512..]
+            );
+        } else {
+            assert_eq!(data, vec![b'a'; 512], "seed {seed}");
+        }
+        seen.insert(data.len());
+    }
+    assert!(seen.contains(&512), "some seed loses the later write");
+    assert!(seen.contains(&1024), "some seed keeps the later write");
 }

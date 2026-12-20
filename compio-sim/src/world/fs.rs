@@ -10,7 +10,10 @@
 //! prefix in order, possibly empty; and a file whose size grew may keep the
 //! grown size with a zero tail.
 //!
-//! TODO(model): the `lenient` (ext4 `data=ordered`) rename knob.
+//! With [`RenameOrdering::Lenient`], a rename that replaces an existing file
+//! also orders the moved file's unsynced changes made before it: a power loss
+//! that keeps the rename keeps those changes whole, as ext4 does in its
+//! default `data=ordered` mode with `auto_da_alloc`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, OsStr};
@@ -51,6 +54,28 @@ impl Kind {
     }
 }
 
+/// How a rename that replaces an existing file is ordered against the moved
+/// file's unsynced writes, as [`Disk::set_rename_ordering`] sets.
+///
+/// [`Disk::set_rename_ordering`]: crate::fs::Disk::set_rename_ordering
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenameOrdering {
+    /// The rename and the file's writes reach the disk independently: after
+    /// a power loss the new name may hold a file whose unsynced writes were
+    /// lost or torn. This is all POSIX promises, and the default.
+    #[default]
+    Strict,
+    /// A rename over an existing file reaches the disk only after the moved
+    /// file's writes and size changes made before it: after a power loss
+    /// that keeps the rename, the name holds the whole new content. This is
+    /// ext4 with its default `data=ordered` and `auto_da_alloc` mount
+    /// options, which detect the replace-via-rename pattern. A rename to a
+    /// name that does not exist yet is not ordered, as on ext4, and the
+    /// rename itself is still durable only once both directories are synced.
+    Lenient,
+}
+
 /// A change to file content not yet synced.
 #[derive(Debug, Clone)]
 enum Dirty {
@@ -65,7 +90,9 @@ struct Inode {
     durable_mode: u32,
     data: Vec<u8>,
     durable: Vec<u8>,
-    dirty: Vec<Dirty>,
+    // Unsynced changes in order, each with its number from `dirty_seq`.
+    dirty: Vec<(u64, Dirty)>,
+    dirty_seq: u64,
     target: PathBuf,
     mtime: Duration,
     ctime: Duration,
@@ -84,6 +111,7 @@ impl Inode {
             data: Vec::new(),
             durable: Vec::new(),
             dirty: Vec::new(),
+            dirty_seq: 0,
             target: PathBuf::new(),
             mtime: now,
             ctime: now,
@@ -91,6 +119,11 @@ impl Inode {
             lock_waiters: Vec::new(),
             bad: Vec::new(),
         }
+    }
+
+    fn push_dirty(&mut self, dirty: Dirty) {
+        self.dirty.push((self.dirty_seq, dirty));
+        self.dirty_seq += 1;
     }
 
     fn wake_lock_waiters(&mut self) {
@@ -106,6 +139,9 @@ struct Change {
     op: ChangeOp,
     // Directories whose fsync the change still waits for.
     waiting: Vec<PathBuf>,
+    // A lenient rename over an existing file: the moved inode, and the number
+    // below which its dirty changes are durable whenever this change is.
+    ordered: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -258,6 +294,7 @@ pub(crate) struct Fs {
     inodes: BTreeMap<u64, Inode>,
     next_ino: u64,
     sector: usize,
+    rename_ordering: RenameOrdering,
 }
 
 fn cpath(path: &CStr) -> &Path {
@@ -320,6 +357,7 @@ impl Fs {
             inodes: BTreeMap::new(),
             next_ino: 1,
             sector: 512,
+            rename_ordering: RenameOrdering::Strict,
         };
         let mut image = DiskImage::default();
         image
@@ -441,13 +479,23 @@ impl Fs {
     /// Record a directory change: apply it to the live namespace and queue it
     /// for the durable one until `dirs` are synced.
     fn change(&mut self, op: ChangeOp) {
+        self.change_ordered(op, None);
+    }
+
+    /// Record a directory change that, when it is durable, makes the dirty
+    /// changes `ordered` names durable too.
+    fn change_ordered(&mut self, op: ChangeOp, ordered: Option<(u64, u64)>) {
         let mut waiting = match &op {
             ChangeOp::Add { path, .. } | ChangeOp::Remove { path } => vec![parent(path)],
             ChangeOp::Rename { from, to } => vec![parent(from), parent(to)],
         };
         waiting.dedup();
         apply(&mut self.entries, &op);
-        self.pending.push(Change { op, waiting });
+        self.pending.push(Change {
+            op,
+            waiting,
+            ordered,
+        });
     }
 
     /// Make the changes of directory `dir` durable.
@@ -596,7 +644,7 @@ impl Fs {
                 if write && flags.contains(OFlags::TRUNC) {
                     let inode = self.inodes.get_mut(&ino).expect("inode");
                     inode.data.clear();
-                    inode.dirty.push(Dirty::SetLen(0));
+                    inode.push_dirty(Dirty::SetLen(0));
                     inode.mtime = now;
                 }
                 ino
@@ -691,7 +739,7 @@ impl Fs {
             .flat_map(|(s, e)| [(s, e.min(start)), (s.max(end), e)])
             .filter(|(s, e)| s < e)
             .collect();
-        inode.dirty.push(Dirty::Write {
+        inode.push_dirty(Dirty::Write {
             offset: start,
             data: data.to_vec(),
         });
@@ -719,7 +767,7 @@ impl Fs {
             let len = inode.data.len();
             if len < old.len() {
                 inode.durable.extend_from_slice(&old[len..]);
-                inode.dirty.push(Dirty::SetLen(len));
+                inode.push_dirty(Dirty::SetLen(len));
             }
         } else {
             inode.durable_mode = inode.mode;
@@ -732,7 +780,7 @@ impl Fs {
         }
         let inode = self.inodes.get_mut(&file.ino).expect("inode");
         inode.data.resize(size as usize, 0);
-        inode.dirty.push(Dirty::SetLen(size as usize));
+        inode.push_dirty(Dirty::SetLen(size as usize));
         inode.mtime = now;
         Ok(())
     }
@@ -857,9 +905,10 @@ impl Fs {
         if is_dir && new.starts_with(&old) {
             return Err(errno(libc::EINVAL));
         }
+        let mut ordered = None;
         if let Some(existing) = self.lookup(&new) {
-            let existing_dir = self.inodes[&existing].kind == Kind::Dir;
-            match (is_dir, existing_dir) {
+            let existing_kind = self.inodes[&existing].kind;
+            match (is_dir, existing_kind == Kind::Dir) {
                 (true, true) if !self.children(&new).is_empty() => {
                     return Err(errno(libc::ENOTEMPTY));
                 }
@@ -867,8 +916,16 @@ impl Fs {
                 (false, true) => return Err(errno(libc::EISDIR)),
                 _ => {}
             }
+            // ext4's replace-via-rename: a file renamed over another file.
+            let moved = &self.inodes[&ino];
+            if self.rename_ordering == RenameOrdering::Lenient
+                && moved.kind == Kind::File
+                && existing_kind == Kind::File
+            {
+                ordered = Some((ino, moved.dirty_seq));
+            }
         }
-        self.change(ChangeOp::Rename { from: old, to: new });
+        self.change_ordered(ChangeOp::Rename { from: old, to: new }, ordered);
         Ok(())
     }
 
@@ -961,71 +1018,43 @@ impl Fs {
         inode.wake_lock_waiters();
     }
 
+    /// How a rename over an existing file is ordered against the moved
+    /// file's unsynced changes.
+    pub(crate) fn rename_ordering(&self) -> RenameOrdering {
+        self.rename_ordering
+    }
+
+    pub(crate) fn set_rename_ordering(&mut self, ordering: RenameOrdering) {
+        self.rename_ordering = ordering;
+    }
+
     /// Lose power. `draw` is the seeded random stream.
     pub(crate) fn power_loss(&mut self, mut draw: impl FnMut() -> u64) {
         let sector = self.sector;
-        for inode in self.inodes.values_mut() {
-            let live_len = inode.data.len();
-            let mut data = inode.durable.clone();
-            // The size on disk: writes past it are kept only if the grown size
-            // reached the disk too.
-            let mut size = data.len();
-            for dirty in std::mem::take(&mut inode.dirty) {
-                match dirty {
-                    Dirty::SetLen(len) => {
-                        if draw().is_multiple_of(2) {
-                            data.resize(len, 0);
-                            size = len;
-                        }
-                    }
-                    Dirty::Write {
-                        offset,
-                        data: bytes,
-                    } => {
-                        let end = offset + bytes.len();
-                        let first = offset / sector;
-                        let last = end.div_ceil(sector);
-                        let sectors = last - first;
-                        let keep: Vec<bool> = match draw() % 4 {
-                            0 => vec![false; sectors],
-                            1 => vec![true; sectors],
-                            // Torn: a prefix of the sectors reached the disk.
-                            2 => {
-                                let n = (draw() % (sectors as u64 + 1)) as usize;
-                                (0..sectors).map(|i| i < n).collect()
-                            }
-                            // Torn: any subset of the sectors.
-                            _ => (0..sectors).map(|_| draw().is_multiple_of(2)).collect(),
-                        };
-                        for (i, kept) in keep.into_iter().enumerate() {
-                            if !kept {
-                                continue;
-                            }
-                            let s = ((first + i) * sector).max(offset);
-                            let e = ((first + i + 1) * sector).min(end);
-                            if data.len() < e {
-                                data.resize(e, 0);
-                            }
-                            data[s..e].copy_from_slice(&bytes[s - offset..e - offset]);
-                        }
-                    }
-                }
+        // Draw the fate of each file's unsynced changes, then of the pending
+        // directory changes, which survive as a prefix, possibly empty.
+        let mut fates: Vec<Fate> = self
+            .inodes
+            .values()
+            .map(|inode| Fate::draw(inode, sector, &mut draw))
+            .collect();
+        let keep = (draw() % (self.pending.len() as u64 + 1)) as usize;
+        let kept: Vec<Change> = self.pending.drain(..).take(keep).collect();
+        // A lenient rename that survives keeps the changes ordered before it.
+        for change in &kept {
+            if let Some((ino, upto)) = change.ordered
+                && let Some(index) = self.inodes.keys().position(|i| *i == ino)
+            {
+                fates[index].forced = fates[index].forced.max(upto);
             }
-            // A grown size reached the disk, or not; where its data did not,
-            // the file reads zeros.
-            if live_len > size && draw().is_multiple_of(2) {
-                size = live_len;
-            }
-            data.resize(size, 0);
-            inode.data = data.clone();
-            inode.durable = data;
+        }
+        for (inode, fate) in self.inodes.values_mut().zip(fates) {
+            fate.apply(inode, sector);
             inode.mode = inode.durable_mode;
             inode.locks.clear();
             inode.wake_lock_waiters();
         }
-        // Pending directory changes survive as a prefix, possibly empty.
-        let keep = (draw() % (self.pending.len() as u64 + 1)) as usize;
-        for change in self.pending.drain(..).take(keep) {
+        for change in &kept {
             apply(&mut self.durable, &change.op);
         }
         // A name whose directory did not reach the disk is lost with it.
@@ -1034,6 +1063,112 @@ impl Fs {
             .map(|(path, ino)| (path.clone(), *ino))
             .collect();
         self.entries = self.durable.clone();
+    }
+}
+
+/// What a power loss keeps of one file's unsynced changes.
+struct Fate {
+    // Per dirty change: for a size change whether it is kept, for a write
+    // which of its sectors are.
+    kept: Vec<Vec<bool>>,
+    // Whether a grown size reached the disk where its data did not.
+    grown: bool,
+    // Dirty changes numbered below this are kept whole.
+    forced: u64,
+}
+
+impl Fate {
+    /// Draw what survives of `inode`'s unsynced changes.
+    fn draw(inode: &Inode, sector: usize, draw: &mut impl FnMut() -> u64) -> Self {
+        // The size on disk: writes past it are kept only if the grown size
+        // reached the disk too.
+        let mut size = inode.durable.len();
+        let mut kept = Vec::with_capacity(inode.dirty.len());
+        for (_, dirty) in &inode.dirty {
+            kept.push(match dirty {
+                Dirty::SetLen(len) => {
+                    let keep = draw().is_multiple_of(2);
+                    if keep {
+                        size = *len;
+                    }
+                    vec![keep]
+                }
+                Dirty::Write { offset, data } => {
+                    let first = offset / sector;
+                    let last = (offset + data.len()).div_ceil(sector);
+                    let sectors = last - first;
+                    match draw() % 4 {
+                        0 => vec![false; sectors],
+                        1 => vec![true; sectors],
+                        // Torn: a prefix of the sectors reached the disk.
+                        2 => {
+                            let n = (draw() % (sectors as u64 + 1)) as usize;
+                            (0..sectors).map(|i| i < n).collect()
+                        }
+                        // Torn: any subset of the sectors.
+                        _ => (0..sectors).map(|_| draw().is_multiple_of(2)).collect(),
+                    }
+                }
+            });
+        }
+        let grown = inode.data.len() > size && draw().is_multiple_of(2);
+        Self {
+            kept,
+            grown,
+            forced: 0,
+        }
+    }
+
+    /// Make what survives the durable and the live content of `inode`.
+    fn apply(self, inode: &mut Inode, sector: usize) {
+        let live_len = inode.data.len();
+        let mut data = inode.durable.clone();
+        let mut size = data.len();
+        // The size reads saw after each change.
+        let mut live = data.len();
+        let dirty = std::mem::take(&mut inode.dirty);
+        for ((seq, dirty), kept) in dirty.into_iter().zip(self.kept) {
+            let forced = seq < self.forced;
+            match dirty {
+                Dirty::SetLen(len) => {
+                    live = len;
+                    if forced || kept[0] {
+                        data.resize(len, 0);
+                        size = len;
+                    }
+                }
+                Dirty::Write {
+                    offset,
+                    data: bytes,
+                } => {
+                    let end = offset + bytes.len();
+                    live = live.max(end);
+                    let first = offset / sector;
+                    for (i, kept) in kept.into_iter().enumerate() {
+                        if !(forced || kept) {
+                            continue;
+                        }
+                        let s = ((first + i) * sector).max(offset);
+                        let e = ((first + i + 1) * sector).min(end);
+                        if data.len() < e {
+                            data.resize(e, 0);
+                        }
+                        data[s..e].copy_from_slice(&bytes[s - offset..e - offset]);
+                    }
+                    if forced {
+                        size = live;
+                    }
+                }
+            }
+        }
+        // A grown size reached the disk, or not; where its data did not, the
+        // file reads zeros.
+        if live_len > size && self.grown {
+            size = live_len;
+        }
+        data.resize(size, 0);
+        inode.data = data.clone();
+        inode.durable = data;
     }
 }
 

@@ -22,6 +22,43 @@ async fn pair() -> (TcpStream, TcpStream) {
     let (server, _) = listener.accept().await.unwrap();
     (client, server)
 }
+/// A listener on a fresh loopback port, with `SO_REUSEADDR` set as given
+/// (`TcpListener::bind` always sets it).
+async fn listener(reuse_addr: bool) -> TcpListener {
+    let socket = TcpSocket::new_v4().await.unwrap();
+    socket.set_reuseaddr(reuse_addr).unwrap();
+    socket.bind(ANY_LOCAL.into()).await.unwrap();
+    socket.listen(16).await.unwrap()
+}
+
+/// Binds a new socket to `addr`, with `SO_REUSEADDR` set as given.
+async fn bind_again(addr: SocketAddr, reuse_addr: bool) -> std::io::Result<TcpSocket> {
+    let socket = TcpSocket::new_v4().await.unwrap();
+    socket.set_reuseaddr(reuse_addr).unwrap();
+    socket.bind(addr).await.map(|()| socket)
+}
+
+/// Connects to `listener` and accepts: (client, server).
+async fn connect_to(listener: &TcpListener) -> (TcpStream, TcpStream) {
+    let client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+    (client, server)
+}
+
+/// Closes the connection from `first`'s side, waits for the other side to
+/// see the end of the stream and closes it too, which leaves `first` in
+/// TIME_WAIT.
+async fn close_first(first: TcpStream, mut second: TcpStream) {
+    first.close().await.unwrap();
+    let compio::BufResult(n, _) = second.read(vec![0u8; 16]).await;
+    assert_eq!(n.unwrap(), 0, "the second side sees the end of the stream");
+    second.close().await.unwrap();
+    // Let the last FIN reach the side that closed first.
+    compio::time::sleep(Duration::from_millis(20)).await;
+}
+
 /// Writes until the write fails, returning the error.
 async fn write_until_error(stream: &mut TcpStream) -> std::io::Error {
     for _ in 0..1000 {
@@ -270,5 +307,113 @@ conformance! {
         let only = only.listen(16).await.unwrap();
         let port = only.local_addr().unwrap().port();
         TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    }
+
+    /// Pins: two listeners on one port without `SO_REUSEADDR` clash.
+    async fn a_second_listener_without_reuse_is_addr_in_use() {
+        let first = listener(false).await;
+        let err = bind_again(first.local_addr().unwrap(), false).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+    }
+
+    /// Pins: `SO_REUSEADDR` does not let a socket bind over an active listener.
+    async fn reuse_addr_does_not_bind_over_a_listener() {
+        let first = listener(true).await;
+        let err = bind_again(first.local_addr().unwrap(), true).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+    }
+
+    /// Pins: an accepted connection holds its listener's port after the
+    /// listener closes, so a rebind without `SO_REUSEADDR` fails.
+    async fn an_established_connection_holds_the_port() {
+        let first = listener(false).await;
+        let addr = first.local_addr().unwrap();
+        let (_client, _server) = connect_to(&first).await;
+        first.close().await.unwrap();
+        let err = bind_again(addr, false).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+    }
+
+    /// Pins: with `SO_REUSEADDR` on the old listener and the new socket, a
+    /// rebind over an open accepted connection succeeds and listens.
+    async fn reuse_addr_binds_over_an_established_connection() {
+        let first = listener(true).await;
+        let addr = first.local_addr().unwrap();
+        let (_client, _server) = connect_to(&first).await;
+        first.close().await.unwrap();
+        let again = bind_again(addr, true).await.unwrap();
+        let again = again.listen(16).await.unwrap();
+        assert_eq!(again.local_addr().unwrap(), addr);
+    }
+
+    /// Pins: `SO_REUSEADDR` on the new socket alone does not bind over an
+    /// accepted connection whose listener did not set it.
+    async fn reuse_addr_needs_both_sockets() {
+        let first = listener(false).await;
+        let addr = first.local_addr().unwrap();
+        let (_client, _server) = connect_to(&first).await;
+        first.close().await.unwrap();
+        let err = bind_again(addr, true).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+    }
+
+    /// Pins: a server connection in TIME_WAIT (the server closed first) holds
+    /// the port, so a rebind without `SO_REUSEADDR` fails.
+    async fn time_wait_holds_the_port() {
+        let first = listener(false).await;
+        let addr = first.local_addr().unwrap();
+        let (client, server) = connect_to(&first).await;
+        first.close().await.unwrap();
+        close_first(server, client).await;
+        let err = bind_again(addr, false).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+    }
+
+    /// Pins: with `SO_REUSEADDR` on both, a rebind during TIME_WAIT succeeds.
+    async fn reuse_addr_binds_over_time_wait() {
+        let first = listener(true).await;
+        let addr = first.local_addr().unwrap();
+        let (client, server) = connect_to(&first).await;
+        first.close().await.unwrap();
+        close_first(server, client).await;
+        let again = bind_again(addr, true).await.unwrap();
+        again.listen(16).await.unwrap();
+    }
+
+    /// Pins: only the side that closes first enters TIME_WAIT: when the
+    /// client closes first, the server's port is free once both are closed.
+    async fn the_side_that_closes_second_leaves_the_port_free() {
+        let first = listener(false).await;
+        let addr = first.local_addr().unwrap();
+        let (client, server) = connect_to(&first).await;
+        first.close().await.unwrap();
+        close_first(client, server).await;
+        bind_again(addr, false).await.unwrap();
+    }
+
+    /// Pins: a client in TIME_WAIT holds its own port too.
+    async fn a_client_in_time_wait_holds_its_port() {
+        let first = listener(true).await;
+        let (client, server) = connect_to(&first).await;
+        let port = client.local_addr().unwrap();
+        close_first(client, server).await;
+        let err = bind_again(port, false).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+    }
+
+    /// Pins: a connection closed with unread data is reset, and neither side
+    /// is left in TIME_WAIT.
+    async fn a_reset_leaves_no_time_wait() {
+        let first = listener(false).await;
+        let addr = first.local_addr().unwrap();
+        let (mut client, server) = connect_to(&first).await;
+        first.close().await.unwrap();
+        let compio::BufResult(n, _) = client.write_all(vec![1u8; 4]).await;
+        n.unwrap();
+        compio::time::sleep(Duration::from_millis(20)).await;
+        server.close().await.unwrap();
+        compio::time::sleep(Duration::from_millis(20)).await;
+        client.close().await.unwrap();
+        bind_again(addr, false).await.unwrap();
     }
 }

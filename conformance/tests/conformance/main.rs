@@ -10,6 +10,7 @@ mod dir_lock;
 mod dns;
 mod fs;
 mod libc_sockets;
+mod mapped_bind;
 mod socket_edges;
 mod tcp;
 mod udp;

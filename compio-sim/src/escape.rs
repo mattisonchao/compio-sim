@@ -30,6 +30,15 @@
 //! on it go to the world. A blocking TCP `connect` stops the simulation until
 //! the handshake ends, running only the world's own events meanwhile.
 //!
+//! I/O through libc on such a socket goes to the world too: `send`, `recv`,
+//! their `to`, `from` and `msg` forms, `read`, `write`, `readv`, `writev`
+//! and `shutdown`. A call blocks while the packets it waits for are on the
+//! network; if it would wait for another task, which cannot run while the
+//! thread blocks, it is an escape named after the call (with `MSG_DONTWAIT`,
+//! `EAGAIN` instead). `accept`, `accept4`, `sendmmsg` and `recvmmsg` on a
+//! simulated socket are escapes. Either report says to hand the socket to
+//! compio with `from_std`.
+//!
 //! By default the first escape fails the run: the call returns `EPERM` (a
 //! sleep returns at once), its name and a backtrace are printed, and
 //! [`Sim::block_on`](crate::Sim::block_on) returns

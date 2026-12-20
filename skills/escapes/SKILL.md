@@ -24,6 +24,8 @@ With `RUSTFLAGS="--cfg compio_sim"` on Linux, compio's sockets and files run on 
 
 Sockets made through libc are not escapes: `socket` for an IPv4, IPv6 or Unix stream or datagram socket creates a simulated socket, and `bind`, `listen`, `connect` and the socket options on it go to the world, so a listener built with `socket2` or `std::net` and handed to compio with `from_std` runs on the simulated network. A blocking `connect` (`std::net::TcpStream::connect`) stops the whole simulation until the handshake ends, so prefer compio's connect where the network may be slow.
 
+I/O through libc on such a socket goes to the world as well: `send`, `recv` and their `to`, `from` and `msg` forms, `read`, `write`, `readv`, `writev` and `shutdown`, so `std::net` reads and writes work. A blocking call waits only for packets already on the network. If it would wait for another task instead (a reply the server task has not sent yet), it fails the run as an escape named after the call (`recv`, `read`, ...), since no task runs while the thread blocks; with `MSG_DONTWAIT` it fails with `EAGAIN`. `accept`, `accept4`, `sendmmsg` and `recvmmsg` on a simulated socket are always escapes. Both reports say to hand the socket to compio with `from_std`, which serves all of these without blocking the simulation.
+
 By default, the first escape fails the run. The call returns `EPERM` (a sleep returns at once). compio-sim prints the call and a backtrace, and `Sim::block_on` returns `Error::Escape`:
 
 ```text
@@ -51,4 +53,4 @@ These are not escapes:
 
 A real fd counts as made inside the simulation when its `open` or `socket` escape was allowed or only warned about, so allowing `"open"` alone still reports the first read of that file. Allow the reported name (`"read"`, `"write"`, `"stat"`) to let that through too. Reads and writes on any other fd are not escapes, including files opened before the simulation started.
 
-Not yet caught: real fds made with `pipe`, `dup`, `eventfd` or `accept`, `fstat` through `fstat` itself, `opendir`, `chmod`, `truncate`, `symlink`, and calls made by raw system calls (for example rustix's Linux backend).
+Not yet caught: real fds made with `pipe`, `dup`, `eventfd`, or `accept` on a real listener, `fstat` through `fstat` itself, `opendir`, `chmod`, `truncate`, `symlink`, and calls made by raw system calls (for example rustix's Linux backend).

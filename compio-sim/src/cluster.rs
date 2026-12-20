@@ -3,6 +3,7 @@
 //! The public handles live in [`machine`](crate::machine) and
 //! [`process`](crate::process); this is the state behind them.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -53,6 +54,8 @@ pub(crate) struct ProcessState {
     /// the first boot. A kill empties them but keeps them: other runtimes may
     /// hold wakers into them.
     pub(crate) runtimes: Vec<Runtime>,
+    // The cores stopped with `Process::stop_core` in this incarnation.
+    pub(crate) stopped_cores: BTreeSet<usize>,
     /// What the process is for: fault workloads never kill testers.
     pub(crate) role: crate::process::Role,
 }
@@ -140,6 +143,7 @@ impl Cluster {
             alive: false,
             cores,
             runtimes: Vec::new(),
+            stopped_cores: BTreeSet::new(),
             role: crate::process::Role::default(),
         });
         id

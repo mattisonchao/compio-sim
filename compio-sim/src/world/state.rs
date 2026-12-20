@@ -174,6 +174,24 @@ impl State {
         }
     }
 
+    /// A core of `process` stopped: close the sockets it holds, as its OS
+    /// would if each core were a process of its own.
+    pub(crate) fn close_sockets_of_core(&mut self, process: crate::process::Process, core: usize) {
+        let held: Vec<_> = self
+            .owners
+            .iter()
+            .filter(|(h, o)| {
+                o.process == Some(process)
+                    && o.core == Some(core)
+                    && matches!(self.objects.get(h), Some(Object::Socket(_)))
+            })
+            .map(|(h, _)| *h)
+            .collect();
+        for h in held {
+            self.close_object(h, true);
+        }
+    }
+
     /// The calling core uses `h`: if its process owns `h`, the calling core
     /// now holds it.
     pub(crate) fn hold(&mut self, h: SimHandle) {

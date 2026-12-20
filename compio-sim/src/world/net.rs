@@ -639,6 +639,16 @@ impl Net {
         self.time_wait.retain(|t| t.until > now);
     }
 
+    /// The host of `conn`, a socket closed first whose connection still
+    /// holds its address, so that the peer's packets to it cross the same
+    /// links as before.
+    fn closing_host(&self, conn: SimHandle) -> Option<Host> {
+        self.time_wait
+            .iter()
+            .find(|t| t.conn == conn)
+            .map(|t| t.host)
+    }
+
     /// `host` lost power: its connections in TIME_WAIT are gone.
     pub(crate) fn forget_time_wait(&mut self, host: Host) {
         self.time_wait.retain(|t| t.host != host);
@@ -754,17 +764,27 @@ fn overlaps(a: SocketAddr, a_dual: bool, b: SocketAddr, b_dual: bool) -> bool {
     b.port() == a.port() && clash
 }
 
-/// A TCP connection in TIME_WAIT: closed by the side that closed first, it
-/// holds its address for a while.
+/// A TCP connection closed by the side that closed first. It holds its
+/// address in FIN_WAIT until the peer's FIN arrives, at most
+/// [`FIN_WAIT_TIMEOUT`], and then in TIME_WAIT for the configured time.
 struct TimeWait {
+    // The closed socket, which the peer's packets are still addressed to.
+    conn: SimHandle,
     host: Host,
     addr: SocketAddr,
     // The socket was a dual-stack `[::]`.
     dual: bool,
     reuse_addr: bool,
     reuse_port: bool,
+    // The peer's FIN arrived: the connection is in TIME_WAIT proper.
+    fin_received: bool,
     until: Duration,
 }
+
+/// How long a connection closed first waits for the peer's FIN before it
+/// lets its address go: Linux's `tcp_fin_timeout` default for an orphaned
+/// FIN_WAIT_2.
+const FIN_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether a connection holds the TCP address `addr` of `host` against
 /// socket `h`: an open connection (accepted, or connected), or one in
@@ -1452,9 +1472,10 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
 }
 
 /// Socket `h` is closing: when it closes a TCP connection first, with a FIN
-/// rather than a RST, its address stays held in TIME_WAIT for the
-/// configured time. The hold starts at the close: Linux holds the address
-/// through FIN_WAIT too, and starts TIME_WAIT when the peer's FIN arrives.
+/// rather than a RST, its address stays held: in FIN_WAIT until the peer's
+/// FIN arrives ([`peer_fin_after_close`]), then in TIME_WAIT for the
+/// configured time. A FIN that arrived before the close starts TIME_WAIT
+/// now.
 fn enter_time_wait(st: &mut State, h: SimHandle, socket: &Socket) {
     let Some(duration) = st.config.time_wait else {
         return;
@@ -1480,8 +1501,48 @@ fn enter_time_wait(st: &mut State, h: SimHandle, socket: &Socket) {
         dual: st.net.dual_stack.contains(&h),
         reuse_addr: socket.reuse_addr(),
         reuse_port: socket.reuse_port(),
-        until: st.now + duration,
+        conn: h,
+        fin_received: stream.eof,
+        until: st.now
+            + if stream.eof {
+                duration
+            } else {
+                FIN_WAIT_TIMEOUT
+            },
     });
+}
+
+/// The peer's FIN reached `conn`, a socket that closed first: its
+/// connection leaves FIN_WAIT for TIME_WAIT, which starts now.
+fn peer_fin_after_close(st: &mut State, conn: SimHandle) {
+    let (now, duration) = (st.now, st.config.time_wait);
+    if let Some(t) = st
+        .net
+        .time_wait
+        .iter_mut()
+        .find(|t| t.conn == conn && !t.fin_received && t.until > now)
+        && let Some(duration) = duration
+    {
+        t.fin_received = true;
+        t.until = now + duration;
+    }
+}
+
+/// What reached a socket after it closed first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Late {
+    Reset,
+    Data,
+}
+
+/// A RST or data reached `conn`, a socket that closed first. As in Linux,
+/// a RST ends its connection in FIN_WAIT or TIME_WAIT (`tcp_rfc1337` is off
+/// by default), and data ends it in FIN_WAIT, where nothing more can be
+/// read: its address is free.
+fn abort_after_close(st: &mut State, conn: SimHandle, late: Late) {
+    st.net
+        .time_wait
+        .retain(|t| t.conn != conn || (t.fin_received && late == Late::Data));
 }
 
 fn close_stream(st: &mut State, src: Host, unix: bool, state: SocketState, force_reset: bool) {
@@ -1813,7 +1874,11 @@ fn dest_host(st: &State, packet: &Packet) -> Option<Host> {
         Packet::SynAck { client: to, .. }
         | Packet::Data { to, .. }
         | Packet::Fin { to, .. }
-        | Packet::Rst { to } => st.socket(*to).ok().map(|s| s.host),
+        | Packet::Rst { to } => st
+            .socket(*to)
+            .ok()
+            .map(|s| s.host)
+            .or_else(|| st.net.closing_host(*to)),
     }
 }
 
@@ -2330,6 +2395,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 _ => {
                     // The receiver is gone: answer with a RST.
+                    abort_after_close(st, to, Late::Data);
                     let unix = is_unix(st, from);
                     let host = st.socket(from).map_or(st.host, |s| s.host);
                     transmit_from(st, host, unix, Duration::ZERO, Packet::Rst { to: from });
@@ -2343,6 +2409,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 if let Some(w) = s.reader.take() {
                     w.wake();
                 }
+            } else {
+                peer_fin_after_close(st, to);
             }
             heard(st, to);
             // After the peer's FIN, keep-alive has nothing left to watch.
@@ -2356,6 +2424,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     w.wake();
                 }
                 wake_writer(s);
+            } else {
+                abort_after_close(st, to, Late::Reset);
             }
             clear_keepalive(st, to);
         }

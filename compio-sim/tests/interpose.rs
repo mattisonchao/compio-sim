@@ -185,7 +185,13 @@ fn a_denied_call_fails_with_eperm() {
     let mut sim = sim(0);
     let mut error = None;
     let _ = sim.block_on(async {
-        error = std::net::UdpSocket::bind("127.0.0.1:0").err();
+        // The world models no netlink sockets, so this one would be real.
+        error = socket2::Socket::new(
+            socket2::Domain::from(libc::AF_NETLINK),
+            socket2::Type::RAW,
+            None,
+        )
+        .err();
     });
     assert_eq!(error.unwrap().kind(), std::io::ErrorKind::PermissionDenied);
 }
@@ -205,7 +211,14 @@ fn real_sockets_and_sleeps_are_escapes() {
     for (call, body) in [
         (
             "socket",
-            (|| drop(std::net::TcpListener::bind("127.0.0.1:0"))) as fn(),
+            // The world models no netlink sockets, so this one would be real.
+            (|| {
+                drop(socket2::Socket::new(
+                    socket2::Domain::from(libc::AF_NETLINK),
+                    socket2::Type::RAW,
+                    None,
+                ))
+            }) as fn(),
         ),
         ("nanosleep", || thread::sleep(Duration::from_secs(3600))),
         ("getaddrinfo", || {

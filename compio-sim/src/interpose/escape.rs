@@ -6,8 +6,7 @@ use std::backtrace::Backtrace;
 use std::ffi::CStr;
 
 use libc::{
-    addrinfo, c_char, c_int, c_void, clockid_t, mode_t, pthread_attr_t, pthread_t, sockaddr,
-    socklen_t, timespec,
+    addrinfo, c_char, c_int, c_void, clockid_t, mode_t, pthread_attr_t, pthread_t, timespec,
 };
 
 use crate::context;
@@ -65,24 +64,6 @@ pub(super) fn deny() -> c_int {
     -1
 }
 
-/// `socket(2)`.
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn socket(domain: c_int, ty: c_int, protocol: c_int) -> c_int {
-    let verdict = check("socket", String::new);
-    if verdict == Verdict::Deny {
-        return deny();
-    }
-    let real = real!(c"socket" as unsafe extern "C" fn(c_int, c_int, c_int) -> c_int);
-    // SAFETY: forwarded unchanged.
-    let fd = unsafe { real(domain, ty, protocol) };
-    fds::created(verdict, fd);
-    fd
-}
-
 /// `socketpair(2)`.
 ///
 /// # Safety
@@ -111,37 +92,6 @@ pub unsafe extern "C" fn socketpair(
         }
     }
     result
-}
-
-/// `bind(2)`.
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn bind(fd: c_int, addr: *const sockaddr, len: socklen_t) -> c_int {
-    if !allowed("bind", String::new) {
-        return deny();
-    }
-    let real = real!(c"bind" as unsafe extern "C" fn(c_int, *const sockaddr, socklen_t) -> c_int);
-    // SAFETY: forwarded unchanged.
-    unsafe { real(fd, addr, len) }
-}
-
-/// `connect(2)`.
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn connect(fd: c_int, addr: *const sockaddr, len: socklen_t) -> c_int {
-    if !allowed("connect", String::new) {
-        return deny();
-    }
-    let real =
-        real!(c"connect" as unsafe extern "C" fn(c_int, *const sockaddr, socklen_t) -> c_int);
-    // SAFETY: forwarded unchanged.
-    unsafe { real(fd, addr, len) }
 }
 
 // `open` and `openat` are variadic in C: the mode is read only when a file

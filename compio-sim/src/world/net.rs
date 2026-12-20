@@ -980,6 +980,16 @@ pub(crate) fn cancel(st: &mut State, op: OpId) {
     }
 }
 
+/// A connect of `h` that was abandoned leaves the socket idle, as a failed
+/// connect does, so that it can try again.
+pub(crate) fn reset_aborted(st: &mut State, h: SimHandle) {
+    if let Ok(socket) = st.socket_mut(h)
+        && matches!(socket.state, SocketState::Connecting { .. })
+    {
+        socket.state = SocketState::Idle;
+    }
+}
+
 /// The connect of `h` no longer waits for its handshake: drop its timeout.
 fn clear_connect_timeout(st: &mut State, h: SimHandle) {
     if let Some(key) = st.net.connect_timeouts.remove(&h) {

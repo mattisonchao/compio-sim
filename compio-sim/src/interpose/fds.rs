@@ -356,7 +356,7 @@ pub unsafe extern "C" fn posix_fadvise64(
 /// are fds of the one test process: a socket that another process (or the
 /// code outside any process) opened fails with `EBADF`, so code that scans
 /// fd numbers for its sockets finds only its own.
-fn simulated_socket<T>(
+pub(super) fn simulated_socket<T>(
     fd: c_int,
     f: impl FnOnce(&crate::world::World, compio::driver::sim::SimHandle) -> std::io::Result<T>,
 ) -> Option<std::io::Result<T>> {
@@ -377,7 +377,7 @@ fn simulated_socket<T>(
 }
 
 /// The C result of a simulated call: 0, or -1 with `errno` set.
-fn c_result(result: std::io::Result<()>) -> c_int {
+pub(super) fn c_result(result: std::io::Result<()>) -> c_int {
     match result {
         Ok(()) => 0,
         Err(e) => {

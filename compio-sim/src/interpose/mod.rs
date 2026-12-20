@@ -11,7 +11,10 @@
 //! - [`clock`]: `clock_gettime`, `gettimeofday` and `time` read virtual time.
 //! - [`entropy`]: `getrandom`, `getentropy` and `syscall(SYS_getrandom, ..)`
 //!   hand out bytes from the simulation's entropy stream.
-//! - [`escape`]: calls that create real sockets, files or threads, resolve
+//! - [`socket`]: `socket`, `bind`, `listen` and `connect` make and set up
+//!   simulated sockets, so sockets built with `socket2` or `std::net` run on
+//!   the simulated network.
+//! - [`escape`]: calls that create real files or threads, resolve
 //!   names or sleep are reported as escapes.
 //! - `posix_fadvise` on a simulated file is recorded in its disk's trace.
 //!
@@ -25,6 +28,7 @@ mod elf;
 pub(crate) mod entropy;
 pub(crate) mod escape;
 mod fds;
+mod socket;
 mod support;
 
 pub(crate) use self::support::{internal, is_internal, lookup, real, self_test, set_errno};

@@ -26,6 +26,9 @@ pub(crate) struct World {
     pub(super) state: RefCell<State>,
     // Whether the driver had work of its own at its last poll.
     pub(super) driver_busy: Cell<bool>,
+    // Whether an op was cancelled since the run loop last asked; see
+    // [`World::take_cancelled`].
+    pub(super) cancelled: Cell<bool>,
 }
 
 impl World {
@@ -35,6 +38,7 @@ impl World {
             shared,
             state: RefCell::new(state),
             driver_busy: Cell::new(false),
+            cancelled: Cell::new(false),
         }
     }
 
@@ -187,6 +191,15 @@ impl World {
         })
     }
 
+    /// Whether an op was cancelled since the last call. A cancelled op keeps
+    /// its resources, such as a clone of its socket's fd, until its driver
+    /// next polls; the run loop then polls at once, as compio's own
+    /// `block_on` does after each tick, so a dropped listener's fd closes
+    /// before another task runs.
+    pub(crate) fn take_cancelled(&self) -> bool {
+        self.cancelled.replace(false)
+    }
+
     /// Whether the driver had work of its own — ops to offer, results to
     /// deliver — when it last polled the world.
     pub(crate) fn driver_was_busy(&self) -> bool {
@@ -251,6 +264,7 @@ impl SimWorld for World {
     }
 
     fn cancel(&self, op: OpId) {
+        self.cancelled.set(true);
         self.with_state(|st| {
             // The op waits on the disk of the machine it was started on, which
             // need not be the caller's: a kill from outside cancels the ops

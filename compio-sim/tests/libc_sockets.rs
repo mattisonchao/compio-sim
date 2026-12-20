@@ -558,3 +558,76 @@ fn std_udp_send_to_and_recv_from_are_served() {
         assert_eq!((&got[..n], from), (&b"back"[..], a.local_addr().unwrap()));
     });
 }
+
+/// A listener built with socket2 the way servers build theirs, adopted by
+/// compio.
+fn adopted_listener(addr: SocketAddr) -> io::Result<TcpListener> {
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+    socket.set_reuse_address(true)?;
+    socket.bind(&addr.into())?;
+    socket.listen(128)?;
+    TcpListener::from_std(socket.into())
+}
+
+/// A stop signal for [`serve_until`]: a flag, and the waker of the task that
+/// waits for it.
+#[derive(Default)]
+struct Stop {
+    stopped: std::cell::Cell<bool>,
+    waker: RefCell<Option<std::task::Waker>>,
+}
+
+impl Stop {
+    fn stop(&self) {
+        self.stopped.set(true);
+        if let Some(waker) = self.waker.borrow_mut().take() {
+            waker.wake();
+        }
+    }
+}
+
+/// Serves `listener` on a task of its own until `stop` is set, with an
+/// accept always in flight, as a server's accept loop does. Once stopped,
+/// the task drops the pending accept and then the listener, and ends.
+fn serve_until(listener: TcpListener, stop: Rc<Stop>) -> compio::runtime::JoinHandle<()> {
+    compio::runtime::spawn(async move {
+        {
+            let accept = listener.accept();
+            let mut accept = std::pin::pin!(accept);
+            std::future::poll_fn(|cx| {
+                if stop.stopped.get() {
+                    return std::task::Poll::Ready(());
+                }
+                if accept.as_mut().poll(cx).is_ready() {
+                    // No client connects in this test.
+                    unreachable!("an accept completed");
+                }
+                *stop.waker.borrow_mut() = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            })
+            .await;
+            // The pending accept is dropped here, which cancels it.
+        }
+        drop(listener);
+    })
+}
+
+#[compio_sim::test]
+async fn stopping_a_server_with_an_accept_in_flight_frees_its_address_at_once() {
+    let mut addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    for cycle in 0..100 {
+        let listener = adopted_listener(addr)
+            .unwrap_or_else(|e| panic!("cycle {cycle}: binding {addr} failed: {e}"));
+        addr = listener.local_addr().unwrap();
+        let stop = Rc::new(Stop::default());
+        let server = serve_until(listener, stop.clone());
+        // Let the server start its accept.
+        compio::time::sleep(Duration::from_millis(1)).await;
+        let stopped_at = compio_sim::time::elapsed();
+        stop.stop();
+        server.await.unwrap();
+        // Linux frees a listener's address inside close(2), however its
+        // accept was waiting; no time passes before the next bind.
+        assert_eq!(compio_sim::time::elapsed(), stopped_at, "cycle {cycle}");
+    }
+}

@@ -629,6 +629,11 @@ impl Sim {
                 self.tick(None, runtime);
                 return Ok(output);
             }
+            // As after a tick: reap what the future just cancelled.
+            #[cfg(compio_sim)]
+            if self.world.take_cancelled() {
+                runtime.poll_with(Some(Duration::ZERO));
+            }
             let runtimes = self.runtimes(runtime);
             if self.step(&runtimes) || root.is_woken() {
                 continue;
@@ -779,6 +784,16 @@ impl Sim {
             .as_active(process, || runtime.enter(|| runtime.run()));
         if let Some(payload) = self.shared.take_panic() {
             resume_unwind(payload);
+        }
+        // A cancelled op holds on to its resources, its socket's fd among
+        // them, until the driver reaps it. compio's own `block_on` polls the
+        // driver after each tick; do the same when this tick cancelled one,
+        // so that a listener dropped with its accept cancelled closes, and
+        // frees its address, before another task runs.
+        #[cfg(compio_sim)]
+        if self.world.take_cancelled() {
+            self.shared
+                .as_active(process, || runtime.poll_with(Some(Duration::ZERO)));
         }
         more
     }

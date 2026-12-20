@@ -196,7 +196,8 @@ dependencies = [
 [[package]]
 name = "compio-buf"
 version = "0.8.3"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b51a2c35873865376ed4cdb6cfeb602b6cf569815f017ddd7bd8f86ad49b34c7"
 dependencies = [
  "arrayvec",
  "bytes",
@@ -206,7 +207,8 @@ dependencies = [
 [[package]]
 name = "compio-dst"
 version = "0.19.2-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59c58dcd96680f090c899ccbbe72b39e7038433c5e1245630c6f5b28ae6c261"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -223,7 +225,8 @@ dependencies = [
 [[package]]
 name = "compio-dst-driver"
 version = "0.12.6-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "855ab2dc68927ca25c72bd88109f39bd4baf15fe61666a0d8762c4631951e31a"
 dependencies = [
  "bitflags",
  "cfg_aliases",
@@ -251,7 +254,8 @@ dependencies = [
 [[package]]
 name = "compio-dst-executor"
 version = "0.1.4-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3ed80584945676a6ffe5830fac9d6ece0c022f773c03552a01ff107dda3444a"
 dependencies = [
  "compio-log",
  "compio-send-wrapper",
@@ -263,7 +267,8 @@ dependencies = [
 [[package]]
 name = "compio-dst-fs"
 version = "0.12.1-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8df561cd6d86a502b870c0000e70d16e08a3c0d7adf56afe1fbc3ec0255794ff"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
@@ -281,7 +286,8 @@ dependencies = [
 [[package]]
 name = "compio-dst-io"
 version = "0.10.1-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b7a8f6bd5853bd70a66edf9656085f31bcbca91c0215c95500968fe66a2c609"
 dependencies = [
  "bytemuck",
  "compio-buf",
@@ -297,7 +303,8 @@ dependencies = [
 [[package]]
 name = "compio-dst-net"
 version = "0.12.5-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df6e7abd7c2763c6ec99756d0fc4288243383cd9eeb7770b9dee05aa0692a05f"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -317,7 +324,8 @@ dependencies = [
 [[package]]
 name = "compio-dst-quic"
 version = "0.8.2-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2d7f9b7b8983ad9ca4eb04ae175a9c4bb12752a869bfbf933fabd842abf80ce"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
@@ -341,7 +349,8 @@ dependencies = [
 [[package]]
 name = "compio-dst-runtime"
 version = "0.12.6-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c60f0fa65d3ede1e0017bb8322604ec5b138146577fabbed349021261d7a5c49"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -360,7 +369,8 @@ dependencies = [
 [[package]]
 name = "compio-dst-tls"
 version = "0.10.0-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "937f98e6d52ab1c92fc325ca1d6bb3a8926988501fca3cfb7bad590ea42accd9"
 dependencies = [
  "compio-buf",
  "compio-dst-io",
@@ -372,7 +382,8 @@ dependencies = [
 [[package]]
 name = "compio-dst-ws"
 version = "0.4.0-dst.1"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3595b9ad3fa7930244365cf190ea1c1c6dd6f8b8b5ac00501d161a9272998f41"
 dependencies = [
  "async-tungstenite",
  "compio-buf",
@@ -388,7 +399,8 @@ dependencies = [
 [[package]]
 name = "compio-log"
 version = "0.2.1"
-source = "git+https://github.com/mattisonchao/compio?rev=dac1cad699a5c91697e50e803d39cf4ae67b0582#dac1cad699a5c91697e50e803d39cf4ae67b0582"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9dd867f29de59e4eff577dfeee3744cb0a264249f3faaf11945e8be79a3c3c62"
 dependencies = [
  "tracing",
 ]

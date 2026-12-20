@@ -447,4 +447,63 @@ conformance! {
         compio::time::sleep(Duration::from_millis(20)).await;
         bind_again(addr, false).await.unwrap();
     }
+
+    /// Pins: closing with `SO_LINGER` on and a zero timeout aborts the
+    /// connection: the peer's next read fails with ConnectionReset.
+    async fn linger_zero_resets_the_peer() {
+        let (client, mut server) = pair().await;
+        socket2::SockRef::from(&client).set_linger(Some(Duration::ZERO)).unwrap();
+        client.close().await.unwrap();
+        let err = server.read(Vec::with_capacity(16)).await.0.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ConnectionReset);
+    }
+
+    /// Pins: an abortive close (`SO_LINGER` zero) leaves no TIME_WAIT: the
+    /// port is free at once.
+    async fn linger_zero_leaves_the_port_free() {
+        let first = listener(false).await;
+        let addr = first.local_addr().unwrap();
+        let (_client, server) = connect_to(&first).await;
+        first.close().await.unwrap();
+        socket2::SockRef::from(&server).set_linger(Some(Duration::ZERO)).unwrap();
+        server.close().await.unwrap();
+        bind_again(addr, false).await.unwrap();
+    }
+
+    /// Pins: with a non-zero `SO_LINGER` timeout and nothing left to send,
+    /// close is the usual one: the peer reads EOF and the port stays held.
+    async fn a_nonzero_linger_closes_with_a_fin() {
+        let first = listener(false).await;
+        let addr = first.local_addr().unwrap();
+        let (mut client, server) = connect_to(&first).await;
+        first.close().await.unwrap();
+        socket2::SockRef::from(&server).set_linger(Some(Duration::from_secs(5))).unwrap();
+        server.close().await.unwrap();
+        let compio::BufResult(n, _) = client.read(vec![0u8; 16]).await;
+        assert_eq!(n.unwrap(), 0, "the peer reads EOF");
+        let err = bind_again(addr, false).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+    }
+
+    /// Pins: `SO_LINGER` takes a whole `struct linger`; a shorter value
+    /// fails with EINVAL.
+    async fn a_short_linger_value_is_invalid() {
+        use std::os::fd::AsRawFd;
+        let (client, _server) = pair().await;
+        let short: libc::c_int = 1;
+        // SAFETY: `short` is a valid int that outlives the call, and its
+        // size is passed as the option length.
+        #[allow(unsafe_code)]
+        let rc = unsafe {
+            libc::setsockopt(
+                client.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                (&raw const short).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(rc, -1);
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EINVAL));
+    }
 }

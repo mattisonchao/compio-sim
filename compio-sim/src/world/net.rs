@@ -286,6 +286,15 @@ impl Socket {
             .is_some_and(|v| v.iter().any(|b| *b != 0))
     }
 
+    /// Whether `SO_LINGER` is on with a zero timeout: close aborts the
+    /// connection with a RST.
+    fn lingers_zero(&self) -> bool {
+        let int = |v: &[u8]| i32::from_ne_bytes(v.try_into().expect("four bytes"));
+        self.options
+            .get(&(libc::SOL_SOCKET, libc::SO_LINGER))
+            .is_some_and(|v| v.len() >= 8 && int(&v[..4]) != 0 && int(&v[4..8]) == 0)
+    }
+
     pub(crate) fn setsockopt(&mut self, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
         if (level, name) == (libc::SOL_UDP, libc::UDP_GRO)
             || (level, name) == (libc::SOL_UDP, libc::UDP_SEGMENT)
@@ -315,7 +324,11 @@ impl Socket {
             (libc::IPPROTO_IPV6, libc::IPV6_V6ONLY) if self.local.is_some() => {
                 return Err(errno(libc::EINVAL));
             }
-            // TODO(model): linger is stored but does not change behaviour yet.
+            // `struct linger`: `l_onoff`, then `l_linger`.
+            (libc::SOL_SOCKET, libc::SO_LINGER) => match value.get(..8) {
+                Some(linger) => linger.to_vec(),
+                None => return Err(errno(libc::EINVAL)),
+            },
             _ => value.to_vec(),
         };
         self.options.insert((level, name), value);
@@ -1394,7 +1407,11 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
     clear_connect_timeout(st, h);
     clear_keepalive(st, h);
     let unix = socket.is_unix();
-    enter_time_wait(st, h, &socket);
+    // `SO_LINGER` with a zero timeout aborts: a RST, and no TIME_WAIT.
+    let abort = socket.lingers_zero();
+    if !abort {
+        enter_time_wait(st, h, &socket);
+    }
     if let Some(local) = &socket.local {
         st.net.unbind(socket.kind, socket.host, local, h);
     }
@@ -1408,7 +1425,7 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
                 }
             }
         }
-        state @ SocketState::Stream(_) => close_stream(st, socket.host, unix, state, false),
+        state @ SocketState::Stream(_) => close_stream(st, socket.host, unix, state, abort),
         _ => {}
     }
 }

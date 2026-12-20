@@ -390,3 +390,41 @@ pub(crate) fn with<T>(f: impl FnOnce(&Shared) -> T) -> T {
         None => panic!("compio-sim: this function must be called inside a simulation"),
     }
 }
+
+/// Whether this thread is running inside a simulation.
+#[must_use]
+pub fn is_simulation() -> bool {
+    try_with(|_| ()).is_some()
+}
+
+/// The seed of the simulation running on this thread, if any.
+#[must_use]
+pub fn seed() -> Option<u64> {
+    try_with(|shared| shared.seed)
+}
+
+/// Runs `f` as if no simulation ran on this thread.
+///
+/// With `--cfg compio_sim` on Linux, clocks and the OS random source are then
+/// real again and calls that reach the real machine are not escapes. Use it
+/// for one-time, process-wide setup that would otherwise happen inside
+/// whichever simulation comes first and make it differ from its replay: for
+/// example the first use of a TLS library, which probes the OS random
+/// source once per process.
+///
+/// ```
+/// use std::sync::Once;
+///
+/// static WARM_UP: Once = Once::new();
+///
+/// let mut sim = compio_sim::Builder::new().build().unwrap();
+/// sim.block_on(async {
+///     WARM_UP.call_once(|| compio_sim::outside_simulation(|| { /* init a library */ }));
+///     assert!(compio_sim::is_simulation());
+/// })
+/// .unwrap();
+/// ```
+pub fn outside_simulation<T>(f: impl FnOnce() -> T) -> T {
+    let _left = leave();
+    f()
+}

@@ -1,0 +1,59 @@
+name: Bug report
+description: compio-sim doesn't behave as it should, or differs from Linux where it shouldn't.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. A difference from Linux counts as a bug when the simulated world claims to model that behaviour.
+  - type: input
+    id: version
+    attributes:
+      label: compio-sim version
+      description: The versions from Cargo.lock of compio-sim and compio-dst.
+      placeholder: compio-sim 0.3.0, compio-dst 0.19.2-dst.2
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: OS, kernel version and architecture; the Rust version (`rustc -V`).
+      placeholder: Linux 6.8 x86_64, rustc 1.95.0
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Where it happens
+      description: The simulated world needs `--cfg compio_sim`; the kernel backend runs the same tests on the real machine (conformance).
+      multiple: true
+      options:
+        - simulated world (--cfg compio_sim)
+        - kernel backend, io_uring driver
+        - kernel backend, polling driver
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The smallest test that shows it. A failing seed (`COMPIO_SIM_SEED=<n>`) helps a lot.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What should happen. If Linux does it that way, say so (man page or a kernel run).
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: What happens instead, with the error, divergence report or logs.
+    validations:
+      required: true

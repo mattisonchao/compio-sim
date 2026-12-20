@@ -12,6 +12,7 @@ With `RUSTFLAGS="--cfg compio_sim"` on Linux, compio's sockets and files run on 
 | `socket` for a kind of socket the world does not model (`AF_NETLINK`, `SOCK_RAW`, ...), `socketpair`, and `bind`, `connect` on a real socket made inside | `socket2`, `std::os::unix::net::UnixStream::pair` |
 | `open64`, `openat`, `openat64` (reported as `open`) | `std::fs` |
 | `pthread_create` | `std::thread::spawn` |
+| `syscall(SYS_io_uring_setup)` (reported as `io_uring_setup`), and `SYS_io_uring_enter`, `SYS_io_uring_register` on a ring made inside (`io_uring_enter`, `io_uring_register`) | a copy of compio, or the `io-uring` crate, that is not the simulated compio |
 | `getaddrinfo` | `ToSocketAddrs` for host names |
 | `nanosleep`, `clock_nanosleep` | `std::thread::sleep` |
 | `stat`, `lstat`, `fstatat`, `statx` and their `64` forms (reported as `stat`) | `std::fs::metadata`, `Path::exists` |

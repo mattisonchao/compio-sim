@@ -506,4 +506,33 @@ conformance! {
         assert_eq!(rc, -1);
         assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EINVAL));
     }
+
+    /// Pins: a dual-stack IPv6 socket binds an IPv4-mapped address, names
+    /// itself by it, and takes IPv4 connections there.
+    async fn a_dual_stack_socket_binds_a_mapped_address() {
+        let mapped = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+        let socket = TcpSocket::new_v6().await.unwrap();
+        socket.bind(SocketAddr::from((mapped, 0))).await.unwrap();
+        let listener = socket.listen(16).await.unwrap();
+        let local = listener.local_addr().unwrap();
+        assert_eq!(local.ip(), mapped);
+        let client = TcpStream::connect((Ipv4Addr::LOCALHOST, local.port())).await.unwrap();
+        let (_server, from) = listener.accept().await.unwrap();
+        let SocketAddr::V4(client_addr) = client.local_addr().unwrap() else {
+            panic!("an IPv4 client");
+        };
+        assert_eq!(from.ip(), client_addr.ip().to_ipv6_mapped());
+    }
+
+    /// Pins: an IPv6-only socket refuses to bind an IPv4-mapped address with
+    /// EINVAL.
+    async fn an_ipv6_only_socket_refuses_a_mapped_address() {
+        let socket = TcpSocket::new_v6().await.unwrap();
+        socket2::SockRef::from(&socket).set_only_v6(true).unwrap();
+        let mapped = SocketAddr::from((Ipv4Addr::LOCALHOST.to_ipv6_mapped(), 0));
+        let err = socket.bind(mapped).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+        // The socket is still unbound: an IPv6 address binds.
+        socket.bind("[::1]:0".parse().unwrap()).await.unwrap();
+    }
 }

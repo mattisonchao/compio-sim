@@ -849,9 +849,20 @@ fn source_ip(net: &Net, host: Host, local: Option<&Addr>, dest: &SocketAddr) -> 
 }
 
 pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
+    let mapped = addr
+        .as_socket_ipv6()
+        .is_some_and(|a| a.ip().to_ipv4_mapped().is_some());
     let addr = Addr::from_sock(addr)?;
     let socket = st.socket(h)?;
     if socket.local.is_some() {
+        return Err(errno(libc::EINVAL));
+    }
+    // An IPv6-only socket has no IPv4 side to bind an IPv4-mapped address
+    // to.
+    if mapped
+        && socket.family == libc::AF_INET6
+        && socket.int_option((libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)) != 0
+    {
         return Err(errno(libc::EINVAL));
     }
     let (kind, host) = (socket.kind, socket.host);

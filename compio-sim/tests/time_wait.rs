@@ -40,6 +40,8 @@ async fn server_closes_first() -> SocketAddr {
     let BufResult(n, _) = client.read(Vec::with_capacity(8)).await;
     assert_eq!(n.unwrap(), 0);
     client.close().await.unwrap();
+    // Let the client's FIN arrive, which starts the server's TIME_WAIT.
+    compio::time::sleep(Duration::from_millis(10)).await;
     addr
 }
 
@@ -182,5 +184,59 @@ fn a_power_loss_clears_time_wait() {
         TcpStream::connect("host:80")
             .await
             .expect("the server bound again");
+    });
+}
+
+/// Opens a connection to a listener without `SO_REUSEADDR` and closes the
+/// listener and the server's side. Returns the listener's address and the
+/// client, which has seen the server's FIN and not closed yet.
+async fn server_closes(addr_out: &mut Option<SocketAddr>) -> TcpStream {
+    let first = listener(false).await;
+    let addr = first.local_addr().unwrap();
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (server, _) = first.accept().await.unwrap();
+    first.close().await.unwrap();
+    server.close().await.unwrap();
+    let BufResult(n, _) = client.read(Vec::with_capacity(8)).await;
+    assert_eq!(n.unwrap(), 0);
+    *addr_out = Some(addr);
+    client
+}
+
+#[test]
+fn time_wait_starts_when_the_peers_fin_arrives() {
+    runner::run("time_wait_starts_when_the_peers_fin_arrives", || async {
+        let mut addr = None;
+        let client = server_closes(&mut addr).await;
+        let addr = addr.unwrap();
+        // The client takes 30 s to close: until then the server's side
+        // waits in FIN_WAIT, and TIME_WAIT starts only after.
+        compio::time::sleep(Duration::from_secs(30)).await;
+        client.close().await.unwrap();
+        compio::time::sleep(Duration::from_secs(59)).await;
+        let err = bind_plain(addr).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse, "89 s: still in TIME_WAIT");
+        compio::time::sleep(Duration::from_secs(2)).await;
+        bind_plain(addr).await.expect("91 s: TIME_WAIT is over");
+    });
+}
+
+#[test]
+fn fin_wait_gives_up_after_sixty_seconds() {
+    runner::run("fin_wait_gives_up_after_sixty_seconds", || async {
+        let mut addr = None;
+        let client = server_closes(&mut addr).await;
+        let addr = addr.unwrap();
+        compio::time::sleep(Duration::from_secs(59)).await;
+        let err = bind_plain(addr).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse, "still in FIN_WAIT");
+        compio::time::sleep(Duration::from_secs(2)).await;
+        bind_plain(addr).await.expect("FIN_WAIT timed out");
+        // A FIN after that starts no TIME_WAIT.
+        client.close().await.unwrap();
+        compio::time::sleep(Duration::from_millis(10)).await;
+        bind_plain(addr)
+            .await
+            .expect("no TIME_WAIT after a late FIN");
     });
 }

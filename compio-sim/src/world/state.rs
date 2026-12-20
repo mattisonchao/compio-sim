@@ -31,6 +31,9 @@ pub(crate) struct Config {
     /// How long a TCP connect waits for its handshake; `None` waits until
     /// the network delivers it.
     pub(crate) connect_timeout: Option<Duration>,
+    /// How long a TCP connection closed first holds its address in
+    /// TIME_WAIT; `None` turns TIME_WAIT off.
+    pub(crate) time_wait: Option<Duration>,
 }
 
 impl Default for Config {
@@ -41,6 +44,8 @@ impl Default for Config {
             udp_loss: 0.0,
             max_read_chunk: usize::MAX,
             connect_timeout: None,
+            // Linux's `TCP_TIMEWAIT_LEN`.
+            time_wait: Some(Duration::from_secs(60)),
         }
     }
 }
@@ -166,6 +171,7 @@ impl State {
     /// word to the peers, and its disk loses what was not synced.
     pub(crate) fn power_off(&mut self, host: Host) {
         self.net.down.insert(host);
+        self.net.forget_time_wait(host);
         let owned: Vec<_> = self
             .owners
             .iter()

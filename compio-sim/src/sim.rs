@@ -59,6 +59,8 @@ pub struct Builder {
     net_latency: (Duration, Duration),
     #[cfg(compio_sim)]
     connect_timeout: Option<Duration>,
+    #[cfg(compio_sim)]
+    time_wait: Option<Duration>,
     scheduling: Scheduling,
     buggify: crate::buggify::Plan,
 }
@@ -89,6 +91,8 @@ impl Builder {
             net_latency: world::Config::default().net_latency,
             #[cfg(compio_sim)]
             connect_timeout: None,
+            #[cfg(compio_sim)]
+            time_wait: world::Config::default().time_wait,
             scheduling: Scheduling::Random,
             buggify: crate::buggify::Plan::default(),
         }
@@ -210,6 +214,21 @@ impl Builder {
         self
     }
 
+    /// Sets how long a TCP connection on the simulated network stays in
+    /// TIME_WAIT after the side that closes first closes it (`--cfg
+    /// compio_sim` only). Meanwhile its address stays held: a `bind` to it
+    /// fails with [`AddrInUse`](std::io::ErrorKind::AddrInUse) unless both
+    /// sockets set `SO_REUSEADDR` (or both `SO_REUSEPORT`), as on Linux.
+    ///
+    /// Defaults to 60 seconds of virtual time, Linux's `TCP_TIMEWAIT_LEN`.
+    /// `None` turns TIME_WAIT off; open connections still hold their
+    /// address.
+    #[cfg(compio_sim)]
+    pub fn time_wait(&mut self, duration: impl Into<Option<Duration>>) -> &mut Self {
+        self.time_wait = duration.into();
+        self
+    }
+
     /// Sets how runnable tasks are ordered. Defaults to
     /// [`Scheduling::Random`].
     pub fn scheduling(&mut self, scheduling: Scheduling) -> &mut Self {
@@ -301,6 +320,7 @@ impl Builder {
                 max_read_chunk: self.max_read_chunk,
                 net_latency: self.net_latency,
                 connect_timeout: self.connect_timeout,
+                time_wait: self.time_wait,
                 ..world::Config::default()
             };
             let world = Rc::new(World::new(shared.clone(), config));

@@ -194,26 +194,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "compio"
-version = "0.19.2"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
-dependencies = [
- "compio-buf",
- "compio-driver",
- "compio-fs",
- "compio-io",
- "compio-log",
- "compio-net",
- "compio-quic",
- "compio-runtime",
- "compio-tls",
- "compio-ws",
-]
-
-[[package]]
 name = "compio-buf"
 version = "0.8.3"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
 dependencies = [
  "arrayvec",
  "bytes",
@@ -221,9 +204,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "compio-driver"
-version = "0.12.6"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
+name = "compio-dst"
+version = "0.19.2-dst.1"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+dependencies = [
+ "compio-buf",
+ "compio-dst-driver",
+ "compio-dst-fs",
+ "compio-dst-io",
+ "compio-dst-net",
+ "compio-dst-quic",
+ "compio-dst-runtime",
+ "compio-dst-tls",
+ "compio-dst-ws",
+ "compio-log",
+]
+
+[[package]]
+name = "compio-dst-driver"
+version = "0.12.6-dst.1"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
 dependencies = [
  "bitflags",
  "cfg_aliases",
@@ -249,9 +249,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "compio-executor"
-version = "0.1.4"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
+name = "compio-dst-executor"
+version = "0.1.4-dst.1"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
 dependencies = [
  "compio-log",
  "compio-send-wrapper",
@@ -261,15 +261,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "compio-fs"
-version = "0.12.1"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
+name = "compio-dst-fs"
+version = "0.12.1-dst.1"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
- "compio-driver",
- "compio-io",
- "compio-runtime",
+ "compio-dst-driver",
+ "compio-dst-io",
+ "compio-dst-runtime",
  "futures-util",
  "libc",
  "pin-project-lite",
@@ -279,9 +279,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "compio-io"
-version = "0.10.1"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
+name = "compio-dst-io"
+version = "0.10.1-dst.1"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
 dependencies = [
  "bytemuck",
  "compio-buf",
@@ -295,22 +295,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "compio-log"
-version = "0.2.1"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
-dependencies = [
- "tracing",
-]
-
-[[package]]
-name = "compio-net"
-version = "0.12.5"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
+name = "compio-dst-net"
+version = "0.12.5-dst.1"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
 dependencies = [
  "compio-buf",
- "compio-driver",
- "compio-io",
- "compio-runtime",
+ "compio-dst-driver",
+ "compio-dst-io",
+ "compio-dst-runtime",
  "either",
  "futures-util",
  "libc",
@@ -323,16 +315,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "compio-quic"
-version = "0.8.2"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
+name = "compio-dst-quic"
+version = "0.8.2-dst.1"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
- "compio-io",
+ "compio-dst-io",
+ "compio-dst-net",
+ "compio-dst-runtime",
  "compio-log",
- "compio-net",
- "compio-runtime",
  "flume",
  "futures-util",
  "h3",
@@ -347,14 +339,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "compio-runtime"
-version = "0.12.6"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
+name = "compio-dst-runtime"
+version = "0.12.6-dst.1"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
 dependencies = [
  "compio-buf",
- "compio-driver",
- "compio-executor",
- "compio-io",
+ "compio-dst-driver",
+ "compio-dst-executor",
+ "compio-dst-io",
  "compio-log",
  "compio-send-wrapper",
  "futures-util",
@@ -363,6 +355,42 @@ dependencies = [
  "scoped-tls",
  "synchrony",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-tls"
+version = "0.10.0-dst.1"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+dependencies = [
+ "compio-buf",
+ "compio-dst-io",
+ "futures-rustls",
+ "futures-util",
+ "rustls",
+]
+
+[[package]]
+name = "compio-dst-ws"
+version = "0.4.0-dst.1"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+dependencies = [
+ "async-tungstenite",
+ "compio-buf",
+ "compio-dst-io",
+ "compio-dst-net",
+ "compio-dst-tls",
+ "compio-log",
+ "futures-util",
+ "pin-project-lite",
+ "tungstenite",
+]
+
+[[package]]
+name = "compio-log"
+version = "0.2.1"
+source = "git+https://github.com/mattisonchao/compio?rev=78b790743f2361498f471ebead45f6dc7fc74c09#78b790743f2361498f471ebead45f6dc7fc74c09"
+dependencies = [
+ "tracing",
 ]
 
 [[package]]
@@ -377,9 +405,9 @@ dependencies = [
 
 [[package]]
 name = "compio-sim"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
- "compio",
+ "compio-dst",
  "compio-sim-buggify",
  "compio-sim-macros",
  "fastrand",
@@ -394,52 +422,24 @@ dependencies = [
 
 [[package]]
 name = "compio-sim-buggify"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "compio-sim-conformance"
 version = "0.0.0"
 dependencies = [
- "compio",
+ "compio-dst",
  "compio-sim",
  "libc",
 ]
 
 [[package]]
 name = "compio-sim-macros"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "compio-tls"
-version = "0.10.0"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
-dependencies = [
- "compio-buf",
- "compio-io",
- "futures-rustls",
- "futures-util",
- "rustls",
-]
-
-[[package]]
-name = "compio-ws"
-version = "0.4.0"
-source = "git+https://github.com/mattisonchao/compio?rev=6955f493294c3f407ff94e691707dc4b7726ed29#6955f493294c3f407ff94e691707dc4b7726ed29"
-dependencies = [
- "async-tungstenite",
- "compio-buf",
- "compio-io",
- "compio-log",
- "compio-net",
- "compio-tls",
- "futures-util",
- "pin-project-lite",
- "tungstenite",
 ]
 
 [[package]]
@@ -721,7 +721,7 @@ dependencies = [
 name = "getting-started"
 version = "0.0.0"
 dependencies = [
- "compio",
+ "compio-dst",
  "compio-sim",
 ]
 
@@ -1778,7 +1778,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "workloads"
 version = "0.0.0"
 dependencies = [
- "compio",
+ "compio-dst",
  "compio-sim",
 ]
 

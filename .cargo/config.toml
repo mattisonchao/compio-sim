@@ -3,3 +3,17 @@
 # simulation can replay. Without it, aws-lc seeds each thread from
 # `getrandom`, which compio-sim answers from the seed under `--cfg compio_sim`.
 AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
+
+# Until the compio-dst crates are on crates.io, take them from the fork's
+# dst-v0.19.2 branch. Patches only apply to this workspace and are not part of
+# the published crates; remove this once compio-dst is published.
+[patch.crates-io]
+compio-dst = { git = "https://github.com/mattisonchao/compio", rev = "78b790743f2361498f471ebead45f6dc7fc74c09" }
+compio-dst-driver = { git = "https://github.com/mattisonchao/compio", rev = "78b790743f2361498f471ebead45f6dc7fc74c09" }
+compio-dst-executor = { git = "https://github.com/mattisonchao/compio", rev = "78b790743f2361498f471ebead45f6dc7fc74c09" }
+compio-dst-runtime = { git = "https://github.com/mattisonchao/compio", rev = "78b790743f2361498f471ebead45f6dc7fc74c09" }
+compio-dst-io = { git = "https://github.com/mattisonchao/compio", rev = "78b790743f2361498f471ebead45f6dc7fc74c09" }
+compio-dst-net = { git = "https://github.com/mattisonchao/compio", rev = "78b790743f2361498f471ebead45f6dc7fc74c09" }
+compio-dst-fs = { git = "https://github.com/mattisonchao/compio", rev = "78b790743f2361498f471ebead45f6dc7fc74c09" }
+compio-dst-quic = { git = "https://github.com/mattisonchao/compio", rev = "78b790743f2361498f471ebead45f6dc7fc74c09" }
+compio-dst-tls = { git = "https://github.com/mattisonchao/compio", rev = "78b790743f2361498f471ebead45f6dc7fc74c09" }

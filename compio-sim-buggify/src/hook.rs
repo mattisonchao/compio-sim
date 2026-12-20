@@ -1,0 +1,51 @@
+//! The connection to the simulator, installed by compio-sim while a
+//! simulation runs on the thread. Not for use outside compio-sim.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// A `buggify!` call site.
+#[derive(Debug)]
+pub struct Site {
+    /// The file of the call.
+    pub file: &'static str,
+    /// The line of the call.
+    pub line: u32,
+    /// The column of the call.
+    pub column: u32,
+}
+
+/// What a simulator provides.
+pub trait Hook {
+    /// Whether `site` fires now, `fire` being its firing probability.
+    fn buggify(&self, site: &'static Site, fire: f64) -> bool;
+
+    /// The value of the process-local static `key` for the current
+    /// process, made with `init` if it has none yet.
+    fn local(&self, key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any>;
+}
+
+thread_local! {
+    static HOOK: RefCell<Option<Rc<dyn Hook>>> = const { RefCell::new(None) };
+}
+
+/// Installs `hook` for this thread and returns the one it replaces.
+pub fn install(hook: Option<Rc<dyn Hook>>) -> Option<Rc<dyn Hook>> {
+    HOOK.with(|current| current.replace(hook))
+}
+
+fn current() -> Option<Rc<dyn Hook>> {
+    HOOK.try_with(|current| current.borrow().clone())
+        .ok()
+        .flatten()
+}
+
+#[doc(hidden)]
+pub fn buggify(site: &'static Site, fire: f64) -> bool {
+    current().is_some_and(|hook| hook.buggify(site, fire))
+}
+
+pub(crate) fn local(key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Option<Rc<dyn Any>> {
+    current().map(|hook| hook.local(key, init))
+}

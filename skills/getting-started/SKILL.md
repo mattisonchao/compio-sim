@@ -23,7 +23,7 @@ The `macros` feature (on by default) provides `#[compio_sim::test]`. By default 
 
 ## Write a test
 
-The example in this folder retries an operation with exponential backoff and jitter ([`src/lib.rs`](src/lib.rs)). The test in [`tests/retry.rs`](tests/retry.rs) draws the jitter from the simulation:
+The example in this folder retries an operation with exponential backoff and jitter ([`src/retry.rs`](src/retry.rs)). The test in [`tests/retry.rs`](tests/retry.rs) draws the jitter from the simulation:
 
 ```rust
 fn jitter(_attempt: u32) -> Duration {

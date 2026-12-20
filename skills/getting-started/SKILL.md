@@ -17,7 +17,7 @@ compio = { version = "0.19.2", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
 compio = { package = "compio-dst", version = "=0.19.2-dst.1", features = ["time"] }
-compio-sim = "0.2.0"
+compio-sim = "0.2.1"
 ```
 
 Then run the tests with `RUSTFLAGS="--cfg compio_sim" RUSTDOCFLAGS="--cfg compio_sim"`. To use compio-sim without the cfg too (virtual time and seeded randomness only, real I/O), depend on `compio-dst` and compio-sim unconditionally instead.

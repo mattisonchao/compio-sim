@@ -78,6 +78,6 @@ Issues and pull requests are welcome. Run `just check` before sending a change; 
 
 ### License
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
 
 [compio]: https://github.com/compio-rs/compio

@@ -9,7 +9,7 @@ Both live in `compio-sim-buggify`, a tiny crate without dependencies. Library co
 
 ```toml
 [dependencies]
-compio-sim-buggify = "0.1.0"
+compio-sim-buggify = "0.1.1"
 ```
 
 ## buggify!

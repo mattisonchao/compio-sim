@@ -83,6 +83,21 @@ compio-sim: `gives_up_after_the_last_attempt` failed with seed 17
 replay with COMPIO_SIM_SEED=17 cargo test gives_up_after_the_last_attempt
 ```
 
+A project with its own variable names reads them with `Config::from_env_with_prefix`, and the replay line names the same variables. To replay some other way, give `Config::replay_hint` the line to print:
+
+```rust
+use compio_sim::runner::Config;
+
+// Reads OXIA_SIM_SEED, OXIA_SIM_SEEDS, OXIA_SIM_FIRST_SEED,
+// OXIA_SIM_CHECK_DETERMINISM and OXIA_SIM_COVERAGE, and prints
+// `replay with OXIA_SIM_SEED=7 cargo test <name>` when seed 7 fails.
+let config = Config::from_env_with_prefix("OXIA_SIM");
+
+// Or print a line of your own.
+let config = config.replay_hint(|seed, test| format!("replay with just sim-replay {seed} {test}"));
+config.run("leader_moves", || async { /* ... */ });
+```
+
 In this repository, `just sim-test 1000` runs 1000 seeds with the determinism check, and `just sim-replay 17 gives_up` replays one seed.
 
 If the determinism check fails, the test reads something the simulation does not control. Typical causes are `std::time::Instant`, `SystemTime`, a thread-local RNG, `HashMap` iteration order, or state left over from an earlier run. The message names the first step where the two runs differ.

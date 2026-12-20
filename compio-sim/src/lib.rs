@@ -63,7 +63,7 @@ pub mod workload;
 #[cfg(compio_sim)]
 mod world;
 
-pub use compio_sim_buggify::{ProcessLocal, buggify, process_local};
+pub use compio_sim_buggify::{CoreLocal, ProcessLocal, buggify, core_local, process_local};
 #[cfg(feature = "macros")]
 pub use compio_sim_macros::test;
 

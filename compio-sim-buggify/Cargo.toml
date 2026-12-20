@@ -1,6 +1,6 @@
 [package]
 name = "compio-sim-buggify"
-description = "Fault injection points and per-process state for code tested with compio-sim"
+description = "Fault injection points and per-process and per-core state for code tested with compio-sim"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

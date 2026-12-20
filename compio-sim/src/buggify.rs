@@ -320,7 +320,8 @@ impl fmt::Debug for Forces {
 pub(crate) use self::sim::State;
 
 /// The simulator's side of `compio-sim-buggify`: which `buggify!` sites fire
-/// and the values of `process_local!` statics (`--cfg compio_sim`).
+/// and the values of `process_local!` and `core_local!` statics
+/// (`--cfg compio_sim`).
 #[cfg(compio_sim)]
 mod sim {
     use std::any::Any;
@@ -343,8 +344,17 @@ mod sim {
     /// The probability that a site is enabled for a seed.
     const SITE_ENABLED: f64 = 0.25;
 
-    /// The process-local values of one incarnation: (static's address, value).
-    type Locals = Vec<(usize, Rc<dyn Any>)>;
+    /// The process-local and core-local values of one incarnation.
+    type Locals = Vec<(Slot, Rc<dyn Any>)>;
+
+    /// Which static a value belongs to, by the static's address.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Slot {
+        /// A `process_local!`.
+        Process(usize),
+        /// A `core_local!`, and the core whose value it is.
+        Core(usize, usize),
+    }
 
     /// What is enabled and counted together: a named failpoint, or an
     /// unnamed site.
@@ -385,7 +395,8 @@ mod sim {
         enabled: Cell<bool>,
         // Each failpoint and unnamed site reached so far.
         sites: RefCell<BTreeMap<Key, Counts>>,
-        // The process-local values of each task tag (a process incarnation, or
+        // The process-local and core-local values of each task tag (a process
+        // incarnation, or
         // `TaskTag::NONE` outside any process), in the order they were made.
         locals: RefCell<BTreeMap<TaskTag, Locals>>,
     }
@@ -420,7 +431,8 @@ mod sim {
             }
         }
 
-        /// Drops the process-local values of the incarnation `tag`, newest first.
+        /// Drops the process-local and core-local values of the incarnation
+        /// `tag`, newest first.
         pub(crate) fn drop_locals(&self, tag: TaskTag) {
             // Taken out first: dropping a value may run code that reads others.
             let values = self.locals.borrow_mut().remove(&tag);
@@ -500,6 +512,24 @@ mod sim {
         }
 
         fn local(&self, key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any> {
+            self.local_in(Slot::Process(key), init)
+        }
+
+        fn core_local(&self, key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any> {
+            // A lifecycle callback runs outside any core and sees core 0, where
+            // `main` runs; so does the code outside any process.
+            let core = match self.locals_tag() {
+                Some(_) => 0,
+                None => self.active_core().unwrap_or(0),
+            };
+            self.local_in(Slot::Core(key, core), init)
+        }
+    }
+
+    impl Shared {
+        /// The value in `slot` for the current incarnation, made with `init` if
+        /// it has none yet.
+        fn local_in(&self, slot: Slot, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any> {
             let tag = self.locals_tag().unwrap_or_else(|| {
                 Runtime::try_with_current(|rt| rt.current_tag()).unwrap_or(TaskTag::NONE)
             });
@@ -507,18 +537,18 @@ mod sim {
             let found = locals
                 .borrow()
                 .get(&tag)
-                .and_then(|values| values.iter().find(|(k, _)| *k == key))
+                .and_then(|values| values.iter().find(|(s, _)| *s == slot))
                 .map(|(_, value)| value.clone());
             if let Some(value) = found {
                 return value;
             }
-            // Made without a borrow held: `init` may read other process-locals.
+            // Made without a borrow held: `init` may read other locals.
             let value = init();
             locals
                 .borrow_mut()
                 .entry(tag)
                 .or_default()
-                .push((key, value.clone()));
+                .push((slot, value.clone()));
             value
         }
     }

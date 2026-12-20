@@ -30,6 +30,10 @@ pub trait Hook {
     /// The value of the process-local static `key` for the current
     /// process, made with `init` if it has none yet.
     fn local(&self, key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any>;
+
+    /// The value of the core-local static `key` for the current core of the
+    /// current process, made with `init` if it has none yet.
+    fn core_local(&self, key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any>;
 }
 
 thread_local! {
@@ -66,4 +70,8 @@ pub(crate) fn value(name: &str) -> Option<Rc<dyn Any>> {
 
 pub(crate) fn local(key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Option<Rc<dyn Any>> {
     current().map(|hook| hook.local(key, init))
+}
+
+pub(crate) fn core_local(key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Option<Rc<dyn Any>> {
+    current().map(|hook| hook.core_local(key, init))
 }

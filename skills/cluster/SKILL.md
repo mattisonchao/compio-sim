@@ -120,6 +120,7 @@ assert!(server.is_core_stopped(2));
 - The core's tasks are dropped before any other task runs, as in a kill; whoever awaits one gets `JoinError::Cancelled`.
 - With `--cfg compio_sim`, the sockets the core holds close, so their peers see EOF or a reset. A socket belongs to the core that opened or accepted it, or to the last core that used it after a hand-over. Its listeners leave their `SO_REUSEPORT` groups, so new connections go to the other cores.
 - `spawn_on_core` onto a stopped core panics; `try_spawn_on_core` returns `SpawnError::Stopped`.
+- With `--cfg compio_sim`, the core's `core_local!` values are dropped, as a dead thread's thread-locals are; the core makes fresh ones when work runs there again.
 - `Process::start_core` brings the core back empty. A restart boots every core.
 - The stop and the start are in the trace (`Event::CoreStop`, `Event::CoreStart`), so a seed replays them at the same step.
 

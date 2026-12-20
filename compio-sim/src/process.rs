@@ -93,7 +93,9 @@ impl Process {
     /// sockets the core holds close as if their process had died, so peers
     /// see EOF or a reset: those it opened or accepted, and those handed over
     /// to it and used there. Its listeners leave their `SO_REUSEPORT` groups,
-    /// whose new connections go to the other cores.
+    /// whose new connections go to the other cores. Its
+    /// [`core_local!`](crate::core_local) values are dropped, as a dead
+    /// thread's thread-locals are.
     ///
     /// The core stays stopped, and [`try_spawn_on_core`] onto it fails, until
     /// [`start_core`](Self::start_core) or the next boot of the process. The
@@ -131,6 +133,8 @@ impl Process {
                 shared
                     .world()
                     .with_state(|st| st.close_sockets_of_core(self, core));
+                // Its thread is gone, and its thread-locals with it.
+                shared.buggify.drop_core_locals(tag, core);
             });
         }
     }

@@ -191,6 +191,44 @@ mod simulated {
     }
 
     #[test]
+    fn stopping_a_core_drops_only_its_values() {
+        let mut sim = Builder::new().build().unwrap();
+        let seen = sim
+            .block_on(async {
+                let seen: Seen = Rc::default();
+                let s = seen.clone();
+                process::Builder::new("p").cores(2).spawn(move || {
+                    let s = s.clone();
+                    async move {
+                        let on_core_1 = |s: Seen| async move {
+                            GUARD.with(|_| ());
+                            bump();
+                            s.borrow_mut().push(("core 1", bump()));
+                        };
+                        bump();
+                        process::spawn_on_core(1, on_core_1(s.clone()))
+                            .await
+                            .unwrap();
+                        let me = process::current().unwrap();
+                        let before = DROPPED.load(Ordering::Relaxed);
+                        me.stop_core(1);
+                        assert_eq!(DROPPED.load(Ordering::Relaxed), before + 1);
+                        me.start_core(1);
+                        process::spawn_on_core(1, on_core_1(s.clone()))
+                            .await
+                            .unwrap();
+                        // Core 0 kept its value.
+                        s.borrow_mut().push(("core 0", bump()));
+                    }
+                });
+                sleep(Duration::from_secs(1)).await;
+                seen.borrow().clone()
+            })
+            .unwrap();
+        assert_eq!(seen, [("core 1", 2), ("core 1", 2), ("core 0", 2)]);
+    }
+
+    #[test]
     fn kill_callbacks_see_the_values_of_core_0() {
         let mut sim = Builder::new().build().unwrap();
         sim.block_on(async {

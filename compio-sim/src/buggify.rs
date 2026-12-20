@@ -442,6 +442,25 @@ mod sim {
                 }
             }
         }
+
+        /// Drops the core-local values of core `core` of the incarnation `tag`,
+        /// newest first.
+        pub(crate) fn drop_core_locals(&self, tag: TaskTag, core: usize) {
+            // Taken out first: dropping a value may run code that reads others.
+            let mut values: Vec<(Slot, Rc<dyn Any>)> = match self.locals.borrow_mut().get_mut(&tag)
+            {
+                Some(locals) => locals
+                    .extract_if(
+                        ..,
+                        |(slot, _)| matches!(slot, Slot::Core(_, c) if *c == core),
+                    )
+                    .collect(),
+                None => Vec::new(),
+            };
+            while let Some(value) = values.pop() {
+                drop(value);
+            }
+        }
     }
 
     impl fmt::Debug for State {

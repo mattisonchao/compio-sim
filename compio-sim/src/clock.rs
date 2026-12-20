@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use compio::runtime::Clock;
+use compio::runtime::time::Clock;
 
 /// A clock that only moves when the simulation moves it.
 ///

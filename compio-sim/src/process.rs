@@ -352,7 +352,7 @@ fn runtimes_of(shared: &Shared, process: Process) -> Vec<Runtime> {
             let mut builder = RuntimeBuilder::new();
             // One poll per tick, so that the run loop can interleave cores
             // and processes at every await.
-            builder.clock(shared.clock.clone()).max_polls_per_tick(1);
+            builder.clock(shared.clock.clone()).event_interval(1);
             if let Some(factory) = shared.scheduling.factory() {
                 builder.scheduler(factory);
             }

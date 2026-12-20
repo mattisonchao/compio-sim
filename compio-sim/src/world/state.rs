@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use compio::driver::op::FileAttr;
+use compio::driver::op::Stat;
 use compio::driver::sim::{OpCx, SimDirEntry, SimHandle};
 
 use super::disk::{Admit, Disk, DiskOp, Gate};
@@ -545,7 +545,7 @@ impl OpSize for usize {
 
 impl OpSize for () {}
 impl OpSize for SimHandle {}
-impl OpSize for FileAttr {}
+impl OpSize for Stat {}
 
 impl OpSize for Vec<SimDirEntry> {
     fn size(&self) -> usize {

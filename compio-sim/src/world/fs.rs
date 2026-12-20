@@ -20,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::task::Waker;
 use std::time::Duration;
 
-use compio::driver::op::{FileAttr, Mode, OFlags, Stat};
+use compio::driver::op::{Mode, OFlags, Stat};
 use compio::driver::sim::{LockKind, SimDirEntry, SimHandle};
 
 use super::errno;
@@ -737,7 +737,7 @@ impl Fs {
         Ok(())
     }
 
-    pub(crate) fn stat_ino(&self, ino: u64) -> FileAttr {
+    pub(crate) fn stat_ino(&self, ino: u64) -> Stat {
         let inode = &self.inodes[&ino];
         let size = match inode.kind {
             Kind::File => inode.data.len() as u64,
@@ -762,10 +762,10 @@ impl Fs {
         stat.st_atime_nsec = stat.st_mtime_nsec;
         stat.st_ctime = inode.ctime.as_secs() as _;
         stat.st_ctime_nsec = inode.ctime.subsec_nanos() as _;
-        FileAttr::from_stat(stat)
+        stat
     }
 
-    pub(crate) fn path_stat(&self, base: &Path, path: &CStr, follow: bool) -> io::Result<FileAttr> {
+    pub(crate) fn path_stat(&self, base: &Path, path: &CStr, follow: bool) -> io::Result<Stat> {
         let path = self.resolve(&absolute(base, cpath(path)), follow)?;
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
         Ok(self.stat_ino(ino))

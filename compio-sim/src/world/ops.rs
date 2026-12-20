@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use compio::driver::op::{FileAttr, Mode, OFlags, RecvFlags, SendFlags};
+use compio::driver::op::{Mode, OFlags, RecvFlags, SendFlags, Stat};
 use compio::driver::sim::{LockKind, OpCx, OpId, RecvMeta, SimDirEntry, SimHandle, SimWorld};
 use socket2::SockAddr;
 
@@ -359,7 +359,7 @@ impl SimWorld for World {
         })
     }
 
-    fn stat(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<FileAttr>> {
+    fn stat(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<Stat>> {
         self.with_state(|st| {
             let file = st.file(h)?.clone();
             let desc = OpDesc::new(DiskOp::Stat, file.path().to_path_buf());
@@ -373,7 +373,7 @@ impl SimWorld for World {
         dir: Option<SimHandle>,
         path: &CStr,
         follow_symlink: bool,
-    ) -> Poll<io::Result<FileAttr>> {
+    ) -> Poll<io::Result<Stat>> {
         self.with_state(|st| {
             let base = st.dir_path(dir)?;
             let desc = OpDesc::new(DiskOp::Stat, Fs::op_path(&base, path));

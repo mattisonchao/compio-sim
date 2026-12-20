@@ -273,3 +273,39 @@ pub fn set_udp_duplication(p: f64) {
 pub fn set_udp_reordering(p: f64) {
     with(|st| world::set_udp_faults(st, None, Some(p)));
 }
+
+/// How a NAT rebinding changes the address a UDP flow comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Rebinding {
+    /// A new port on the same address, as when a NAT mapping times out and
+    /// the next datagram opens a new one.
+    Port,
+    /// A new address and port, as when a carrier-grade NAT moves the flow
+    /// to another of its addresses. The address comes from `100.64.0.0/10`
+    /// (or `fd00:0:0:0:ffff::/80` for IPv6).
+    Address,
+}
+
+/// Rebinds the NAT in front of `group`: from now on, every UDP socket of its
+/// machines whose port the system picked, as a client's is (bound to port 0,
+/// or not bound before it sent), sends what leaves the machine from a new port (and with
+/// [`Rebinding::Address`], a new address), drawn from the seed. Peers see
+/// the flow come from the new address mid-connection, as a QUIC server sees
+/// a client's NAT rebind.
+///
+/// Datagrams to the new address reach the socket. Datagrams to the address
+/// it had before are lost, as are datagrams from other machines to the
+/// socket's own address. The socket's own name (`getsockname`) does not
+/// change, and loopback traffic is not translated. Sockets bound to a port
+/// of their own choosing, as servers are, keep their address, as behind a
+/// port forward. [`heal_all`] does not
+/// undo a rebinding; rebind again to move the flow once more.
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn rebind_nat(group: impl Into<Group>, how: Rebinding) {
+    let hosts = group.into().hosts();
+    with(|st| world::rebind_nat(st, &hosts, how == Rebinding::Address));
+}

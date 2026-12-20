@@ -468,8 +468,19 @@ pub(crate) struct Net {
     // The classic BPF program of each `SO_REUSEPORT` group, under its bound
     // socket, and of each socket not yet bound that has one.
     programs: BTreeMap<SimHandle, bpf::Program>,
+    // NAT rebinding: the address each UDP flow source (a host and the
+    // address its socket sends from) leaves its machine with, and back.
+    nat_out: BTreeMap<(Host, SocketAddr), SocketAddr>,
+    nat_in: BTreeMap<SocketAddr, (Host, SocketAddr)>,
+    // Outer addresses that were rebound away: datagrams to them are lost.
+    nat_gone: BTreeSet<SocketAddr>,
+    // The number of NAT addresses handed out so far.
+    nat_addresses: u32,
     // The IPv6 sockets bound to `[::]` that take IPv4 traffic too.
     dual_stack: BTreeSet<SimHandle>,
+    // The bound sockets whose port the system picked: clients, which a NAT
+    // rebinding moves.
+    picked_port: BTreeSet<SimHandle>,
     // The addresses of every machine, and the machine of every address.
     addrs: BTreeMap<Host, (Ipv4Addr, Ipv6Addr)>,
     machines: BTreeMap<IpAddr, Host>,
@@ -629,6 +640,7 @@ impl Net {
 
     fn unbind(&mut self, kind: Kind, host: Host, addr: &Addr, h: SimHandle) {
         self.dual_stack.remove(&h);
+        self.picked_port.remove(&h);
         let key = (kind, host, addr.clone());
         let listener = (host, addr.clone());
         if let Some(primary) = self.primary_of(&key, h) {
@@ -725,6 +737,7 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
             let dual = a.ip().is_unspecified() && a.is_ipv6() && st.socket(h)?.dual_stack();
             if a.port() == 0 {
                 a.set_port(st.net.ephemeral_port(kind, host, a.ip(), dual)?);
+                st.net.picked_port.insert(h);
             } else if st.net.in_use(kind, host, &Addr::Inet(a), dual) {
                 // With `SO_REUSEPORT` on both, the address is shared.
                 let primary = st.net.bound.get(&(kind, host, Addr::Inet(a))).copied();
@@ -787,6 +800,7 @@ fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io::Result<()>
     };
     let dual = ip.is_unspecified() && ip.is_ipv6() && socket.dual_stack();
     let port = st.net.ephemeral_port(kind, host, ip, dual)?;
+    st.net.picked_port.insert(h);
     if dual {
         st.net.dual_stack.insert(h);
     }
@@ -1369,6 +1383,13 @@ fn send_now(
                 }
                 (local, Addr::Unix(_)) => local.clone().unwrap_or(Addr::Unix(None)),
             };
+            // A rebound NAT sends what leaves the machine from its own address.
+            let from = match from {
+                Addr::Inet(a) if to_host != socket.host => {
+                    Addr::Inet(st.net.nat_out.get(&(socket.host, a)).copied().unwrap_or(a))
+                }
+                other => other,
+            };
             let len = data.len();
             transmit(
                 st,
@@ -1826,6 +1847,87 @@ pub(crate) fn reset(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host>) {
     }
 }
 
+/// Rebinds the NAT in front of `hosts`, as when a mapping expires or a
+/// carrier-grade NAT moves a flow: every UDP socket of theirs whose port
+/// the system picked (a client's), bound to a non-loopback address, sends
+/// from a new port from now on, drawn from the seed, and with `address`
+/// from a new address too. Datagrams to the new
+/// address reach the socket; datagrams to the address it had before are
+/// lost, and so are datagrams from other hosts to its own address.
+pub(crate) fn rebind_nat(st: &mut State, hosts: &BTreeSet<Host>, address: bool) {
+    let sources: Vec<(Host, SocketAddr)> = st
+        .net
+        .bound
+        .iter()
+        .filter(|((kind, host, _), h)| {
+            *kind == Kind::Dgram && hosts.contains(host) && st.net.picked_port.contains(h)
+        })
+        .flat_map(|((_, host, addr), h)| {
+            let Addr::Inet(a) = addr else {
+                return Vec::new();
+            };
+            if a.ip().is_loopback() {
+                return Vec::new();
+            }
+            // A socket bound to a wildcard sends from its machine's address
+            // of each family it has.
+            let ips = if !a.ip().is_unspecified() {
+                vec![a.ip()]
+            } else if a.is_ipv4() {
+                vec![st.net.host_ip(*host, true)]
+            } else if st.net.dual_stack.contains(h) {
+                vec![st.net.host_ip(*host, false), st.net.host_ip(*host, true)]
+            } else {
+                vec![st.net.host_ip(*host, false)]
+            };
+            ips.into_iter()
+                .map(|ip| (*host, SocketAddr::new(ip, a.port())))
+                .collect()
+        })
+        .collect();
+    for (host, inner) in sources {
+        let old = st.net.nat_out.get(&(host, inner)).copied().unwrap_or(inner);
+        let ip = if address {
+            let ip = nat_address(&mut st.net, inner.is_ipv4());
+            st.net.machines.insert(ip, host);
+            ip
+        } else {
+            old.ip()
+        };
+        let span = u64::from(EPHEMERAL_PORTS.end() - EPHEMERAL_PORTS.start()) + 1;
+        let outer = loop {
+            let port = EPHEMERAL_PORTS.start() + st.shared.below(RandomStream::Net, span) as u16;
+            let outer = SocketAddr::new(ip, port);
+            let taken = outer == old
+                || st.net.nat_in.contains_key(&outer)
+                || st.net.in_use(Kind::Dgram, host, &Addr::Inet(outer), false);
+            if !taken {
+                break outer;
+            }
+        };
+        st.net.nat_in.remove(&old);
+        if old != inner {
+            st.net.nat_gone.insert(old);
+        }
+        st.net.nat_gone.remove(&outer);
+        st.net.nat_in.insert(outer, (host, inner));
+        st.net.nat_out.insert((host, inner), outer);
+    }
+}
+
+/// A new address for a NAT to send from: from `100.64.0.0/10`, the range
+/// carrier-grade NATs use, or `fd00:0:0:0:ffff::/80`.
+fn nat_address(net: &mut Net, v4: bool) -> IpAddr {
+    net.nat_addresses += 1;
+    let n = net.nat_addresses;
+    if v4 {
+        IpAddr::V4(Ipv4Addr::from(0x6440_0000 | (n & 0x003f_ffff)))
+    } else {
+        let [_, _, hi, lo] = n.to_be_bytes().map(u16::from);
+        IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0xffff, 0, hi, lo))
+    }
+}
+
 /// The receiver of `sender`'s bytes read (or dropped) `n` of them: they
 /// leave the sender's buffers, and a write waiting for room may go on.
 fn read_by_peer(st: &mut State, sender: Option<SimHandle>, n: usize) {
@@ -2064,6 +2166,24 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             data,
             tos,
         } => {
+            // A NAT that was rebound passes datagrams to its address on to
+            // the socket behind it, and none to the addresses it left or,
+            // from other hosts, to the socket's own.
+            let (to_host, to) = match &to {
+                Addr::Inet(a) => {
+                    if let Some((host, inner)) = st.net.nat_in.get(a).copied() {
+                        (host, Addr::Inet(inner))
+                    } else if st.net.nat_gone.contains(a)
+                        || (st.net.nat_out.contains_key(&(to_host, *a))
+                            && st.socket(sender).map(|s| s.host).ok() != Some(to_host))
+                    {
+                        return;
+                    } else {
+                        (to_host, to)
+                    }
+                }
+                Addr::Unix(_) => (to_host, to),
+            };
             let Some(receiver) = st.net.lookup(Kind::Dgram, to_host, &to) else {
                 // Port unreachable: only a connected sender hears about it.
                 if let Ok(Socket {

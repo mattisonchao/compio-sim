@@ -47,6 +47,7 @@ Workloads run outside any process and are never killed; `Group::outside()` names
 | `Clogging` | Clogs a link or a whole machine for a while, adds latency |
 | `Resets` | Resets the TCP connections of a machine |
 | `DatagramChaos` | UDP loss, duplication and reordering |
+| `NatRebinding` | A node's UDP flows move to a new source port or address (not in `builtin`; add it with `.maybe(NatRebinding::new(), p)`) |
 | `DiskFailures` | Failed fsyncs that drop dirty pages, latent read errors, slow operations, cancelled writes that land, an optional space limit |
 | `ClockSkew` | Moves machine wall clocks (`SystemTime::now` in their processes) |
 

@@ -13,6 +13,7 @@
 //! | `Clogging` | clogged links and added latency (`--cfg compio_sim`) |
 //! | `Resets` | TCP connections reset (`--cfg compio_sim`) |
 //! | `DatagramChaos` | UDP loss, duplication and reordering (`--cfg compio_sim`) |
+//! | `NatRebinding` | UDP flows moved to a new source port or address (`--cfg compio_sim`; not in [`Faults::builtin`]) |
 //! | `DiskFailures` | failed fsyncs, latent read errors, slow disks, cancelled writes that land (`--cfg compio_sim`) |
 //!
 //! [`TestSpec`]: super::TestSpec
@@ -361,7 +362,7 @@ impl Workload for ClockSkew {
 }
 
 #[cfg(compio_sim)]
-pub use self::sim::{Clogging, DatagramChaos, DiskFailures, Partitions, Resets};
+pub use self::sim::{Clogging, DatagramChaos, DiskFailures, NatRebinding, Partitions, Resets};
 
 #[cfg(compio_sim)]
 mod sim {
@@ -614,6 +615,62 @@ mod sim {
                 if let Some(m) = FAULTS.choose(&machines) {
                     net::reset(*m, Group::all());
                 }
+            }
+        }
+    }
+
+    /// Rebinds the NAT in front of a node every interval: a machine of the
+    /// cluster, or the workloads outside any process. Its UDP flows move to
+    /// a new port, or with probability one half to a new address too; see
+    /// [`net::rebind_nat`]. Not in [`Faults::builtin`](super::Faults::builtin):
+    /// add it where the system under test should survive a client's address
+    /// changing, as QUIC does.
+    #[derive(Debug, Clone)]
+    pub struct NatRebinding {
+        interval: (Duration, Duration),
+    }
+
+    impl Default for NatRebinding {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl NatRebinding {
+        /// A rebinding every 1 to 20 s.
+        #[must_use]
+        pub fn new() -> Self {
+            Self {
+                interval: (Duration::from_secs(1), Duration::from_secs(20)),
+            }
+        }
+
+        /// Sets the range the time between rebindings is drawn from.
+        #[must_use]
+        pub fn interval(mut self, min: Duration, max: Duration) -> Self {
+            self.interval = (min, max);
+            self
+        }
+    }
+
+    impl Workload for NatRebinding {
+        fn name(&self) -> String {
+            "NatRebinding".into()
+        }
+
+        async fn start(&mut self, cx: &WorkloadCx) -> WorkloadResult {
+            let nodes = shuffled(cx, true);
+            loop {
+                sleep(between(self.interval)).await;
+                let Some(node) = FAULTS.choose(&nodes) else {
+                    return pending().await;
+                };
+                let how = if FAULTS.below(2) == 0 {
+                    net::Rebinding::Port
+                } else {
+                    net::Rebinding::Address
+                };
+                net::rebind_nat(group(std::slice::from_ref(node)), how);
             }
         }
     }

@@ -100,3 +100,45 @@ conformance! {
         assert_eq!(buf, b"ping");
     }
 }
+
+conformance! {
+    /// Pins: std writes (send, writev) and reads (recv) on a socket made through libc reach a compio peer, and std shutdown(Write) ends the peer's read.
+    async fn std_stream_io_and_shutdown() {
+        use std::io::{IoSlice, Read, Write};
+        let listener = TcpListener::bind(any_local()).await.unwrap();
+        let mut conn = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        conn.write_all(b"ping").unwrap();
+        let BufResult(res, buf) = server.read_exact(vec![0; 4]).await;
+        res.unwrap();
+        assert_eq!(buf, b"ping");
+        server.write_all(b"pong".to_vec()).await.unwrap();
+        // Give the reply time to arrive before the blocking read.
+        compio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let mut reply = [0; 4];
+        conn.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"pong");
+        let n = conn.write_vectored(&[IoSlice::new(b"ab"), IoSlice::new(b"cd")]).unwrap();
+        assert_eq!(n, 4);
+        conn.shutdown(std::net::Shutdown::Write).unwrap();
+        let BufResult(res, rest) = server.read_to_end(Vec::new()).await;
+        res.unwrap();
+        assert_eq!(rest, b"abcd");
+    }
+
+    /// Pins: std UDP send_to and recv_from on a socket made through libc exchange datagrams with a compio peer and report the source address.
+    async fn std_udp_send_to_recv_from() {
+        let a = UdpSocket::bind(any_local()).await.unwrap();
+        let b = std::net::UdpSocket::bind(any_local()).unwrap();
+        let b_addr = b.local_addr().unwrap();
+        assert_eq!(b.send_to(b"hi", a.local_addr().unwrap()).unwrap(), 2);
+        let BufResult(res, buf) = a.recv_from(Vec::with_capacity(8)).await;
+        assert_eq!(res.unwrap(), (2, b_addr));
+        assert_eq!(buf, b"hi");
+        a.send_to(b"back".to_vec(), b_addr).await.0.unwrap();
+        compio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let mut got = [0; 8];
+        let (n, from) = b.recv_from(&mut got).unwrap();
+        assert_eq!((&got[..n], from), (&b"back"[..], a.local_addr().unwrap()));
+    }
+}

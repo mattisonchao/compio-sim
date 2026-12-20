@@ -26,6 +26,9 @@ pub(crate) struct Config {
     pub(crate) disk_latency: (Duration, Duration),
     /// Probability that a UDP datagram is lost.
     pub(crate) udp_loss: f64,
+    /// Probability that an accept cancelled while a connection waits takes
+    /// and closes it.
+    pub(crate) cancelled_accept_lands: f64,
     /// The most bytes one read of a stream returns.
     pub(crate) max_read_chunk: usize,
     /// How long a TCP connect waits for its handshake; `None` waits until
@@ -42,6 +45,7 @@ impl Default for Config {
             net_latency: (Duration::from_micros(50), Duration::from_millis(2)),
             disk_latency: (Duration::from_micros(10), Duration::from_micros(500)),
             udp_loss: 0.0,
+            cancelled_accept_lands: 0.0,
             max_read_chunk: usize::MAX,
             connect_timeout: None,
             // Linux's `TCP_TIMEWAIT_LEN`.

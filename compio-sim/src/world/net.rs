@@ -112,6 +112,9 @@ enum SocketState {
     Listening {
         queue: VecDeque<(SimHandle, Addr)>,
         waker: Option<Waker>,
+        // The accept op waiting on the queue, if any, so that its cancel can
+        // find it.
+        accept: Option<OpId>,
     },
     Connecting {
         op: OpId,
@@ -921,6 +924,7 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
     socket.state = SocketState::Listening {
         queue: VecDeque::new(),
         waker: None,
+        accept: None,
     };
     if !st.net.is_member(h) {
         st.net.listeners.insert((host, local), h);
@@ -934,16 +938,23 @@ pub(crate) fn accept(
     h: SimHandle,
 ) -> Poll<io::Result<(SimHandle, SockAddr)>> {
     let socket = st.socket_mut(h)?;
-    let SocketState::Listening { queue, waker } = &mut socket.state else {
+    let SocketState::Listening {
+        queue,
+        waker,
+        accept,
+    } = &mut socket.state
+    else {
         return Poll::Ready(Err(errno(libc::EINVAL)));
     };
     match queue.pop_front() {
         Some((conn, from)) => {
+            *accept = None;
             let name = st.socket(h)?.name(&from);
             Poll::Ready(Ok((conn, name)))
         }
         None => {
             *waker = Some(cx.waker().clone());
+            *accept = Some(cx.id());
             Poll::Pending
         }
     }
@@ -1073,6 +1084,53 @@ pub(crate) fn cancel(st: &mut State, op: OpId) {
             result: Some(errno(libc::ECONNABORTED)),
         };
         clear_connect_timeout(st, h);
+    }
+    cancel_accept(st, op);
+}
+
+/// A cancelled accept may still take a connection, as on io_uring when one
+/// arrives just as the op is cancelled: the driver then closes it, and the
+/// client sees it close. With the probability of
+/// [`Builder::cancelled_accept_lands`](crate::Builder::cancelled_accept_lands),
+/// the head of the queue is taken and closed. Draws only when the queue
+/// holds a connection and the fault is on.
+fn cancel_accept(st: &mut State, op: OpId) {
+    let listener = st.objects.iter_mut().find_map(|(h, o)| match o {
+        Object::Socket(Socket {
+            state:
+                SocketState::Listening {
+                    queue,
+                    waker,
+                    accept,
+                },
+            ..
+        }) if *accept == Some(op) => {
+            *accept = None;
+            *waker = None;
+            Some((*h, !queue.is_empty()))
+        }
+        _ => None,
+    });
+    let Some((h, queued)) = listener else {
+        return;
+    };
+    let p = st
+        .net
+        .faults
+        .cancelled_accept_lands
+        .unwrap_or(st.config.cancelled_accept_lands);
+    if !queued || !st.chance(RandomStream::Net, p) {
+        return;
+    }
+    let taken = match st.socket_mut(h) {
+        Ok(Socket {
+            state: SocketState::Listening { queue, .. },
+            ..
+        }) => queue.pop_front(),
+        _ => None,
+    };
+    if let Some((conn, _)) = taken {
+        st.close_object(conn, true);
     }
 }
 
@@ -1871,6 +1929,7 @@ pub(crate) struct Faults {
     pub(crate) udp_loss: Option<f64>,
     udp_duplicate: f64,
     udp_reorder: f64,
+    pub(crate) cancelled_accept_lands: Option<f64>,
 }
 
 /// Every link from a host of `a` to a different host of `b`.
@@ -1912,6 +1971,7 @@ pub(crate) fn heal_all(st: &mut State) {
     faults.udp_loss = None;
     faults.udp_duplicate = 0.0;
     faults.udp_reorder = 0.0;
+    faults.cancelled_accept_lands = None;
     release(st, None);
 }
 
@@ -2166,7 +2226,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     st.inherit_owner(conn, l);
                     arm_keepalive(st, conn);
                     if let Ok(Socket {
-                        state: SocketState::Listening { queue, waker },
+                        state: SocketState::Listening { queue, waker, .. },
                         ..
                     }) = st.socket_mut(l)
                     {

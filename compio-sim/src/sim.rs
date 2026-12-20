@@ -54,6 +54,8 @@ pub struct Builder {
     #[cfg(compio_sim)]
     udp_loss: f64,
     #[cfg(compio_sim)]
+    cancelled_accept_lands: f64,
+    #[cfg(compio_sim)]
     max_read_chunk: usize,
     #[cfg(compio_sim)]
     net_latency: (Duration, Duration),
@@ -85,6 +87,8 @@ impl Builder {
             escapes: Escapes::default(),
             #[cfg(compio_sim)]
             udp_loss: 0.0,
+            #[cfg(compio_sim)]
+            cancelled_accept_lands: 0.0,
             #[cfg(compio_sim)]
             max_read_chunk: usize::MAX,
             #[cfg(compio_sim)]
@@ -166,6 +170,24 @@ impl Builder {
     #[cfg(compio_sim)]
     pub fn udp_loss(&mut self, p: f64) -> &mut Self {
         self.udp_loss = p;
+        self
+    }
+
+    /// Makes a cancelled accept still take a connection with probability `p`
+    /// (`--cfg compio_sim` only). On io_uring an accept can complete in the
+    /// kernel just as it is cancelled; the driver then closes the
+    /// connection it got, so its client sees the connection reset or closed
+    /// although no accept returned it. With this fault, when an accept that
+    /// waits on a listener is cancelled (its future dropped, or its process
+    /// killed) while a connection is queued, the head of the queue is taken
+    /// and closed with probability `p`. Off by default, so seeds without it
+    /// draw nothing more.
+    ///
+    /// [`net::set_cancelled_accept_lands`](crate::net::set_cancelled_accept_lands)
+    /// changes it while the simulation runs.
+    #[cfg(compio_sim)]
+    pub fn cancelled_accept_lands(&mut self, p: f64) -> &mut Self {
+        self.cancelled_accept_lands = p;
         self
     }
 
@@ -317,6 +339,7 @@ impl Builder {
         let (world, context) = {
             let config = world::Config {
                 udp_loss: self.udp_loss,
+                cancelled_accept_lands: self.cancelled_accept_lands,
                 max_read_chunk: self.max_read_chunk,
                 net_latency: self.net_latency,
                 connect_timeout: self.connect_timeout,

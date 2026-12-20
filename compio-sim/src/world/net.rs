@@ -21,7 +21,7 @@ use compio::driver::op::{RecvFlags, ReturnFlags};
 use compio::driver::sim::{OpCx, OpId, RecvMeta, SimHandle};
 use socket2::SockAddr;
 
-use super::{Event, Host, Object, State, cmsg, errno};
+use super::{Event, Host, Object, State, bpf, cmsg, errno};
 use crate::Stream as RandomStream;
 
 const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 32768..=60999;
@@ -462,8 +462,12 @@ pub(crate) struct Net {
     listeners: BTreeMap<(Host, Addr), SimHandle>,
     next_port: BTreeMap<Host, u16>,
     // The other sockets that share the address of a bound socket through
-    // `SO_REUSEPORT`, in bind order.
+    // `SO_REUSEPORT`. With the bound socket first, they are the group in
+    // Linux's order: by bind, and the last takes the place of one that leaves.
     reuse: BTreeMap<SimHandle, Vec<SimHandle>>,
+    // The classic BPF program of each `SO_REUSEPORT` group, under its bound
+    // socket, and of each socket not yet bound that has one.
+    programs: BTreeMap<SimHandle, bpf::Program>,
     // The IPv6 sockets bound to `[::]` that take IPv4 traffic too.
     dual_stack: BTreeSet<SimHandle>,
     // The addresses of every machine, and the machine of every address.
@@ -625,25 +629,28 @@ impl Net {
 
     fn unbind(&mut self, kind: Kind, host: Host, addr: &Addr, h: SimHandle) {
         self.dual_stack.remove(&h);
-        self.reuse.retain(|_, members| {
-            members.retain(|m| *m != h);
-            !members.is_empty()
-        });
         let key = (kind, host, addr.clone());
         let listener = (host, addr.clone());
-        if self.bound.get(&key) == Some(&h) {
-            // The next socket of a `SO_REUSEPORT` group takes the address over.
-            match self.reuse.remove(&h) {
-                Some(mut rest) => {
-                    let next = rest.remove(0);
+        if let Some(primary) = self.primary_of(&key, h) {
+            let mut group = self.group(primary);
+            self.reuse.remove(&primary);
+            let program = self.programs.remove(&primary);
+            // As in Linux, the group's last socket takes the leaving one's
+            // place, so the program's indexes of the others stay.
+            let at = group.iter().position(|m| *m == h).expect("in its group");
+            group.swap_remove(at);
+            match group.first().copied() {
+                Some(next) => {
                     self.bound.insert(key, next);
-                    if !rest.is_empty() {
-                        self.reuse.insert(next, rest);
+                    if group.len() > 1 {
+                        self.reuse.insert(next, group[1..].to_vec());
+                    }
+                    if let Some(program) = program {
+                        self.programs.insert(next, program);
                     }
                     if self.listeners.get(&listener) == Some(&h) {
-                        self.listeners.insert(listener, next);
+                        self.listeners.insert(listener.clone(), next);
                     }
-                    return;
                 }
                 None => {
                     self.bound.remove(&key);
@@ -653,6 +660,27 @@ impl Net {
         if self.listeners.get(&listener) == Some(&h) {
             self.listeners.remove(&listener);
         }
+    }
+
+    /// The bound socket of the group `h` belongs to at `key`: `h` itself, or
+    /// the socket whose address it shares.
+    fn primary_of(&self, key: &(Kind, Host, Addr), h: SimHandle) -> Option<SimHandle> {
+        let primary = *self.bound.get(key)?;
+        (primary == h || self.reuse.get(&primary).is_some_and(|m| m.contains(&h)))
+            .then_some(primary)
+    }
+
+    /// The socket a datagram or connection for the group of `primary` goes
+    /// to, by its program run on `packet`: `None` without a program or when
+    /// it returns an index past the end of `candidates`.
+    fn steer(
+        &self,
+        primary: SimHandle,
+        candidates: &[SimHandle],
+        packet: &[u8],
+    ) -> Option<SimHandle> {
+        let index = self.programs.get(&primary)?.run(packet);
+        candidates.get(usize::try_from(index).ok()?).copied()
     }
 
     /// Whether `h` shares the address of another socket.
@@ -706,6 +734,11 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
                             && st.socket(p).is_ok_and(Socket::reuse_port) =>
                     {
                         st.net.reuse.entry(p).or_default().push(h);
+                        // A program attached before the bind becomes the
+                        // group's, as one attached after it would.
+                        if let Some(program) = st.net.programs.remove(&h) {
+                            st.net.programs.insert(p, program);
+                        }
                         if dual {
                             st.net.dual_stack.insert(h);
                         }
@@ -940,7 +973,45 @@ fn clear_connect_timeout(st: &mut State, h: SimHandle) {
     }
 }
 
+/// Attaches a classic BPF program to the `SO_REUSEPORT` group of socket `h`
+/// (`SO_ATTACH_REUSEPORT_CBPF`), in place of any it had. It picks the
+/// group's socket for each datagram, run on its payload, and for each
+/// connection, run on the SYN's payload, which is empty: it returns the
+/// socket's index in the group (in bind order, the last socket taking the
+/// place of one that leaves; for TCP, among the listening sockets). An index
+/// past the end falls back to the usual hash. On a socket not yet bound, the
+/// program waits for the bind. `EINVAL` for a program Linux would refuse.
+pub(crate) fn attach_program(
+    st: &mut State,
+    h: SimHandle,
+    insns: Vec<bpf::Insn>,
+) -> io::Result<()> {
+    let program = bpf::Program::new(insns).map_err(|_| errno(libc::EINVAL))?;
+    let owner = group_owner(st, h)?;
+    st.net.programs.insert(owner, program);
+    Ok(())
+}
+
+/// The socket that holds the program of `h`'s group: its bound socket, or
+/// `h` itself before it binds.
+fn group_owner(st: &State, h: SimHandle) -> io::Result<SimHandle> {
+    let socket = st.socket(h)?;
+    if socket.is_unix() {
+        return Err(errno(libc::EINVAL));
+    }
+    Ok(match &socket.local {
+        Some(local) => {
+            let key = (socket.kind, socket.host, local.clone());
+            st.net.primary_of(&key, h).unwrap_or(h)
+        }
+        None => h,
+    })
+}
+
 /// Set an option of socket `h`. A keep-alive option takes effect at once.
+/// `SO_DETACH_REUSEPORT_BPF` removes the group's program (`ENOENT` without
+/// one). A program attaches only through libc's `setsockopt`, whose
+/// argument holds a pointer; see [`attach_program`].
 pub(crate) fn set_option(
     st: &mut State,
     h: SimHandle,
@@ -948,6 +1019,19 @@ pub(crate) fn set_option(
     name: i32,
     value: &[u8],
 ) -> io::Result<()> {
+    match (level, name) {
+        (libc::SOL_SOCKET, libc::SO_DETACH_REUSEPORT_BPF) => {
+            let owner = group_owner(st, h)?;
+            return match st.net.programs.remove(&owner) {
+                Some(_) => Ok(()),
+                None => Err(errno(libc::ENOENT)),
+            };
+        }
+        (libc::SOL_SOCKET, libc::SO_ATTACH_REUSEPORT_CBPF | libc::SO_ATTACH_REUSEPORT_EBPF) => {
+            return Err(errno(libc::EINVAL));
+        }
+        _ => {}
+    }
     st.socket_mut(h)?.setsockopt(level, name, value)?;
     if matches!(
         (level, name),
@@ -1157,6 +1241,7 @@ pub(crate) fn forget(st: &mut State, h: SimHandle, socket: Socket) {
     if let Some(local) = &socket.local {
         st.net.unbind(socket.kind, socket.host, local, h);
     }
+    st.net.programs.remove(&h);
     if let SocketState::Listening { queue, .. } = socket.state {
         for (conn, _) in queue {
             st.remove_object(conn);
@@ -1171,6 +1256,7 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
     if let Some(local) = &socket.local {
         st.net.unbind(socket.kind, socket.host, local, h);
     }
+    st.net.programs.remove(&h);
     match socket.state {
         SocketState::Listening { queue, .. } => {
             // Connections nobody accepted are reset.
@@ -1784,7 +1870,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     Addr::Unix(_) => None,
                 });
             // A `SO_REUSEPORT` group spreads connections over its listening
-            // sockets at random.
+            // sockets: by its program, run on the SYN's (empty) payload, or
+            // at random.
             let listener = listener.and_then(|l| {
                 let ready: Vec<_> = st
                     .net
@@ -1800,6 +1887,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         )
                     })
                     .collect();
+                if let Some(steered) = st.net.steer(l, &ready, &[]) {
+                    return Some(steered);
+                }
                 match ready.len() {
                     0 => None,
                     1 => Some(ready[0]),
@@ -1990,10 +2080,14 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 return;
             };
-            // A `SO_REUSEPORT` group keeps each sender on one socket, as
-            // Linux hashes the flow.
+            // A `SO_REUSEPORT` group sends a datagram where its program,
+            // run on the payload, says, or else keeps each sender on one
+            // socket, as Linux hashes the flow.
             let group = st.net.group(receiver);
-            let receiver = group[(flow_hash(&from) % group.len() as u64) as usize];
+            let receiver = st
+                .net
+                .steer(receiver, &group, &data)
+                .unwrap_or_else(|| group[(flow_hash(&from) % group.len() as u64) as usize]);
             if let Ok(Socket {
                 peer,
                 state: SocketState::Dgram(d),

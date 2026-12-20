@@ -54,6 +54,16 @@ impl World {
         self.with_state(|st| st.owners.get(&h).is_some_and(|o| o.process == st.process))
     }
 
+    /// `SO_ATTACH_REUSEPORT_CBPF` on socket `h`, with the program's
+    /// instructions; see [`net::attach_program`].
+    pub(crate) fn attach_reuseport_program(
+        &self,
+        h: SimHandle,
+        insns: Vec<super::bpf::Insn>,
+    ) -> io::Result<()> {
+        self.with_state(|st| net::attach_program(st, h, insns))
+    }
+
     /// `posix_fadvise` on `h`: counted and traced as a disk op that changes
     /// nothing. Returns 0 or an `errno`, as `posix_fadvise` does.
     pub(crate) fn advise(&self, h: SimHandle, offset: i64, len: i64, advice: i32) -> i32 {

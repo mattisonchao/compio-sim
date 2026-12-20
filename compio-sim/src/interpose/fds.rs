@@ -403,6 +403,11 @@ pub unsafe extern "C" fn setsockopt(
     len: socklen_t,
 ) -> c_int {
     let simulated = simulated_socket(fd, |world, h| {
+        if (level, name) == (libc::SOL_SOCKET, libc::SO_ATTACH_REUSEPORT_CBPF) {
+            // SAFETY: the caller passes `len` readable bytes at `value`.
+            let insns = unsafe { read_program(value, len) }?;
+            return world.attach_reuseport_program(h, insns);
+        }
         let value = if value.is_null() || len == 0 {
             &[][..]
         } else {
@@ -420,6 +425,44 @@ pub unsafe extern "C" fn setsockopt(
     );
     // SAFETY: forwarded unchanged.
     unsafe { real(fd, level, name, value, len) }
+}
+
+/// The instructions of the `struct sock_fprog` at `value`, as
+/// `SO_ATTACH_REUSEPORT_CBPF` takes it.
+///
+/// # Safety
+///
+/// `value` must be valid for `len` bytes of reads, and the program's filter
+/// pointer for its length of instructions, as for the kernel.
+unsafe fn read_program(
+    value: *const c_void,
+    len: socklen_t,
+) -> std::io::Result<Vec<crate::world::bpf::Insn>> {
+    let fault = || std::io::Error::from_raw_os_error(libc::EFAULT);
+    if (len as usize) < size_of::<libc::sock_fprog>() {
+        return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    if value.is_null() {
+        return Err(fault());
+    }
+    // SAFETY: `value` holds a `sock_fprog`, which may be unaligned.
+    let program = unsafe { value.cast::<libc::sock_fprog>().read_unaligned() };
+    let count = usize::from(program.len);
+    if count > 0 && program.filter.is_null() {
+        return Err(fault());
+    }
+    Ok((0..count)
+        .map(|i| {
+            // SAFETY: the filter holds `count` instructions.
+            let f = unsafe { program.filter.add(i).read_unaligned() };
+            crate::world::bpf::Insn {
+                code: f.code,
+                jt: f.jt,
+                jf: f.jf,
+                k: f.k,
+            }
+        })
+        .collect())
 }
 
 /// `getsockopt(2)`. On a simulated socket the world answers; see

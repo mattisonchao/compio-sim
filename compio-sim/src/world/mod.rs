@@ -9,6 +9,7 @@
 //! Latencies come from a random stream of their own, derived from the seed,
 //! so the same seed delivers the same bytes at the same virtual instants.
 
+pub(crate) mod bpf;
 mod cmsg;
 pub(crate) mod disk;
 pub(crate) mod fs;

@@ -75,6 +75,9 @@ Every time jump and every random draw is recorded in the run's trace.
 | `COMPIO_SIM_FIRST_SEED=<n>` | Start the seeds at `n` (default 0) |
 | `COMPIO_SIM_SEED=<n>` | Run seed `n` alone |
 | `COMPIO_SIM_CHECK_DETERMINISM=1` | Run each seed twice and fail at the first event where the traces differ |
+| `COMPIO_SIM_JOBS=<n>` | Run up to `n` seeds of a test at once, `0` for one per CPU (default 1) |
+
+By default a test runs its seeds one after another, so on a machine with few CPUs a long sweep ends with one long test running alone. `COMPIO_SIM_JOBS=0` runs a test's seeds on several threads at once instead; seeds still replay exactly, and a failing sweep still reports the lowest seed that failed. The seeds of all the tests running at once share the limit. Seeds then run in any order and at the same time, so a test that reaches real files or ports by a fixed name (see [escapes](../escapes/SKILL.md)) must name them per seed first.
 
 When a seed fails, the test prints that seed and the command that replays it:
 

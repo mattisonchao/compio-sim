@@ -443,6 +443,7 @@ dependencies = [
  "compio-dst",
  "compio-sim",
  "libc",
+ "socket2",
 ]
 
 [[package]]

@@ -34,7 +34,6 @@ pub(crate) struct MachineState {
     pub(crate) name: String,
     pub(crate) datacenter: Datacenter,
     pub(crate) ip: IpAddr,
-    #[cfg_attr(not(compio_sim), allow(dead_code))]
     pub(crate) ip6: Ipv6Addr,
     pub(crate) up: bool,
     pub(crate) processes: Vec<Process>,

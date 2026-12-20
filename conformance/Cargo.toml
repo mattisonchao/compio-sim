@@ -22,6 +22,7 @@ polling = ["compio/polling"]
 
 [dev-dependencies]
 libc.workspace = true
+socket2.workspace = true
 
 [lints]
 workspace = true

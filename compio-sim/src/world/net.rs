@@ -39,9 +39,12 @@ pub(crate) enum Addr {
 }
 
 impl Addr {
+    /// The address `addr` names. The world keeps an IPv4-mapped IPv6 address
+    /// (`::ffff:a.b.c.d`) as the IPv4 address it maps, so that an IPv6 socket
+    /// reaches IPv4 sockets with it.
     fn from_sock(addr: &SockAddr) -> io::Result<Self> {
         if let Some(a) = addr.as_socket() {
-            Ok(Self::Inet(a))
+            Ok(Self::Inet(unmapped(a)))
         } else if addr.is_unix() {
             Ok(Self::Unix(addr.as_pathname().map(PathBuf::from)))
         } else {
@@ -55,6 +58,18 @@ impl Addr {
             Self::Unix(Some(p)) => SockAddr::unix(p).expect("valid unix path"),
             Self::Unix(None) => unnamed_unix(),
         }
+    }
+}
+
+/// `addr`, with an IPv4-mapped IPv6 address turned into the IPv4 address it
+/// maps.
+fn unmapped(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V6(a) => match a.ip().to_ipv4_mapped() {
+            Some(ip) => SocketAddr::new(IpAddr::V4(ip), a.port()),
+            None => addr,
+        },
+        SocketAddr::V4(_) => addr,
     }
 }
 
@@ -201,18 +216,27 @@ impl Socket {
         }
     }
 
+    /// `addr` as this socket names it; see [`named_by`].
+    fn name(&self, addr: &Addr) -> SockAddr {
+        named_by(self.family, addr)
+    }
+
     pub(crate) fn local_addr(&self) -> SockAddr {
-        self.local
-            .clone()
-            .unwrap_or_else(|| self.unspecified())
-            .to_sock()
+        self.name(&self.local.clone().unwrap_or_else(|| self.unspecified()))
     }
 
     pub(crate) fn peer_addr(&self) -> io::Result<SockAddr> {
         match (&self.peer, &self.state) {
-            (Some(peer), SocketState::Stream(_) | SocketState::Dgram(_)) => Ok(peer.to_sock()),
+            (Some(peer), SocketState::Stream(_) | SocketState::Dgram(_)) => Ok(self.name(peer)),
             _ => Err(errno(libc::ENOTCONN)),
         }
+    }
+
+    /// Whether this is an IPv6 socket that takes IPv4 traffic too: one with
+    /// `IPV6_V6ONLY` off, as Linux leaves it by default.
+    fn dual_stack(&self) -> bool {
+        self.family == libc::AF_INET6
+            && self.int_option((libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)) == 0
     }
 
     pub(crate) fn getsockopt(&self, level: i32, name: i32, buf: &mut [u8]) -> io::Result<usize> {
@@ -276,6 +300,10 @@ impl Socket {
                     _ => return Err(errno(libc::EINVAL)),
                 }
             }
+            // Linux fixes the families of a socket when it binds.
+            (libc::IPPROTO_IPV6, libc::IPV6_V6ONLY) if self.local.is_some() => {
+                return Err(errno(libc::EINVAL));
+            }
             // TODO(model): linger is stored but does not change behaviour yet.
             _ => value.to_vec(),
         };
@@ -332,7 +360,7 @@ fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
         )
         | (libc::IPPROTO_TCP, libc::TCP_NODELAY | libc::TCP_QUICKACK)
         | (libc::IPPROTO_IP, libc::IP_TOS)
-        | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS) => int(0),
+        | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS | libc::IPV6_V6ONLY) => int(0),
         _ => None,
     }
 }
@@ -436,6 +464,8 @@ pub(crate) struct Net {
     // The other sockets that share the address of a bound socket through
     // `SO_REUSEPORT`, in bind order.
     reuse: BTreeMap<SimHandle, Vec<SimHandle>>,
+    // The IPv6 sockets bound to `[::]` that take IPv4 traffic too.
+    dual_stack: BTreeSet<SimHandle>,
     // The addresses of every machine, and the machine of every address.
     addrs: BTreeMap<Host, (Ipv4Addr, Ipv6Addr)>,
     machines: BTreeMap<IpAddr, Host>,
@@ -529,13 +559,19 @@ impl Net {
         }
     }
 
-    fn ephemeral_port(&mut self, kind: Kind, host: Host, ip: IpAddr) -> io::Result<u16> {
+    fn ephemeral_port(
+        &mut self,
+        kind: Kind,
+        host: Host,
+        ip: IpAddr,
+        dual: bool,
+    ) -> io::Result<u16> {
         let span = EPHEMERAL_PORTS.end() - EPHEMERAL_PORTS.start() + 1;
         for _ in 0..span {
             let next = self.next_port.entry(host).or_default();
             let port = EPHEMERAL_PORTS.start() + *next % span;
             *next = next.wrapping_add(1);
-            if !self.in_use(kind, host, &Addr::Inet(SocketAddr::new(ip, port))) {
+            if !self.in_use(kind, host, &Addr::Inet(SocketAddr::new(ip, port)), dual) {
                 return Ok(port);
             }
         }
@@ -543,15 +579,20 @@ impl Net {
     }
 
     /// Whether `addr` clashes with a bound address: the same, or a wildcard
-    /// and a specific address on the same port.
-    fn in_use(&self, kind: Kind, host: Host, addr: &Addr) -> bool {
+    /// and a specific address on the same port. A dual-stack `[::]` (`dual`,
+    /// for `addr`) clashes with every IPv4 address on its port too.
+    fn in_use(&self, kind: Kind, host: Host, addr: &Addr, dual: bool) -> bool {
         match addr {
-            Addr::Inet(a) => self.bound.keys().any(|(k, o, b)| {
-                *k == kind
-                    && *o == host
-                    && matches!(b, Addr::Inet(b) if b.port() == a.port()
-                        && b.is_ipv4() == a.is_ipv4()
-                        && (b.ip() == a.ip() || b.ip().is_unspecified() || a.ip().is_unspecified()))
+            Addr::Inet(a) => self.bound.iter().any(|((k, o, b), h)| {
+                let Addr::Inet(b) = b else { return false };
+                let clash = if b.is_ipv4() == a.is_ipv4() {
+                    b.ip() == a.ip() || b.ip().is_unspecified() || a.ip().is_unspecified()
+                } else if a.is_ipv4() {
+                    self.dual_stack.contains(h)
+                } else {
+                    dual
+                };
+                *k == kind && *o == host && b.port() == a.port() && clash
             }),
             Addr::Unix(_) => self.bound.contains_key(&(kind, host, addr.clone())),
         }
@@ -568,12 +609,22 @@ impl Net {
         } else {
             IpAddr::V6(Ipv6Addr::UNSPECIFIED)
         };
+        let v6_any = Addr::Inet(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), a.port()));
         self.bound
             .get(&(kind, host, Addr::Inet(SocketAddr::new(any, a.port()))))
             .copied()
+            // A dual-stack `[::]` takes IPv4 traffic its port has no IPv4
+            // socket for.
+            .or_else(|| {
+                self.bound
+                    .get(&(kind, host, v6_any))
+                    .copied()
+                    .filter(|h| a.is_ipv4() && self.dual_stack.contains(h))
+            })
     }
 
     fn unbind(&mut self, kind: Kind, host: Host, addr: &Addr, h: SimHandle) {
+        self.dual_stack.remove(&h);
         self.reuse.retain(|_, members| {
             members.retain(|m| *m != h);
             !members.is_empty()
@@ -643,9 +694,10 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
             if host != Host::ROOT && st.net.route(host, &Addr::Inet(a)) != host {
                 return Err(errno(libc::EADDRNOTAVAIL));
             }
+            let dual = a.ip().is_unspecified() && a.is_ipv6() && st.socket(h)?.dual_stack();
             if a.port() == 0 {
-                a.set_port(st.net.ephemeral_port(kind, host, a.ip())?);
-            } else if st.net.in_use(kind, host, &Addr::Inet(a)) {
+                a.set_port(st.net.ephemeral_port(kind, host, a.ip(), dual)?);
+            } else if st.net.in_use(kind, host, &Addr::Inet(a), dual) {
                 // With `SO_REUSEPORT` on both, the address is shared.
                 let primary = st.net.bound.get(&(kind, host, Addr::Inet(a))).copied();
                 match primary {
@@ -654,11 +706,17 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
                             && st.socket(p).is_ok_and(Socket::reuse_port) =>
                     {
                         st.net.reuse.entry(p).or_default().push(h);
+                        if dual {
+                            st.net.dual_stack.insert(h);
+                        }
                         st.socket_mut(h)?.local = Some(Addr::Inet(a));
                         return Ok(());
                     }
                     _ => return Err(errno(libc::EADDRINUSE)),
                 }
+            }
+            if dual {
+                st.net.dual_stack.insert(h);
             }
             Addr::Inet(a)
         }
@@ -694,7 +752,11 @@ fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io::Result<()>
             _ => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         },
     };
-    let port = st.net.ephemeral_port(kind, host, ip)?;
+    let dual = ip.is_unspecified() && ip.is_ipv6() && socket.dual_stack();
+    let port = st.net.ephemeral_port(kind, host, ip, dual)?;
+    if dual {
+        st.net.dual_stack.insert(h);
+    }
     let addr = Addr::Inet(SocketAddr::new(ip, port));
     st.net.bound.insert((kind, host, addr.clone()), h);
     st.socket_mut(h)?.local = Some(addr);
@@ -733,7 +795,10 @@ pub(crate) fn accept(
         return Poll::Ready(Err(errno(libc::EINVAL)));
     };
     match queue.pop_front() {
-        Some((conn, from)) => Poll::Ready(Ok((conn, from.to_sock()))),
+        Some((conn, from)) => {
+            let name = st.socket(h)?.name(&from);
+            Poll::Ready(Ok((conn, name)))
+        }
         None => {
             *waker = Some(cx.waker().clone());
             Poll::Pending
@@ -1287,6 +1352,7 @@ pub(crate) fn recv(
         n => 1 + st.shared.below(RandomStream::Net, n as u64) as usize,
     };
     let socket = st.socket_mut(h)?;
+    let family = socket.family;
     let peek = flags.contains(RecvFlags::PEEK);
     let options = &socket.options;
     match &mut socket.state {
@@ -1353,7 +1419,7 @@ pub(crate) fn recv(
             }
             Poll::Ready(Ok(RecvMeta {
                 len: n,
-                addr: Some(received.from.to_sock()),
+                addr: Some(named_by(family, &received.from)),
                 control_len,
                 flags,
             }))
@@ -1949,5 +2015,16 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
             }
         }
+    }
+}
+
+/// `addr` as a socket of `family` names it: an IPv6 socket names an IPv4
+/// address by its IPv4-mapped IPv6 address, as a dual-stack socket does.
+fn named_by(family: i32, addr: &Addr) -> SockAddr {
+    match addr {
+        Addr::Inet(SocketAddr::V4(a)) if family == libc::AF_INET6 => SockAddr::from(
+            SocketAddr::new(IpAddr::V6(a.ip().to_ipv6_mapped()), a.port()),
+        ),
+        _ => addr.to_sock(),
     }
 }

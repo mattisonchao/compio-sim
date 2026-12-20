@@ -239,4 +239,36 @@ conformance! {
         let again = TcpListener::bind(addr).await.unwrap();
         assert_eq!(again.local_addr().unwrap(), addr);
     }
+
+    /// Pins: an IPv6 listener on `[::]` takes IPv4 connections too, and names
+    /// both ends by their IPv4-mapped IPv6 addresses.
+    async fn a_dual_stack_listener_takes_ipv4_as_mapped_addresses() {
+        let listener = TcpListener::bind("[::]:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+        let (server, from) = listener.accept().await.unwrap();
+        let mapped = |a: SocketAddr| match a {
+            SocketAddr::V4(a) => SocketAddr::from((a.ip().to_ipv6_mapped(), a.port())),
+            v6 => v6,
+        };
+        assert_eq!(from, mapped(client.local_addr().unwrap()));
+        assert_eq!(server.peer_addr().unwrap(), from);
+        assert_eq!(server.local_addr().unwrap(), mapped(client.peer_addr().unwrap()));
+    }
+
+    /// Pins: a dual-stack `[::]` listener holds its port for IPv4 too, and an
+    /// IPv6-only one leaves it free.
+    async fn a_dual_stack_listener_holds_the_ipv4_port() {
+        let dual = TcpListener::bind("[::]:0").await.unwrap();
+        let port = dual.local_addr().unwrap().port();
+        let err = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+
+        let only = TcpSocket::new_v6().await.unwrap();
+        socket2::SockRef::from(&only).set_only_v6(true).unwrap();
+        only.bind("[::]:0".parse().unwrap()).await.unwrap();
+        let only = only.listen(16).await.unwrap();
+        let port = only.local_addr().unwrap().port();
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    }
 }

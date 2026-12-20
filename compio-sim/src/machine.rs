@@ -1,9 +1,9 @@
 //! Simulated machines and datacenters.
 //!
-//! A [`Machine`] has one IP address and runs [processes](crate::process). A
-//! [`Datacenter`] groups machines. Both can crash and reboot as a unit:
-//! [`kill`] crashes every process of a machine, and [`reboot`] boots them all
-//! again.
+//! A [`Machine`] has an IPv4 and an IPv6 address and runs
+//! [processes](crate::process). A [`Datacenter`] groups machines. Both can
+//! crash and reboot as a unit: [`kill`] crashes every process of a machine,
+//! and [`reboot`] boots them all again.
 //!
 //! ```
 //! use compio_sim::{machine, process};
@@ -13,6 +13,7 @@
 //!     let dc = machine::add_datacenter();
 //!     let host = machine::add("db-1", dc);
 //!     assert_eq!(host.ip().to_string(), "10.0.1.1");
+//!     assert_eq!(host.ip6().to_string(), "fd00::1:1");
 //!
 //!     let server = process::spawn_on(host, "server", || std::future::pending());
 //!     let sidecar = process::spawn_on(host, "sidecar", || std::future::pending());
@@ -26,7 +27,7 @@
 //!
 //! The functions panic when called outside a simulation.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 use crate::context;
 use crate::lifecycle::{self, LifecycleEvent};
@@ -35,7 +36,8 @@ use crate::process::{self, Process};
 /// A simulated datacenter: a group of machines.
 ///
 /// Datacenters of one simulation are numbered from 0 in the order they were
-/// added. Their machines get addresses from `10.<number>.0.0/16`.
+/// added. Their machines get addresses from `10.<number>.0.0/16` and
+/// `fd00::<number>:0:0/96`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Datacenter(pub(crate) u32);
 
@@ -70,6 +72,24 @@ impl Machine {
     #[must_use]
     pub fn ip(self) -> IpAddr {
         context::with(|shared| shared.cluster.borrow().machine(self).ip)
+    }
+
+    /// The IPv6 address of the machine: `fd00::<datacenter>:<n>:1` for its
+    /// `n`th machine in that datacenter, counting from 1.
+    ///
+    /// With `--cfg compio_sim` the machine is dual-stack: its sockets bind
+    /// and receive at either address, and an IPv6 socket bound to `[::]`
+    /// takes IPv4 connections and datagrams too (unless `IPV6_V6ONLY` is
+    /// set), naming their IPv4 addresses as `::ffff:a.b.c.d`. The machine's
+    /// name resolves to its IPv4 address only; register the IPv6 one with
+    /// `net::add_host` to resolve it too.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the simulation of the machine.
+    #[must_use]
+    pub fn ip6(self) -> Ipv6Addr {
+        context::with(|shared| shared.cluster.borrow().machine(self).ip6)
     }
 
     /// The datacenter of the machine.

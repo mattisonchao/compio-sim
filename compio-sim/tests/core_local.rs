@@ -141,18 +141,24 @@ mod simulated {
         .unwrap();
     }
 
-    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+    /// A core-local value that counts its drops in `self.0`. Each test that
+    /// counts drops has its own counter and its own guard, since the harness
+    /// runs tests on parallel threads and one test's drops must not land
+    /// between another's read and its assert.
+    struct CountsDrops(&'static AtomicUsize);
 
-    struct Dropped;
-
-    impl Drop for Dropped {
+    impl Drop for CountsDrops {
         fn drop(&mut self) {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
 
+    static KILL_DROPS: AtomicUsize = AtomicUsize::new(0);
+    static STOP_DROPS: AtomicUsize = AtomicUsize::new(0);
+
     core_local! {
-        static GUARD: Dropped = Dropped;
+        static KILL_GUARD: CountsDrops = CountsDrops(&KILL_DROPS);
+        static STOP_GUARD: CountsDrops = CountsDrops(&STOP_DROPS);
     }
 
     #[test]
@@ -164,11 +170,11 @@ mod simulated {
             let p = process::Builder::new("p").cores(2).spawn(move || {
                 let s = s.clone();
                 async move {
-                    GUARD.with(|_| ());
+                    KILL_GUARD.with(|_| ());
                     s.borrow_mut().push(("core 0", bump()));
                     let s2 = s.clone();
                     process::spawn_on_core(1, async move {
-                        GUARD.with(|_| ());
+                        KILL_GUARD.with(|_| ());
                         s2.borrow_mut().push(("core 1", bump()));
                     })
                     .await
@@ -177,9 +183,9 @@ mod simulated {
                 }
             });
             sleep(Duration::from_secs(1)).await;
-            let before = DROPPED.load(Ordering::Relaxed);
+            let before = KILL_DROPS.load(Ordering::Relaxed);
             process::kill(p);
-            assert_eq!(DROPPED.load(Ordering::Relaxed), before + 2);
+            assert_eq!(KILL_DROPS.load(Ordering::Relaxed), before + 2);
             process::restart(p);
             sleep(Duration::from_secs(1)).await;
             assert_eq!(
@@ -201,7 +207,7 @@ mod simulated {
                     let s = s.clone();
                     async move {
                         let on_core_1 = |s: Seen| async move {
-                            GUARD.with(|_| ());
+                            STOP_GUARD.with(|_| ());
                             bump();
                             s.borrow_mut().push(("core 1", bump()));
                         };
@@ -210,9 +216,9 @@ mod simulated {
                             .await
                             .unwrap();
                         let me = process::current().unwrap();
-                        let before = DROPPED.load(Ordering::Relaxed);
+                        let before = STOP_DROPS.load(Ordering::Relaxed);
                         me.stop_core(1);
-                        assert_eq!(DROPPED.load(Ordering::Relaxed), before + 1);
+                        assert_eq!(STOP_DROPS.load(Ordering::Relaxed), before + 1);
                         me.start_core(1);
                         process::spawn_on_core(1, on_core_1(s.clone()))
                             .await

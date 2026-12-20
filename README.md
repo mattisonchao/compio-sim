@@ -42,6 +42,24 @@ COMPIO_SIM_CHECK_DETERMINISM=1 cargo test             # run each seed twice, com
 
 Early development. The 0.0.x releases are interim: they run on `compio-dst`, compio with the simulation hooks, until the hooks are released in compio ([compio-rs/compio#1217](https://github.com/compio-rs/compio/issues/1217)). Time and randomness are always simulated. With `RUSTFLAGS="--cfg compio_sim"` (Linux), sockets and files run on an in-memory network and disk; without it, I/O still uses the kernel. QUIC and HTTP/3 (compio-quic) run on the simulated network, with seeded UDP loss. On Linux it also replaces libc's clocks and random source, so `std` clocks, hash maps, `rand` and TLS replay from the seed, and it reports calls that go around compio to the real machine. `buggify!` and `process_local!` come in the small `compio-sim-buggify` crate. Tests use `#[compio_sim::test]`, replay a seed with `COMPIO_SIM_SEED=<n>` and check that a run replays with `COMPIO_SIM_CHECK_DETERMINISM=1`.
 
+### Failpoints
+
+`buggify!` sites can carry a name, which makes them failpoints that a test forces on, off or with a value, in place of a failpoint registry. A WAL read error that a registry used to inject:
+
+```rust
+// In the library (depends on compio-sim-buggify only).
+if buggify!(name = "wal-read-next", p = 0.001) {
+    let kind = compio_sim_buggify::value("wal-read-next").unwrap_or(io::ErrorKind::Other);
+    return Err(io::Error::from(kind));
+}
+
+// In the test.
+compio_sim::buggify::force("wal-read-next");
+compio_sim::buggify::force_value("wal-read-next", io::ErrorKind::UnexpectedEof);
+```
+
+A forced failpoint fires even where `buggify!` is otherwise off, each force is in the trace, and a forced name that the run never reaches fails it. In other seeds the site still fires at random. The [buggify skill](skills/buggify/SKILL.md) has the rest, with a full migration example.
+
 ### Compatibility
 
 Each compio-sim version works with one compio version. Your code must use that same compio, because a second copy of compio would not see the simulated clock.

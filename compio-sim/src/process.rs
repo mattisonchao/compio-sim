@@ -519,7 +519,10 @@ fn runtimes_of(shared: &Shared, process: Process) -> Vec<Runtime> {
                 .expect("compio-sim: cannot build the runtime of a process")
         })
         .collect();
-    shared.cluster.borrow_mut().process_mut(process).runtimes = runtimes.clone();
+    shared
+        .cluster
+        .borrow_mut()
+        .set_runtimes(process, runtimes.clone());
     runtimes
 }
 

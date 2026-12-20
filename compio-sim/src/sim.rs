@@ -23,6 +23,10 @@ use crate::{Scheduling, context};
 /// How long, in real time, an idle simulation waits for real I/O by default.
 const DEFAULT_IO_GRACE: Duration = Duration::from_millis(100);
 
+/// The runtimes the run loop goes through: the root's, then each booted
+/// process core's.
+type RuntimeList = Rc<[(Active, Runtime)]>;
+
 /// How many steps the run loop takes without virtual time moving, by default,
 /// before it reports a livelock.
 const DEFAULT_LIVELOCK_LIMIT: u64 = 5_000_000;
@@ -371,6 +375,7 @@ impl Builder {
             time_limit: self.time_limit,
             livelock_limit: self.livelock_limit,
             picker: RefCell::new(RuntimePicker::new(self.scheduling)),
+            runtimes: RefCell::new(None),
             #[cfg(compio_sim)]
             world,
             #[cfg(compio_sim)]
@@ -407,6 +412,9 @@ pub struct Sim {
     livelock_limit: Option<u64>,
     // Chooses the runtime to tick when several have work.
     picker: RefCell<RuntimePicker>,
+    // The list of runtimes the run loop goes through, with the cluster's
+    // runtimes version it was built for.
+    runtimes: RefCell<Option<(u64, RuntimeList)>>,
     #[cfg(compio_sim)]
     world: Rc<World>,
     #[cfg(compio_sim)]
@@ -553,6 +561,8 @@ impl Sim {
     /// its world, which keeps the simulation's state: a cycle that would
     /// otherwise outlive the simulation, with every socket and fd it holds.
     fn tear_down(&mut self) {
+        // The run loop's list holds every runtime too.
+        self.runtimes.get_mut().take();
         let processes = self.shared.cluster.borrow_mut().take_runtimes();
         drop(processes);
         drop(self.runtime.take());
@@ -595,14 +605,14 @@ impl Sim {
             }
             // Nothing is queued. Pick up finished I/O, expired timers,
             // deferred and cross-thread wakes in every runtime.
-            for (process, rt) in &runtimes {
+            for (process, rt) in runtimes.iter() {
                 self.shared
                     .as_active(*process, || rt.poll_with(Some(Duration::ZERO)));
             }
             if Self::any_scheduled(&runtimes) || root.is_woken() {
                 continue;
             }
-            for (process, rt) in &runtimes {
+            for (process, rt) in runtimes.iter() {
                 self.tick(*process, rt);
             }
             if Self::any_scheduled(&runtimes) || root.is_woken() {
@@ -631,7 +641,7 @@ impl Sim {
                             // the world yet. Poll once more without a
                             // timeout: a driver asks the world to wait only
                             // when it has nothing to do.
-                            for (process, rt) in &runtimes {
+                            for (process, rt) in runtimes.iter() {
                                 self.shared.as_active(*process, || rt.poll_with(None));
                             }
                             if self.world.driver_was_busy()
@@ -683,16 +693,27 @@ impl Sim {
     }
 
     /// The root runtime, then the runtime of every process that has booted.
-    fn runtimes(&self, root: &Runtime) -> Vec<(Active, Runtime)> {
-        let mut runtimes = vec![(None, root.clone())];
-        runtimes.extend(
-            self.shared
-                .cluster
-                .borrow()
-                .runtimes()
-                .into_iter()
-                .map(|(p, rt)| (Some(p), rt)),
-        );
+    ///
+    /// The run loop asks at every step, and the list changes only when a
+    /// process boots for the first time, so it is built once per change.
+    fn runtimes(&self, root: &Runtime) -> RuntimeList {
+        let cluster = self.shared.cluster.borrow();
+        let version = cluster.runtimes_version();
+        let mut cache = self.runtimes.borrow_mut();
+        if let Some((cached, runtimes)) = &*cache
+            && *cached == version
+        {
+            return runtimes.clone();
+        }
+        let runtimes: RuntimeList = std::iter::once((None, root.clone()))
+            .chain(
+                cluster
+                    .runtimes()
+                    .into_iter()
+                    .map(|(process, rt)| (Some(process), rt)),
+            )
+            .collect();
+        *cache = Some((version, runtimes.clone()));
         runtimes
     }
 

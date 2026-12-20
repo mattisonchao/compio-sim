@@ -25,6 +25,9 @@ pub(crate) struct Cluster {
     datacenters: Vec<DatacenterState>,
     machines: Vec<MachineState>,
     processes: Vec<ProcessState>,
+    // Changes whenever the set of process runtimes does, so that the run loop
+    // can keep its list of them between steps.
+    runtimes_version: u64,
 }
 
 struct DatacenterState {
@@ -149,6 +152,18 @@ impl Cluster {
         id
     }
 
+    /// Changes whenever [`runtimes`](Self::runtimes) would return another
+    /// list.
+    pub(crate) fn runtimes_version(&self) -> u64 {
+        self.runtimes_version
+    }
+
+    /// Gives `process` its runtimes, one per core, at its first boot.
+    pub(crate) fn set_runtimes(&mut self, process: Process, runtimes: Vec<Runtime>) {
+        self.process_mut(process).runtimes = runtimes;
+        self.runtimes_version += 1;
+    }
+
     /// The runtime of every core of every process that has booted, in process
     /// and core order.
     pub(crate) fn runtimes(&self) -> Vec<((Process, usize), Runtime)> {
@@ -166,6 +181,7 @@ impl Cluster {
 
     /// Takes every process runtime out, to drop them.
     pub(crate) fn take_runtimes(&mut self) -> Vec<Runtime> {
+        self.runtimes_version += 1;
         self.processes
             .iter_mut()
             .flat_map(|p| std::mem::take(&mut p.runtimes))

@@ -1,31 +1,24 @@
-use std::{
-    cell::RefCell,
-    future::Future,
-    io,
-    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
-    pin::pin,
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    task::{Context, Poll, Wake, Waker},
-    time::{Duration, SystemTime},
-};
+use std::cell::RefCell;
+use std::future::Future;
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::pin::pin;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, SystemTime};
 
 use compio::runtime::{Runtime, RuntimeBuilder};
 
+use crate::clock::VirtualClock;
+use crate::context::{Active, DEFAULT_WALL_EPOCH, Shared};
+use crate::escape::{Escape, Escapes};
+use crate::sched::RuntimePicker;
+use crate::trace::Trace;
 #[cfg(compio_sim)]
 use crate::world::{self, World};
-use crate::{
-    Scheduling,
-    clock::VirtualClock,
-    context,
-    context::{Active, DEFAULT_WALL_EPOCH, Shared},
-    escape::{Escape, Escapes},
-    sched::RuntimePicker,
-    trace::Trace,
-};
+use crate::{Scheduling, context};
 
 /// How long, in real time, an idle simulation waits for real I/O by default.
 const DEFAULT_IO_GRACE: Duration = Duration::from_millis(100);

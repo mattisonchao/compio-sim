@@ -2,7 +2,8 @@
 
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{ItemFn, parse_macro_input, spanned::Spanned};
+use syn::spanned::Spanned;
+use syn::{ItemFn, parse_macro_input};
 
 /// Marks an `async fn`, or a `fn` that returns a `compio_sim::workload::TestSpec`,
 /// as a test that runs under the simulation, once per seed.

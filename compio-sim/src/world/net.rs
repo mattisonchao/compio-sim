@@ -10,19 +10,15 @@
 //! (which hold stream packets and drop datagrams), clogs, extra latency,
 //! connection resets, and datagram loss, duplication and reordering.
 
-use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    io::{self, IoSlice},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr},
-    path::PathBuf,
-    task::{Poll, Waker},
-    time::Duration,
-};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{self, IoSlice};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr};
+use std::path::PathBuf;
+use std::task::{Poll, Waker};
+use std::time::Duration;
 
-use compio::driver::{
-    op::{RecvFlags, ReturnFlags},
-    sim::{OpCx, OpId, RecvMeta, SimHandle},
-};
+use compio::driver::op::{RecvFlags, ReturnFlags};
+use compio::driver::sim::{OpCx, OpId, RecvMeta, SimHandle};
 use socket2::SockAddr;
 
 use super::{Event, Host, Object, State, cmsg, errno};

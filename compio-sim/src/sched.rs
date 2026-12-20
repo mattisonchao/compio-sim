@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use compio::runtime::{Runnable, Scheduler, SchedulerFactory, TaskKey};
 
-use crate::{Stream, context, context::Active};
+use crate::context::Active;
+use crate::{Stream, context};
 
 /// How a simulation picks the next task to poll among the runnable ones.
 ///

@@ -1,13 +1,12 @@
 //! A small API for quick tests: hosts, clients and `run`.
 
-use std::{
-    cell::RefCell,
-    future::{Future, poll_fn},
-    rc::Rc,
-    task::Poll,
-};
+use std::cell::RefCell;
+use std::future::{Future, poll_fn};
+use std::rc::Rc;
+use std::task::Poll;
 
-use crate::{Builder, Error, Sim, context, process, process::Process};
+use crate::process::Process;
+use crate::{Builder, Error, Sim, context, process};
 
 impl Sim {
     /// A simulation with seed 0 and the default settings.

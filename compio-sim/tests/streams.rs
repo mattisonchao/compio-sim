@@ -1,6 +1,9 @@
 //! Each subsystem draws from its own random stream.
 
-use std::{cell::RefCell, future::poll_fn, rc::Rc, task::Poll};
+use std::cell::RefCell;
+use std::future::poll_fn;
+use std::rc::Rc;
+use std::task::Poll;
 
 use compio_sim::{Builder, Event, Stream};
 
@@ -66,10 +69,8 @@ fn user_draws_do_not_shift_the_task_order() {
 #[cfg(all(compio_sim, target_os = "linux"))]
 #[test]
 fn user_draws_do_not_shift_network_latency() {
-    use compio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::{TcpListener, TcpStream},
-    };
+    use compio::io::{AsyncReadExt, AsyncWriteExt};
+    use compio::net::{TcpListener, TcpStream};
 
     let elapsed = |seed: u64, extra: usize| {
         let mut sim = Builder::new().seed(seed).build().unwrap();

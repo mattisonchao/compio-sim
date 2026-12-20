@@ -1,17 +1,14 @@
 //! Random disk faults and the capacity limit, with `--cfg compio_sim`.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::{io::ErrorKind, time::Duration};
+use std::io::ErrorKind;
+use std::time::Duration;
 
-use compio::{
-    BufResult,
-    fs::{File, OpenOptions},
-    io::{AsyncReadAt, AsyncReadAtExt, AsyncWriteAtExt},
-};
-use compio_sim::{
-    Builder,
-    fs::{Disk, DiskFaults},
-};
+use compio::BufResult;
+use compio::fs::{File, OpenOptions};
+use compio::io::{AsyncReadAt, AsyncReadAtExt, AsyncWriteAtExt};
+use compio_sim::Builder;
+use compio_sim::fs::{Disk, DiskFaults};
 
 fn run<T>(seed: u64, f: impl AsyncFnOnce(Disk) -> T) -> T {
     let mut sim = Builder::new().seed(seed).build().unwrap();

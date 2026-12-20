@@ -1,22 +1,18 @@
 //! Test specs, workloads, phases and the built-in fault workloads that work
 //! without `--cfg compio_sim`.
 
-use std::{
-    cell::RefCell,
-    collections::BTreeSet,
-    panic::{AssertUnwindSafe, catch_unwind},
-    rc::Rc,
-    time::Duration,
-};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+use std::time::Duration;
 
 use compio::time::sleep;
-use compio_sim::{
-    process,
-    runner::Config,
-    workload::{
-        ClusterSpec, Faults, Member, Phase, SpecTest, TestSpec, Workload, WorkloadCx,
-        WorkloadResult, faults::Attrition,
-    },
+use compio_sim::process;
+use compio_sim::runner::Config;
+use compio_sim::workload::faults::Attrition;
+use compio_sim::workload::{
+    ClusterSpec, Faults, Member, Phase, SpecTest, TestSpec, Workload, WorkloadCx, WorkloadResult,
 };
 
 /// A server that runs forever.

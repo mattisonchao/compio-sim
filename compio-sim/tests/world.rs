@@ -1,17 +1,13 @@
 //! The simulated network and disks, with `--cfg compio_sim`.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    time::Duration,
-};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
-use compio::{
-    BufResult,
-    fs::{File, OpenOptions},
-    io::{AsyncRead, AsyncReadAtExt, AsyncReadExt, AsyncWriteAtExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream, UdpSocket, UnixListener, UnixStream},
-};
+use compio::BufResult;
+use compio::fs::{File, OpenOptions};
+use compio::io::{AsyncRead, AsyncReadAtExt, AsyncReadExt, AsyncWriteAtExt, AsyncWriteExt};
+use compio::net::{TcpListener, TcpStream, UdpSocket, UnixListener, UnixStream};
 use compio_sim::{Builder, Sim};
 
 fn sim(seed: u64) -> Sim {

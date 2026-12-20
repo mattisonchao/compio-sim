@@ -1,15 +1,11 @@
 //! File and directory semantics.
 
-use std::{
-    io::ErrorKind,
-    os::unix::fs::{MetadataExt, PermissionsExt},
-};
+use std::io::ErrorKind;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-use compio::{
-    BufResult,
-    fs::{self, File, OpenOptions},
-    io::{AsyncReadAt, AsyncReadAtExt, AsyncWriteAt, AsyncWriteAtExt},
-};
+use compio::BufResult;
+use compio::fs::{self, File, OpenOptions};
+use compio::io::{AsyncReadAt, AsyncReadAtExt, AsyncWriteAt, AsyncWriteAtExt};
 use compio_sim_conformance::{Scratch, conformance};
 
 async fn write_file(path: &std::path::Path, data: &[u8]) {

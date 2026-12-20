@@ -2,12 +2,10 @@
 //! on Linux.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::{
-    collections::{HashMap, HashSet},
-    hash::{BuildHasher, RandomState},
-    thread,
-    time::{Duration, Instant, SystemTime},
-};
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use compio::time::sleep;
 use compio_sim::{Builder, Error, Escapes, Event, Sim, runner};

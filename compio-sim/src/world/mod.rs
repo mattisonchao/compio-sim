@@ -14,30 +14,25 @@ pub(crate) mod disk;
 pub(crate) mod fs;
 pub(crate) mod net;
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    ffi::CStr,
-    io::{self, IoSlice},
-    net::{Shutdown, SocketAddr},
-    path::PathBuf,
-    rc::Rc,
-    task::{Poll, Waker},
-    time::Duration,
-};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::ffi::CStr;
+use std::io::{self, IoSlice};
+use std::net::{Shutdown, SocketAddr};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::task::{Poll, Waker};
+use std::time::Duration;
 
-use compio::driver::{
-    op::{FileAttr, Mode, OFlags, RecvFlags, SendFlags},
-    sim::{LockKind, OpCx, OpId, RecvMeta, SimDirEntry, SimHandle, SimWorld},
-};
+use compio::driver::op::{FileAttr, Mode, OFlags, RecvFlags, SendFlags};
+use compio::driver::sim::{LockKind, OpCx, OpId, RecvMeta, SimDirEntry, SimHandle, SimWorld};
 use socket2::SockAddr;
 
-use self::{
-    disk::{Admit, Disk, DiskOp, Gate},
-    fs::{Fs, OpenFile},
-    net::Socket,
-};
-use crate::{Stream, context::Shared};
+use self::disk::{Admit, Disk, DiskOp, Gate};
+use self::fs::{Fs, OpenFile};
+use self::net::Socket;
+use crate::Stream;
+use crate::context::Shared;
 
 /// Latency ranges of the world.
 #[derive(Debug, Clone)]

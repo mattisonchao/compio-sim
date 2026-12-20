@@ -163,7 +163,9 @@ impl<T> std::fmt::Debug for ProcessLocal<T> {
 #[cfg(compio_sim)]
 #[doc(hidden)]
 pub mod hook {
-    use std::{any::Any, cell::RefCell, rc::Rc};
+    use std::any::Any;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     /// A `buggify!` call site.
     #[derive(Debug)]

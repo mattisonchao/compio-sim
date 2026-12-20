@@ -2,20 +2,19 @@
 //! resets and datagram duplication and reordering.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::{cell::Cell, io, net::SocketAddr, rc::Rc, time::Duration};
+use std::cell::Cell;
+use std::io;
+use std::net::SocketAddr;
+use std::rc::Rc;
+use std::time::Duration;
 
-use compio::{
-    BufResult,
-    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpListener, TcpStream, UdpSocket},
-    time::{sleep, timeout},
-};
-use compio_sim::{
-    Builder, Sim, machine,
-    machine::Machine,
-    net::{self, Group},
-    process, time,
-};
+use compio::BufResult;
+use compio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use compio::net::{TcpListener, TcpStream, UdpSocket};
+use compio::time::{sleep, timeout};
+use compio_sim::machine::Machine;
+use compio_sim::net::{self, Group};
+use compio_sim::{Builder, Sim, machine, process, time};
 
 fn sim(seed: u64) -> Sim {
     Builder::new().seed(seed).build().unwrap()

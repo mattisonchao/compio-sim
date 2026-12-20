@@ -28,11 +28,9 @@
 
 use std::net::IpAddr;
 
-use crate::{
-    context,
-    lifecycle::{self, LifecycleEvent},
-    process::{self, Process},
-};
+use crate::context;
+use crate::lifecycle::{self, LifecycleEvent};
+use crate::process::{self, Process};
 
 /// A simulated datacenter: a group of machines.
 ///

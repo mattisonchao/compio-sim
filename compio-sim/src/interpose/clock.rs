@@ -6,11 +6,13 @@
 //! wall clocks read the simulation's epoch plus the virtual time elapsed.
 //! CPU-time clocks are left alone.
 
-use std::{cell::Cell, time::Duration};
+use std::cell::Cell;
+use std::time::Duration;
 
 use libc::{c_int, clockid_t, time_t, timespec, timeval};
 
-use crate::{context, interpose::real};
+use crate::context;
+use crate::interpose::real;
 
 /// What the monotonic clocks read when a simulation starts: one day, as on
 /// a machine booted a day ago, so code that subtracts a few hours from

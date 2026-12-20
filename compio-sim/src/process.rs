@@ -37,16 +37,16 @@
 //!
 //! The functions panic when called outside a simulation.
 
-use std::{any::Any, future::Future, rc::Rc};
+use std::any::Any;
+use std::future::Future;
+use std::rc::Rc;
 
 use compio::runtime::{JoinError, JoinHandle, Runtime, RuntimeBuilder, TaskTag};
 
-use crate::{
-    cluster::{self, Main},
-    context::{self, Shared},
-    lifecycle::{self, LifecycleEvent},
-    machine::{self, Machine},
-};
+use crate::cluster::{self, Main};
+use crate::context::{self, Shared};
+use crate::lifecycle::{self, LifecycleEvent};
+use crate::machine::{self, Machine};
 
 /// A simulated process.
 ///

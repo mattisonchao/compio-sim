@@ -17,16 +17,16 @@
 //!
 //! [`TestSpec`]: super::TestSpec
 
-use std::{collections::BTreeMap, fmt, time::Duration};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::time::Duration;
 
 use compio::time::sleep;
 
 use super::{DynWorkload, Workload, WorkloadCx, WorkloadResult};
-use crate::{
-    machine::{self, Machine},
-    process::{self, Process, Role},
-    rand,
-};
+use crate::machine::{self, Machine};
+use crate::process::{self, Process, Role};
+use crate::rand;
 
 /// The stream every fault decision is drawn from.
 const FAULTS: rand::In = rand::In(crate::Stream::Faults);
@@ -347,21 +347,20 @@ impl Workload for ClockSkew {
 }
 
 #[cfg(compio_sim)]
-pub use self::sim::*;
+pub use self::sim::{Clogging, DatagramChaos, DiskFailures, Partitions, Resets};
 
 #[cfg(compio_sim)]
 mod sim {
-    use std::{future::pending, time::Duration};
+    use std::future::pending;
+    use std::time::Duration;
 
     use compio::time::sleep;
 
     use super::{FAULTS, between};
-    use crate::{
-        fs::{Disk, DiskFaults},
-        machine::Machine,
-        net::{self, Group},
-        workload::{Workload, WorkloadCx, WorkloadResult},
-    };
+    use crate::fs::{Disk, DiskFaults};
+    use crate::machine::Machine;
+    use crate::net::{self, Group};
+    use crate::workload::{Workload, WorkloadCx, WorkloadResult};
 
     /// The machines of the cluster in a random order, with the code outside
     /// any process (the workloads) as `None` when `outside`.

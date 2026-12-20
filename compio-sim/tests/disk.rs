@@ -1,16 +1,15 @@
 //! The disk model, with `--cfg compio_sim`.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::{collections::BTreeSet, io::ErrorKind, os::unix::fs::PermissionsExt, time::Duration};
+use std::collections::BTreeSet;
+use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
-use compio::{
-    fs::{File, OpenOptions, Permissions},
-    io::{AsyncReadAtExt, AsyncWriteAtExt},
-};
-use compio_sim::{
-    Builder,
-    fs::{CrashPoint, Disk, DiskImage, DiskOp, OpFilter},
-};
+use compio::fs::{File, OpenOptions, Permissions};
+use compio::io::{AsyncReadAtExt, AsyncWriteAtExt};
+use compio_sim::Builder;
+use compio_sim::fs::{CrashPoint, Disk, DiskImage, DiskOp, OpFilter};
 
 fn run<T>(seed: u64, f: impl AsyncFnOnce(Disk) -> T) -> T {
     let mut sim = Builder::new().seed(seed).build().unwrap();

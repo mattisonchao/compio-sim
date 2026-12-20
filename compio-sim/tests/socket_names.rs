@@ -2,11 +2,9 @@
 #![cfg(all(compio_sim, target_os = "linux"))]
 #![allow(unsafe_code)]
 
-use std::{
-    net::SocketAddr,
-    os::fd::{AsRawFd, BorrowedFd, RawFd},
-    time::Duration,
-};
+use std::net::SocketAddr;
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+use std::time::Duration;
 
 use compio::net::{TcpListener, TcpStream, UdpSocket};
 use compio_sim::{Builder, machine, process};

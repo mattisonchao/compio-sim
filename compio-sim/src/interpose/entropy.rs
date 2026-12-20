@@ -9,10 +9,8 @@ use std::cell::Cell;
 
 use libc::{c_int, c_long, c_uint, c_void, size_t, ssize_t};
 
-use crate::{
-    context,
-    interpose::{real, set_errno},
-};
+use crate::context;
+use crate::interpose::{real, set_errno};
 
 thread_local! {
     // Counts calls while the start-up self-test runs.

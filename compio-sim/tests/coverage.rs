@@ -1,10 +1,7 @@
 //! `sometimes!`, `always!` and the coverage of a sweep.
 
-use compio_sim::{
-    always,
-    runner::{AsyncTest, Config},
-    sometimes,
-};
+use compio_sim::runner::{AsyncTest, Config};
+use compio_sim::{always, sometimes};
 
 #[test]
 fn a_sweep_adds_up_sometimes() {

@@ -1,18 +1,18 @@
 //! The simulator's side of `compio-sim-buggify`: which `buggify!` sites fire
 //! and the values of `process_local!` statics (`--cfg compio_sim`).
 
-use std::{
-    any::Any,
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    fmt,
-    rc::Rc,
-};
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
 
 use compio::runtime::{Runtime, TaskTag};
 use compio_sim_buggify::hook::{Hook, Site};
 
-use crate::{context::Shared, rand::Rng, trace::Event};
+use crate::context::Shared;
+use crate::rand::Rng;
+use crate::trace::Event;
 
 /// A salt that separates the `buggify` stream from the others.
 const BUGGIFY_STREAM: u64 = 0x6275_6767_6966_7931;

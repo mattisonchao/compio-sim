@@ -15,23 +15,19 @@
 //! `val <version> <writer> <value>`, and `set <version> <writer> <value>`,
 //! answered with `ok` once the value, or a newer one, is durable.
 
-use std::{
-    cell::RefCell,
-    future::{Future, poll_fn},
-    io,
-    pin::Pin,
-    rc::Rc,
-    task::Poll,
-    time::Duration,
-};
+use std::cell::RefCell;
+use std::future::{Future, poll_fn};
+use std::io;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
 
-use compio::{
-    BufResult,
-    fs::{File, OpenOptions},
-    io::{AsyncReadAtExt, AsyncReadExt, AsyncWrite, AsyncWriteAtExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
-    time::timeout,
-};
+use compio::BufResult;
+use compio::fs::{File, OpenOptions};
+use compio::io::{AsyncReadAtExt, AsyncReadExt, AsyncWrite, AsyncWriteAtExt, AsyncWriteExt};
+use compio::net::{TcpListener, TcpStream};
+use compio::time::timeout;
 
 /// The port servers listen on.
 pub const PORT: u16 = 7000;

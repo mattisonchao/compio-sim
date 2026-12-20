@@ -68,12 +68,10 @@ pub use compio_sim_buggify::{ProcessLocal, buggify, process_local};
 #[cfg(feature = "macros")]
 pub use compio_sim_macros::test;
 
-pub use crate::{
-    escape::Escapes,
-    sched::Scheduling,
-    sim::{Builder, Error, Sim},
-    trace::{Divergence, Event, Stream, Trace},
-};
+pub use crate::escape::Escapes;
+pub use crate::sched::Scheduling;
+pub use crate::sim::{Builder, Error, Sim};
+pub use crate::trace::{Divergence, Event, Stream, Trace};
 
 pub use crate::process::core_index;
 

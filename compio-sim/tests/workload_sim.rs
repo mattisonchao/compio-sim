@@ -2,13 +2,13 @@
 //! and only in some seeds.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
 
-use compio_sim::{
-    buggify,
-    runner::Test,
-    workload::{Phase, SpecTest, TestSpec, Workload, WorkloadCx, WorkloadResult},
-};
+use compio_sim::buggify;
+use compio_sim::runner::Test;
+use compio_sim::workload::{Phase, SpecTest, TestSpec, Workload, WorkloadCx, WorkloadResult};
 
 /// Counts, per phase, how often a site that always fires when enabled fired.
 struct Fires(Rc<RefCell<Vec<(Phase, bool)>>>);

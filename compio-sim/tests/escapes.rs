@@ -4,12 +4,10 @@
 // `fcntl` locks have no safe wrapper.
 #![allow(unsafe_code)]
 
-use std::{
-    fs::{self, File},
-    io::{Read, Write},
-    os::fd::AsRawFd,
-    path::PathBuf,
-};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::path::PathBuf;
 
 use compio_sim::{Builder, Error, Escapes, Sim};
 

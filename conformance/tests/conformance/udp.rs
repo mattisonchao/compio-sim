@@ -1,13 +1,13 @@
 //! UDP socket semantics.
 
-use std::{io::ErrorKind, net::Ipv4Addr, time::Duration};
+use std::io::ErrorKind;
+use std::net::Ipv4Addr;
+use std::time::Duration;
 
-use compio::{
-    BufResult,
-    io::ancillary::{AncillaryBuf, AncillaryIter},
-    net::UdpSocket,
-    time::timeout,
-};
+use compio::BufResult;
+use compio::io::ancillary::{AncillaryBuf, AncillaryIter};
+use compio::net::UdpSocket;
+use compio::time::timeout;
 use compio_sim_conformance::conformance;
 
 const ANY_LOCAL: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 0);

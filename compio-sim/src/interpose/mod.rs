@@ -26,11 +26,9 @@ pub(crate) mod entropy;
 pub(crate) mod escape;
 mod fds;
 
-use std::{
-    cell::Cell,
-    ffi::{CStr, c_void},
-    sync::atomic::{AtomicPtr, Ordering},
-};
+use std::cell::Cell;
+use std::ffi::{CStr, c_void};
+use std::sync::atomic::{AtomicPtr, Ordering};
 
 /// Finds the real libc function `name` once and caches it in `slot`.
 ///
@@ -141,11 +139,9 @@ fn probe_aws_lc() -> Result<(), String> {
 }
 
 fn probe_interposition() -> Result<(), String> {
-    use std::{
-        hash::RandomState,
-        thread,
-        time::{Instant, SystemTime},
-    };
+    use std::hash::RandomState;
+    use std::thread;
+    use std::time::{Instant, SystemTime};
 
     // `RandomState` asks for keys once per thread, so probe on a new one.
     let entropy = thread::spawn(|| {

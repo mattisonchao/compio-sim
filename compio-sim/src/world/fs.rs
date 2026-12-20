@@ -12,20 +12,16 @@
 //!
 //! TODO(model): the `lenient` (ext4 `data=ordered`) rename knob.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ffi::{CStr, OsStr},
-    io,
-    os::unix::ffi::OsStrExt,
-    path::{Component, Path, PathBuf},
-    task::Waker,
-    time::Duration,
-};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{CStr, OsStr};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+use std::task::Waker;
+use std::time::Duration;
 
-use compio::driver::{
-    op::{FileAttr, Mode, OFlags, Stat},
-    sim::{LockKind, SimDirEntry, SimHandle},
-};
+use compio::driver::op::{FileAttr, Mode, OFlags, Stat};
+use compio::driver::sim::{LockKind, SimDirEntry, SimHandle};
 
 use super::errno;
 

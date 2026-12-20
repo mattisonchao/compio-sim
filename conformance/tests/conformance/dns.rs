@@ -1,6 +1,7 @@
 //! Name resolution semantics.
 
-use std::{io::ErrorKind, net::Ipv4Addr};
+use std::io::ErrorKind;
+use std::net::Ipv4Addr;
 
 use compio::net::{TcpListener, TcpStream, ToSocketAddrsAsync};
 use compio_sim_conformance::conformance;

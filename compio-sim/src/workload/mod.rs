@@ -64,26 +64,21 @@
 
 pub mod faults;
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    fmt,
-    future::{Future, poll_fn},
-    ops::RangeInclusive,
-    pin::{Pin, pin},
-    rc::Rc,
-    task::Poll,
-    time::Duration,
-};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::future::{Future, poll_fn};
+use std::ops::RangeInclusive;
+use std::pin::{Pin, pin};
+use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
 
 pub use self::faults::Faults;
-use crate::{
-    Builder, Error, Sim, context,
-    machine::{self, Datacenter, Machine},
-    process::{self, Process, Role},
-    rand,
-    runner::Test,
-};
+use crate::machine::{self, Datacenter, Machine};
+use crate::process::{self, Process, Role};
+use crate::runner::Test;
+use crate::{Builder, Error, Sim, context, rand};
 
 /// The error a workload fails with.
 pub type WorkloadError = Box<dyn std::error::Error>;

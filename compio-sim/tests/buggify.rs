@@ -1,13 +1,9 @@
 //! `buggify!` and `process_local!` in a simulation, with `--cfg compio_sim`.
 #![cfg(compio_sim)]
 
-use std::{
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use compio::time::sleep;
 use compio_sim::{Builder, Event, buggify, process, process_local};

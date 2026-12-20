@@ -2,20 +2,16 @@
 //! `--cfg compio_sim`.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::{io, time::Duration};
+use std::io;
+use std::time::Duration;
 
-use compio::{
-    BufResult,
-    io::{AsyncRead, AsyncWrite},
-    net::{TcpListener, TcpStream},
-    time::timeout,
-};
-use compio_sim::{
-    Builder, Sim, machine,
-    machine::Machine,
-    net::{self, Group},
-    process, time,
-};
+use compio::BufResult;
+use compio::io::{AsyncRead, AsyncWrite};
+use compio::net::{TcpListener, TcpStream};
+use compio::time::timeout;
+use compio_sim::machine::Machine;
+use compio_sim::net::{self, Group};
+use compio_sim::{Builder, Sim, machine, process, time};
 use socket2::{SockRef, TcpKeepalive};
 
 fn sim(seed: u64) -> Sim {

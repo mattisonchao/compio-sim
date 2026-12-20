@@ -7,7 +7,8 @@
 
 use std::time::Duration;
 
-use crate::{context, machine::Machine};
+use crate::context;
+use crate::machine::Machine;
 
 /// Virtual time elapsed since the running simulation started.
 ///

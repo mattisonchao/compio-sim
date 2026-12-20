@@ -2,18 +2,17 @@
 //!
 //! See [`crate::escape`] for the list and what happens to them.
 
-use std::{backtrace::Backtrace, ffi::CStr};
+use std::backtrace::Backtrace;
+use std::ffi::CStr;
 
 use libc::{
     addrinfo, c_char, c_int, c_void, clockid_t, mode_t, pthread_attr_t, pthread_t, sockaddr,
     socklen_t, timespec,
 };
 
-use crate::{
-    context,
-    escape::Escape,
-    interpose::{fds, internal, is_internal, real, set_errno},
-};
+use crate::context;
+use crate::escape::Escape;
+use crate::interpose::{fds, internal, is_internal, real, set_errno};
 
 /// What happens to a call that may escape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

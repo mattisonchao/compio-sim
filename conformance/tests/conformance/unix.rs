@@ -2,10 +2,8 @@
 
 use std::io::ErrorKind;
 
-use compio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
-};
+use compio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use compio::net::{UnixListener, UnixStream};
 use compio_sim_conformance::{Scratch, conformance};
 
 /// Returns a connected (client, server) pair bound under `dir`.

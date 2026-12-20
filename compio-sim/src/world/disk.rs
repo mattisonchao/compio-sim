@@ -1,10 +1,8 @@
 //! Exact-operation control and the op trace of a disk.
 
-use std::{
-    collections::{BTreeSet, HashMap},
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use compio::driver::sim::OpId;
 

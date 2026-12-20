@@ -2,19 +2,15 @@
 //! and what a crash takes down.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::{
-    cell::RefCell,
-    io,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    rc::Rc,
-    time::Duration,
-};
+use std::cell::RefCell;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::rc::Rc;
+use std::time::Duration;
 
-use compio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
-    time::sleep,
-};
+use compio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use compio::net::{TcpListener, TcpStream};
+use compio::time::sleep;
 use compio_sim::{Builder, Sim, machine, process};
 
 fn sim(seed: u64) -> Sim {

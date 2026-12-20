@@ -23,13 +23,13 @@
 //! # }).unwrap();
 //! ```
 
-use std::{collections::BTreeSet, net::IpAddr, time::Duration};
+use std::collections::BTreeSet;
+use std::net::IpAddr;
+use std::time::Duration;
 
-use crate::{
-    context,
-    machine::{Datacenter, Machine},
-    world::{Host, State, net as world},
-};
+use crate::context;
+use crate::machine::{Datacenter, Machine};
+use crate::world::{Host, State, net as world};
 
 /// Registers `ip` as an address of the host `name` for name resolution, as an
 /// entry in `/etc/hosts` would. `localhost` resolves to `127.0.0.1` unless

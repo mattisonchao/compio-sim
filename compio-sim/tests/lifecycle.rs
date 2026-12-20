@@ -1,12 +1,10 @@
 //! Lifecycle callbacks.
 
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
+use std::rc::Rc;
 
-use compio_sim::{
-    Builder,
-    lifecycle::{self, LifecycleEvent as E},
-    machine, process,
-};
+use compio_sim::lifecycle::{self, LifecycleEvent as E};
+use compio_sim::{Builder, machine, process};
 
 /// Records every event.
 fn record() -> Rc<RefCell<Vec<E>>> {
@@ -114,7 +112,8 @@ fn callbacks_run_in_order_outside_any_process() {
 
 #[test]
 fn tasks_spawned_by_callbacks_outlive_the_process() {
-    use std::{cell::Cell, time::Duration};
+    use std::cell::Cell;
+    use std::time::Duration;
 
     use compio::time::sleep;
 
@@ -143,10 +142,8 @@ fn tasks_spawned_by_callbacks_outlive_the_process() {
 
 #[cfg(compio_sim)]
 mod locals {
-    use std::{
-        sync::atomic::{AtomicU64, Ordering},
-        time::Duration,
-    };
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
     use compio::time::sleep;
     use compio_sim::process_local;

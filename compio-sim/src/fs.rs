@@ -36,17 +36,15 @@
 //! # }).unwrap();
 //! ```
 
-use std::{io, path::Path, time::Duration};
+use std::io;
+use std::path::Path;
+use std::time::Duration;
 
-pub use crate::world::{
-    disk::{CrashPoint, DiskFaults, DiskOp, OpFilter, TraceEntry},
-    fs::{DiskImage, ImageEntry},
-};
-use crate::{
-    context,
-    machine::Machine,
-    world::{Host, State},
-};
+use crate::context;
+use crate::machine::Machine;
+pub use crate::world::disk::{CrashPoint, DiskFaults, DiskOp, OpFilter, TraceEntry};
+pub use crate::world::fs::{DiskImage, ImageEntry};
+use crate::world::{Host, State};
 
 /// The disk of a machine in the running simulation.
 ///

@@ -1,11 +1,9 @@
 //! Looks for a symbol name in the symbol table of an ELF file, for the
 //! start-up self-test.
 
-use std::{
-    fs::File,
-    io::{self, Read, Seek, SeekFrom},
-    path::Path,
-};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
 
 /// `SHT_SYMTAB`: a section holding the full symbol table.
 const SHT_SYMTAB: u32 = 2;

@@ -1,13 +1,12 @@
 //! Tests of simulated processes.
 
-use std::{
-    cell::{Cell, RefCell},
-    panic::{AssertUnwindSafe, catch_unwind},
-    rc::Rc,
-    time::Duration,
-};
+use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+use std::time::Duration;
 
-use compio::{runtime::JoinError, time::sleep};
+use compio::runtime::JoinError;
+use compio::time::sleep;
 use compio_sim::{Builder, Sim, process};
 
 fn sim(seed: u64) -> Sim {

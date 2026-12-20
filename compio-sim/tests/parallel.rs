@@ -2,24 +2,18 @@
 //! thread starts child processes, as a test binary's other tests may.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::{
-    os::unix::process::CommandExt,
-    panic::resume_unwind,
-    process::{Command, Stdio},
-    sync::{
-        Barrier,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::Duration,
-};
+use std::os::unix::process::CommandExt;
+use std::panic::resume_unwind;
+use std::process::{Command, Stdio};
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
-use compio::{
-    BufResult,
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
-    time::sleep,
-};
+use compio::BufResult;
+use compio::io::{AsyncReadExt, AsyncWriteExt};
+use compio::net::{TcpListener, TcpStream};
+use compio::time::sleep;
 use compio_sim::runner;
 
 const SIMULATIONS: u64 = 8;

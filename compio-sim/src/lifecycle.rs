@@ -35,7 +35,9 @@ use std::rc::Rc;
 
 use compio::runtime::TaskTag;
 
-use crate::{context, machine::Machine, process::Process};
+use crate::context;
+use crate::machine::Machine;
+use crate::process::Process;
 
 /// Something that happened to a process or machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

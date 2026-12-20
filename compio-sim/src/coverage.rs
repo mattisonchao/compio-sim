@@ -17,7 +17,8 @@
 //! .unwrap();
 //! ```
 
-use std::{collections::BTreeMap, fmt};
+use std::collections::BTreeMap;
+use std::fmt;
 
 use crate::context;
 

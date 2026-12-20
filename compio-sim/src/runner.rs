@@ -1,13 +1,10 @@
 //! Runs a test body under the simulation once per seed.
 
-use std::{
-    env,
-    fmt::Debug,
-    future::Future,
-    ops::Range,
-    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
-    thread,
-};
+use std::fmt::Debug;
+use std::future::Future;
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::{env, thread};
 
 use crate::{Builder, Error, Sim, Trace, coverage};
 

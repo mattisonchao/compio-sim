@@ -1,21 +1,17 @@
 //! The simulation running on this thread, for the free functions.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    sync::Arc,
-    time::Duration,
-};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
-use crate::{
-    Scheduling,
-    clock::VirtualClock,
-    cluster::Cluster,
-    escape::{Escape, Escapes},
-    process::{Panic, Process},
-    rand::Rng,
-    trace::{Event, Stream, Trace},
-};
+use crate::Scheduling;
+use crate::clock::VirtualClock;
+use crate::cluster::Cluster;
+use crate::escape::{Escape, Escapes};
+use crate::process::{Panic, Process};
+use crate::rand::Rng;
+use crate::trace::{Event, Stream, Trace};
 
 /// Who the run loop is driving: a process and one of its cores, or `None` for
 /// the code outside any process.

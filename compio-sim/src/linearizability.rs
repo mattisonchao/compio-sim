@@ -31,15 +31,13 @@
 //! remembered (as Lowe proposed), so it stays fast on the histories of a
 //! simulated run: a few thousand operations, a handful concurrent at a time.
 
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashSet},
-    fmt::{self, Debug},
-    hash::Hash,
-    marker::PhantomData,
-    rc::Rc,
-    time::Duration,
-};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::{self, Debug};
+use std::hash::Hash;
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::time::Duration;
 
 use crate::context;
 

@@ -1,6 +1,7 @@
 //! Tests of the getting-started example under compio-sim.
 
-use std::{cell::Cell, time::Duration};
+use std::cell::Cell;
+use std::time::Duration;
 
 use getting_started::retry;
 

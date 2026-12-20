@@ -1,22 +1,18 @@
 //! The replicated register under faults, checked for linearizability.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::{
-    future::{Future, poll_fn},
-    pin::Pin,
-    task::Poll,
-    time::Duration,
-};
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
+use std::task::Poll;
+use std::time::Duration;
 
 use compio::time::{sleep, timeout};
-use compio_sim::{
-    fs::DiskFaults,
-    linearizability::{History, KvOp, KvRet, check_kv},
-    process,
-    workload::{
-        ClusterSpec, Faults, Member, TestSpec, Workload, WorkloadCx, WorkloadResult,
-        faults::{Attrition, DiskFailures},
-    },
+use compio_sim::fs::DiskFaults;
+use compio_sim::linearizability::{History, KvOp, KvRet, check_kv};
+use compio_sim::process;
+use compio_sim::workload::faults::{Attrition, DiskFailures};
+use compio_sim::workload::{
+    ClusterSpec, Faults, Member, TestSpec, Workload, WorkloadCx, WorkloadResult,
 };
 
 /// A register server. A failed disk operation crashes it, as a real server

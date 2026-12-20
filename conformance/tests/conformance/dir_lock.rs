@@ -1,6 +1,7 @@
 //! Directory listing and advisory file locks.
 
-use std::{io::ErrorKind, time::Duration};
+use std::io::ErrorKind;
+use std::time::Duration;
 
 use compio::fs::{self, File, OpenOptions};
 use compio_sim_conformance::{Scratch, conformance};

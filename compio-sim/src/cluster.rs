@@ -3,20 +3,16 @@
 //! The public handles live in [`machine`](crate::machine) and
 //! [`process`](crate::process); this is the state behind them.
 
-use std::{
-    fmt,
-    future::Future,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    pin::Pin,
-    rc::Rc,
-};
+use std::fmt;
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::pin::Pin;
+use std::rc::Rc;
 
 use compio::runtime::{Runtime, TaskTag};
 
-use crate::{
-    machine::{Datacenter, Machine},
-    process::Process,
-};
+use crate::machine::{Datacenter, Machine};
+use crate::process::Process;
 
 /// Bits of a task tag that hold the incarnation of a process.
 const INCARNATION_BITS: u32 = 24;

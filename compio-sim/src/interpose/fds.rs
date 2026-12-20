@@ -17,21 +17,15 @@
 //! socket reach the world, so options and addresses read or set through
 //! `socket2` or `libc` on compio's fd work as on a real socket.
 
-use std::{
-    collections::BTreeSet,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use compio::driver::sim::SimWorld;
 use libc::{c_int, c_ulong, c_void, iovec, off_t, off64_t, size_t, sockaddr, socklen_t, ssize_t};
 
-use crate::interpose::{
-    escape::{Verdict, check, deny},
-    real, set_errno,
-};
+use crate::interpose::escape::{Verdict, check, deny};
+use crate::interpose::{real, set_errno};
 
 // The real fds made inside a simulation and not yet closed. fd numbers are
 // process-wide, so this is too.

@@ -1,25 +1,19 @@
 //! QUIC with compio-quic on the simulated network, with `--cfg compio_sim`.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::{
-    net::SocketAddr,
-    sync::{Arc, Once},
-    time::{Duration, SystemTime},
-};
+use std::net::SocketAddr;
+use std::sync::{Arc, Once};
+use std::time::{Duration, SystemTime};
 
-use compio::{
-    bytes::Bytes,
-    io::AsyncWriteExt,
-    net::UdpSocket,
-    quic::{
-        ClientBuilder, ClientConfig, ConnectionError, Endpoint, EndpointConfig, ServerBuilder,
-        ServerConfig, TimeSource, TransportConfig, VarInt,
-    },
+use compio::bytes::Bytes;
+use compio::io::AsyncWriteExt;
+use compio::net::UdpSocket;
+use compio::quic::{
+    ClientBuilder, ClientConfig, ConnectionError, Endpoint, EndpointConfig, ServerBuilder,
+    ServerConfig, TimeSource, TransportConfig, VarInt,
 };
-use compio_sim::{
-    Builder, Sim,
-    runner::{Config, Test},
-};
+use compio_sim::runner::{Config, Test};
+use compio_sim::{Builder, Sim};
 
 const SERVER: &str = "10.0.0.2:4433";
 const CLIENT: &str = "10.0.0.1:0";
@@ -276,7 +270,8 @@ async fn lossy_echo() {
 /// An HTTP/3 request and response over compio-quic's `h3` support.
 #[compio_sim::test]
 async fn http3_request() {
-    use compio::{bytes::Buf, quic::h3};
+    use compio::bytes::Buf;
+    use compio::quic::h3;
 
     // h3 draws its GREASE values from `fastrand`, which seeds itself from the
     // clock and the thread's id. Thread ids differ between runs, so seed it
@@ -346,7 +341,8 @@ async fn http3_request() {
 /// side, as a bidirectional gRPC call does.
 #[compio_sim::test]
 async fn http3_response_before_request_ends() {
-    use compio::{bytes::Buf, quic::h3};
+    use compio::bytes::Buf;
+    use compio::quic::h3;
 
     fastrand::seed(compio_sim::rand::u64());
     let (server_config, client_config) = configs(None, &["h3"]);

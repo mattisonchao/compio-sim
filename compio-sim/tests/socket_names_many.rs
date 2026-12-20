@@ -6,13 +6,11 @@
 #![cfg(all(compio_sim, target_os = "linux"))]
 #![allow(unsafe_code)]
 
-use std::{
-    cell::Cell,
-    net::SocketAddr,
-    os::fd::{AsRawFd, BorrowedFd, RawFd},
-    rc::Rc,
-    time::Duration,
-};
+use std::cell::Cell;
+use std::net::SocketAddr;
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+use std::rc::Rc;
+use std::time::Duration;
 
 use compio::net::{TcpListener, TcpStream};
 use compio_sim::{process, runner};

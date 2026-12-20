@@ -1,6 +1,10 @@
 //! Tests of task ordering.
 
-use std::{cell::RefCell, collections::BTreeSet, future::poll_fn, rc::Rc, task::Poll};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::future::poll_fn;
+use std::rc::Rc;
+use std::task::Poll;
 
 use compio_sim::{Builder, Scheduling, Trace};
 

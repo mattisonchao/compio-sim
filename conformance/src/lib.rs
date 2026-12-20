@@ -5,16 +5,12 @@
 //! same tests are meant to run against a simulated backend later, which must
 //! give the same results as the real kernel.
 
-use std::{
-    future::Future,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use compio::{
-    driver::{DriverType, ProactorBuilder},
-    runtime::RuntimeBuilder,
-};
+use compio::driver::{DriverType, ProactorBuilder};
+use compio::runtime::RuntimeBuilder;
 
 /// A backend the suite runs against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

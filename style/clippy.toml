@@ -1,0 +1,26 @@
+# Clippy settings for `just style`: Google's Rust style guide plus the rules
+# of compio-sim's model. A use the model needs carries an `#[allow]` with a
+# comment saying why; AGENTS.md lists those exceptions.
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+disallowed-methods = [
+    # The simulation owns time. Only the virtual clock, libc interposition and
+    # the real-I/O grace period read the real clocks.
+    { path = "std::time::Instant::now", reason = "read the virtual clock (compio::time or compio_sim::time)" },
+    { path = "std::time::SystemTime::now", reason = "read the virtual wall clock (compio_sim::time)" },
+    { path = "std::thread::sleep", reason = "blocks the simulation; use compio::time::sleep" },
+    { path = "std::thread::spawn", reason = "a real thread escapes the simulation" },
+    # Panics are bugs. The runner, `Sim::block_on` and the libc hooks catch
+    # them, each with an `#[allow]` saying why.
+    { path = "std::panic::catch_unwind", reason = "panics are bugs; don't catch them" },
+]
+
+disallowed-types = [
+    # The world is single-threaded and lives in Rc/RefCell. Only state that
+    # libc hooks reach from any thread may use a lock.
+    { path = "std::sync::Mutex", reason = "the world is single-threaded; use RefCell" },
+    { path = "std::sync::RwLock", reason = "the world is single-threaded; use RefCell" },
+]

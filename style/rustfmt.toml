@@ -1,0 +1,8 @@
+# Formatting from Google's Rust style guide. These options are nightly-only,
+# so `just style` checks them only when a nightly toolchain is installed.
+# `just fmt` stays on stable rustfmt, whose defaults already give
+# max_width = 100.
+max_width = 100
+imports_granularity = "Module"
+hex_literal_case = "Lower"
+format_macro_matchers = true

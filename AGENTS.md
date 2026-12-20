@@ -13,6 +13,7 @@ Run every task through [`just`](https://github.com/casey/just). Running `just` w
 | `just sim-test [seeds] [args]` | The tests with more seeds (64 by default), checking that each seed replays |
 | `just sim-replay <seed> [filter]` | Run one seed again, exactly as it failed |
 | `just lint`, `just doc`, `just fmt` | Run one of the checks on its own |
+| `just style` | The style checks on their own; see [Style](#style) |
 | `just release-check` | Everything a release needs: the full check, 1000 seeds and a packaging dry run |
 
 Prefer the recipes to raw cargo commands, so that local runs and CI use the same flags.
@@ -25,6 +26,28 @@ Prefer the recipes to raw cargo commands, so that local runs and CI use the same
 - **Errors** are defined with `thiserror`.
 - **Dependencies** are declared once, under `[workspace.dependencies]` in the root `Cargo.toml`. Crates take them with `{ workspace = true }` and inherit the workspace lints.
 - **Public API stays small.** Add an item only when a test or user needs it. Enums and configuration that are expected to grow are marked `#[non_exhaustive]`.
+
+## Style
+
+We follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) on top of rustfmt and clippy, with the same API conventions as grpc-compio. `just style` checks what tools can check: clippy's style lints on both backends, the accessor names (`style/accessors.sh`) and, with a nightly toolchain, the import granularity in `style/rustfmt.toml`. It reports without failing until the existing code is clean; then it joins `just check`.
+
+The rules in brief:
+- **Imports:** one module per `use` line, with no `::` inside `{}`. No glob imports, except `use super::*` in a test module and `use Enum::*` inside a function about that enum.
+- **Unsafe:** only where there is no safe way, wrapped in a safe function. Each `unsafe` block and impl gets a `// SAFETY:` comment, and each `unsafe fn` a `# Safety` section.
+- **Panics:** a panic is a bug. Outside tests, use `expect("why it can't fail")` instead of `unwrap()`. Document `# Panics` on public functions that can panic, and give `assert!` a message that says more than its condition.
+- **APIs:** borrow (`&str`, `&[T]`, `Option<&T>`) rather than clone to please the borrow checker. Use an enum instead of a `bool` parameter whose meaning is unclear at the call site. Implement standard traits (`Default`, `From`, `FromStr`, `Display`) instead of methods that look like them. Mark error types and results that must be used `#[must_use]`, and public enums and options structs that may grow `#[non_exhaustive]`.
+- **Names:** `new`, `try_new` and `from_*` constructors; `foo`, `foo_mut`, `set_foo`, `take_foo` and `with_foo` accessors, never `get_foo`; extension traits end in `Ext`; no abbreviations a newcomer wouldn't know. [style/api.md](style/api.md) has the full rules for getters, setters, builders and fields.
+- **Module files:** `lib.rs` and `mod.rs` hold declarations only: docs, `mod` and `pub use` lines, public trait definitions and type aliases. Code lives in files named after the type or the part of the module it implements ([style/api.md](style/api.md#module-files)).
+- **Code:** write out the type for `.into()`, `.parse()` and long iterator chains. Prefer `if let` and `let else` to a check followed by `unwrap`. No `Iterator::for_each`. Write a macro only when a function can't do the job.
+
+compio-sim's exceptions, where the simulator needs them:
+- **`Rc`, `RefCell` and `Cell` are the norm** (the guide says to avoid them). A simulation runs on one thread, and its world, runtimes and processes share state only with each other.
+- **Locks and atomics** appear only where a libc hook can reach state from any thread: the virtual clock, and the set of fds the simulation owns. Each has an `#[allow]` and a comment saying why.
+- **Real clocks, sleeps and threads** (`Instant::now`, `SystemTime::now`, `thread::sleep`, `thread::spawn`) appear only where compio-sim deals with the real machine. That covers the virtual clock's origin, the self-test of libc interposition and the grace period for real I/O, plus tests that check escapes. Each use has an `#[allow]`.
+- **`catch_unwind` is used in three places.** The runner catches a failing seed's panic to report the seed. `Sim::block_on` catches a panic to tear the runtime down before it re-raises the panic. The libc hooks catch panics so they never unwind into C.
+- **`unsafe` is denied crate-wide** and allowed only where C types need it: the modules that interpose libc and read ELF symbols, and the zeroed `stat` and socket address structs the world fills in.
+- **Cargo's layout** (`src/`, `tests/`), not the guide's flat Chromium layout.
+- **Tests use `#[test]` and `#[compio_sim::test]`**, not a framework of their own.
 
 ## Commits
 

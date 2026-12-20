@@ -77,3 +77,19 @@ test-sim *args:
 # Run the conformance suite on the simulated backend (`--cfg compio_sim`).
 conformance-sim *args:
     RUSTFLAGS="--cfg compio_sim" cargo test -p compio-sim-conformance {{args}}
+
+# Lints from Google's Rust style guide (see AGENTS.md): on every target...
+style_lints := "-W clippy::undocumented_unsafe_blocks -W clippy::wildcard_imports -W clippy::exhaustive_enums -W clippy::needless_for_each -W clippy::disallowed_methods -W clippy::disallowed_types -W clippy::fn_params_excessive_bools"
+# ...and on library code only, where tests may unwrap.
+style_lib_lints := "-W clippy::unwrap_used -W clippy::missing_panics_doc -W clippy::must_use_candidate -W clippy::return_self_not_must_use"
+
+# Report style-guide findings: clippy's style lints on both backends, the accessor names, and the nightly rustfmt options.
+style:
+    -CLIPPY_CONF_DIR=style cargo clippy --workspace --all-targets -- {{style_lints}}
+    -CLIPPY_CONF_DIR=style cargo clippy --workspace --lib -- {{style_lints}} {{style_lib_lints}}
+    -RUSTFLAGS="--cfg compio_sim" CLIPPY_CONF_DIR=style cargo clippy --workspace --all-targets -- {{style_lints}}
+    -RUSTFLAGS="--cfg compio_sim" CLIPPY_CONF_DIR=style cargo clippy --workspace --lib -- {{style_lints}} {{style_lib_lints}}
+    -style/accessors.sh
+    -@if command -v rustup >/dev/null && rustup toolchain list | grep -q nightly; then \
+        cargo +nightly fmt --all --check -- --config-path style/rustfmt.toml; \
+    else echo "style: install a nightly toolchain with rustup to check the nightly-only rustfmt options"; fi

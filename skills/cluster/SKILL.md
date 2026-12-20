@@ -101,6 +101,23 @@ process::Builder::new("server").cores(4).spawn(|| async {
 - An accepted socket can move to another core: take it out with `SharedFd::take`, then adopt it there with `TcpStream::from_std`.
 - A kill ends all cores together; a restart reuses them.
 
+### Stopping one core
+
+`Process::stop_core` ends one core while the others keep running, as when one thread of a thread-per-core server dies:
+
+```rust
+let server = process::Builder::new("server").cores(4).spawn(main);
+// ... connections spread over the cores ...
+server.stop_core(2);
+assert!(server.is_core_stopped(2));
+```
+
+- The core's tasks are dropped before any other task runs, as in a kill; whoever awaits one gets `JoinError::Cancelled`.
+- With `--cfg compio_sim`, the sockets the core holds close, so their peers see EOF or a reset. A socket belongs to the core that opened or accepted it, or to the last core that used it after a hand-over. Its listeners leave their `SO_REUSEPORT` groups, so new connections go to the other cores.
+- `spawn_on_core` onto a stopped core panics; `try_spawn_on_core` returns `SpawnError::Stopped`.
+- `Process::start_core` brings the core back empty. A restart boots every core.
+- The stop and the start are in the trace (`Event::CoreStop`, `Event::CoreStart`), so a seed replays them at the same step.
+
 ## Lifecycle callbacks
 
 Code that keeps its own fakes next to the simulation registers a callback to lose state the same way:

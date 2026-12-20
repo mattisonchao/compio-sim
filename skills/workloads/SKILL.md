@@ -51,7 +51,7 @@ Workloads run outside any process and are never killed; `Group::outside()` names
 | `DiskFailures` | Failed fsyncs that drop dirty pages, latent read errors, slow operations, cancelled writes that land, an optional space limit |
 | `ClockSkew` | Moves machine wall clocks (`SystemTime::now` in their processes) |
 
-`Faults::random()` turns each built-in on for half the seeds; `with` and `maybe` add others. A fault workload is an ordinary `Workload`, so you can write your own. The same faults are functions for hand-written tests: `compio_sim::net::{partition, partition_oneway, heal, heal_all, clog, add_latency, reset, set_udp_*}`, `Disk::{set_faults, set_capacity, latent_error}` and `time::set_clock_skew`.
+`Faults::random()` turns each built-in on for half the seeds; `with` and `maybe` add others. A fault workload is an ordinary `Workload`, so you can write your own. The same faults are functions for hand-written tests: `compio_sim::net::{partition, partition_oneway, heal, heal_all, clog, add_latency, reset, set_udp_*, set_cancelled_accept_lands}`, `Disk::{set_faults, set_capacity, latent_error}` and `time::set_clock_skew`.
 
 `DiskFailures` is not in `Faults::random()`: a store that trusts its disk is right to break when the disk lies. The example survives failed fsyncs because a server that sees a disk error restarts itself and serves only what is durable.
 

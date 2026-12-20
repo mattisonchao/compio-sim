@@ -76,6 +76,8 @@ Each packet takes 50 µs to 2 ms one way; `Builder::net_latency` sets the range,
 
 Binding follows Linux. A TCP port stays held while connections on it are open, accepted ones included, and for 60 virtual seconds of TIME_WAIT after the side that closes first closes (a reset leaves no TIME_WAIT; a power loss forgets it). A bind over a held port fails with `AddrInUse` unless both the new socket and the one that held the port set `SO_REUSEADDR` (accepted connections take it from their listener; `TcpListener::bind` sets it) or both set `SO_REUSEPORT`; without `SO_REUSEPORT` on both, nothing binds over an active listener. So a restarted server rebinds at once only if it and its previous run set `SO_REUSEADDR`. `Builder::time_wait` changes the duration, and `None` turns TIME_WAIT off.
 
+An accept that is cancelled (its future dropped, or its task cancelled) gives up its claim on the listen queue: a connection that arrives later waits for the next accept. On io_uring an accept can still complete in the kernel just as it is cancelled, and the driver then closes the connection it took, so its client sees it close although no accept returned it. `Builder::cancelled_accept_lands(p)` models that race: a cancel that finds a connection queued takes and closes the head of the queue with probability `p`. `net::set_cancelled_accept_lands` changes it at run time, until `net::heal_all`. It is off by default.
+
 ## Cores
 
 A thread-per-core program starts one runtime per core. In a simulation, give the process cores and start the per-core work with `spawn_on_core` instead of threads:

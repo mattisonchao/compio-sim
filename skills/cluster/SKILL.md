@@ -42,7 +42,7 @@ assert!(process::is_alive(server));
 - A kill closes what the process opened, as its OS would: peers get a FIN (or a RST with unread data), file locks are released. Its disk stays.
 - `process::current()` tells code which process it runs in; `None` in the test body.
 - A panic in a process fails the whole run.
-- State in `static`s and `thread_local!`s is shared by all processes and survives kills. Use `process_local!` (see the buggify skill) for state a crash must lose.
+- State in `static`s and `thread_local!`s is shared by all processes and survives kills. Use `process_local!` (see the buggify skill) for state a crash must lose, and `core_local!` for a `thread_local!` each core should have on its own.
 
 ## Machines and datacenters
 
@@ -104,6 +104,7 @@ process::Builder::new("server").cores(4).spawn(|| async {
 - A classic BPF program attached with `SO_ATTACH_REUSEPORT_CBPF` (through libc `setsockopt`, as on Linux) picks the socket instead, for groups made with compio or with `socket2`: it returns the index in the group, in bind order, and the last socket takes the place of one that leaves. It runs on a datagram's payload, or on a SYN's payload, which is empty. An index past the end falls back to the hash. `SO_DETACH_REUSEPORT_BPF` removes it.
 - An accepted socket can move to another core: take it out with `SharedFd::take`, then adopt it there with `TcpStream::from_std`.
 - A kill ends all cores together; a restart reuses them.
+- All cores run on one OS thread, so they share every `thread_local!`. Declare per-thread registries with `core_local!` (see the buggify skill) to give each core its own.
 
 ### Stopping one core
 

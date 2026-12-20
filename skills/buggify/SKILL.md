@@ -1,11 +1,11 @@
 ---
 name: buggify
-description: Inject rare but legal behaviour into library code with buggify!, force named failpoints on, off or with a value from a test, and keep per-process state with process_local! so simulated crashes lose it. Use when hardening code for simulation testing, when replacing a failpoint registry, or when state leaks across simulated process restarts.
+description: Inject rare but legal behaviour into library code with buggify!, force named failpoints on, off or with a value from a test, keep per-process state with process_local! so simulated crashes lose it, and per-core state with core_local! so simulated cores do not share a thread_local!. Use when hardening code for simulation testing, when replacing a failpoint registry, when state leaks across simulated process restarts, or when a per-thread registry is shared by simulated cores.
 ---
 
-# buggify! and process_local!
+# buggify!, process_local! and core_local!
 
-Both live in `compio-sim-buggify`, a tiny crate without dependencies. Library code can depend on it directly; compio-sim stays a dev-dependency. Without `--cfg compio_sim` it compiles away. compio-sim re-exports both macros.
+All three live in `compio-sim-buggify`, a tiny crate without dependencies. Library code can depend on it directly; compio-sim stays a dev-dependency. Without `--cfg compio_sim` it compiles away. compio-sim re-exports the macros.
 
 ```toml
 [dependencies]
@@ -114,3 +114,32 @@ REGISTRY.with(|r| r.lock().unwrap().push(peer));
 - Code outside any process (the test's root future) gets one value per simulation.
 - Without the cfg, or outside a simulation, it is a plain static, made lazily.
 - The value type must be `Send + Sync + 'static`, as for any static.
+
+## core_local!
+
+Every core of every simulated process runs on the same OS thread, so a `thread_local!` is shared by all of them. On a real machine each core's thread has its own value. A per-thread registry (a connection pool, a cache, the receivers of a thread-per-core server) then behaves differently in a simulation, and bugs where one core touches another core's state can't show up. Declare it with `core_local!` instead; the syntax is that of `thread_local!`.
+
+Switching a connection pool over is a one-line change. Before:
+
+```rust
+thread_local! {
+    static POOL: RefCell<BTreeMap<SocketAddr, Vec<TcpStream>>> = RefCell::new(BTreeMap::new());
+}
+```
+
+After:
+
+```rust
+compio_sim_buggify::core_local! {
+    static POOL: RefCell<BTreeMap<SocketAddr, Vec<TcpStream>>> = RefCell::new(BTreeMap::new());
+}
+
+// Unchanged call sites.
+let idle = POOL.with(|pool| pool.borrow_mut().get_mut(&peer).and_then(Vec::pop));
+```
+
+- In a simulation with `--cfg compio_sim`, each core of each process incarnation gets its own value, made on first use: a value set on core 0 isn't seen on core 1 of the same process, or by any other process or machine. `process::kill` drops the values of every core, so a restart starts fresh.
+- Code outside any process (the test's root future) gets one value per simulation. A lifecycle callback about a process sees the values of its core 0, where `main` runs.
+- Without the cfg, or outside a simulation, the static is the `thread_local!` it declares, with the same semantics, so production builds pay nothing.
+- The value need not be `Send` or `Sync`: `Rc`, `RefCell` and `Cell` are fine. Read it with `with`; for `Cell` and `RefCell` values that is `POOL.with(|p| p.borrow_mut()...)` instead of `thread_local!`'s `with_borrow_mut` shorthands.
+- State shared by all cores of a process, like a process-wide registry behind a lock, is a `process_local!` instead.

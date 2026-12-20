@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use compio::time::{sleep, timeout};
-use compio_sim::{Builder, Error, Escapes, Event, Sim, runner};
+use compio_sim::{Builder, Error, Escapes, Event, LivelockCause, Sim, runner};
 
 fn sim(seed: u64) -> Sim {
     Builder::new().seed(seed).build().unwrap()
@@ -374,7 +374,8 @@ fn spinning_without_time_is_a_livelock() {
         err,
         Error::Livelock {
             steps: 10_000,
-            elapsed: Duration::ZERO
+            elapsed: Duration::ZERO,
+            cause: LivelockCause::Steps,
         }
     );
 

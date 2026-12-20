@@ -53,6 +53,7 @@ pub struct Builder {
     io_grace: Duration,
     time_limit: Option<Duration>,
     livelock_limit: Option<u64>,
+    clock_spin: Option<crate::time::ClockSpin>,
     wall_clock: SystemTime,
     escapes: Escapes,
     #[cfg(compio_sim)]
@@ -87,6 +88,7 @@ impl Builder {
             io_grace: DEFAULT_IO_GRACE,
             time_limit: Some(DEFAULT_TIME_LIMIT),
             livelock_limit: Some(DEFAULT_LIVELOCK_LIMIT),
+            clock_spin: Some(crate::time::ClockSpin::default()),
             wall_clock: SystemTime::UNIX_EPOCH + DEFAULT_WALL_EPOCH,
             escapes: Escapes::default(),
             #[cfg(compio_sim)]
@@ -147,6 +149,18 @@ impl Builder {
     /// time or I/O never deadlock and never let time pass; this stops them.
     pub fn livelock_limit(&mut self, steps: impl Into<Option<u64>>) -> &mut Self {
         self.livelock_limit = steps.into();
+        self
+    }
+
+    /// Sets how code that busy-waits on the clock is treated (`--cfg
+    /// compio_sim` on Linux): after a [threshold](crate::time::ClockSpin) of
+    /// clock reads in one scheduler step, each read moves virtual time a
+    /// little, so a loop waiting for a moment passes it; past a limit the run
+    /// fails with [`Error::Livelock`]. Defaults to
+    /// [`ClockSpin::default`](crate::time::ClockSpin::default). `None`
+    /// leaves the clock still within a step, so such a loop never ends.
+    pub fn clock_spin(&mut self, spin: impl Into<Option<crate::time::ClockSpin>>) -> &mut Self {
+        self.clock_spin = spin.into();
         self
     }
 
@@ -328,6 +342,7 @@ impl Builder {
                 .unwrap_or_default(),
         );
         shared.set_escapes(self.escapes.clone());
+        shared.set_clock_spin(self.clock_spin);
         for (name, planned) in &self.buggify.forces {
             shared.forces.apply(&shared, name, planned.forcing());
         }
@@ -539,6 +554,19 @@ impl Sim {
         let result = catch_unwind(AssertUnwindSafe(|| {
             runtime.enter(|| self.drive(runtime, future))
         }));
+        // A clock spin past its limit ends the run, by a panic out of the
+        // clock read or after code caught that panic.
+        if let Some(reads) = self.shared.take_clock_spin_failure() {
+            if result.is_err() {
+                drop(root);
+                self.tear_down();
+            }
+            return Err(Error::Livelock {
+                steps: reads,
+                elapsed: self.elapsed(),
+                cause: LivelockCause::ClockSpin,
+            });
+        }
         match result {
             Ok(result) => match self.shared.take_escape() {
                 Some(escape) => Err(Error::Escape(Box::new(escape))),
@@ -580,6 +608,7 @@ impl Sim {
         let mut still = (self.elapsed(), 0u64);
 
         loop {
+            self.shared.step_clock_reads();
             if let Some(limit) = self.livelock_limit {
                 let now = self.elapsed();
                 if now != still.0 {
@@ -590,6 +619,7 @@ impl Sim {
                     return Err(Error::Livelock {
                         steps: limit,
                         elapsed: now,
+                        cause: LivelockCause::Steps,
                     });
                 }
             }
@@ -830,14 +860,18 @@ pub enum Error {
         /// The configured limit.
         limit: Duration,
     },
-    /// The run took the configured number of steps without virtual time
-    /// moving: tasks keep waking each other and never wait.
-    #[error("livelock at virtual time {elapsed:?}: {steps} steps without time moving")]
+    /// The run made no progress: tasks kept waking each other without
+    /// virtual time moving, or code busy-waited on the clock; see `cause`.
+    #[error("livelock at virtual time {elapsed:?}: {steps} {cause}")]
     Livelock {
-        /// The configured limit.
+        /// The limit that was reached: scheduler steps without time moving
+        /// ([`Builder::livelock_limit`]), or clock reads in one step
+        /// ([`ClockSpin`](crate::time::ClockSpin)).
         steps: u64,
         /// Virtual time elapsed when the livelock was found.
         elapsed: Duration,
+        /// What made no progress.
+        cause: LivelockCause,
     },
     /// Code inside the simulation reached the real machine around compio.
     /// See [`escape`](crate::escape).
@@ -860,4 +894,17 @@ pub enum Error {
 fn quoted(names: &[String]) -> String {
     let quoted: Vec<String> = names.iter().map(|name| format!("{name:?}")).collect();
     quoted.join(", ")
+}
+
+/// What an [`Error::Livelock`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum LivelockCause {
+    /// Tasks kept waking each other without waiting for time or I/O.
+    #[error("steps without time moving")]
+    Steps,
+    /// Code read the clock over and over in one scheduler step: a busy-wait
+    /// on the clock that never yields. See [`Builder::clock_spin`].
+    #[error("clock reads in one scheduler step: code busy-waits on the clock")]
+    ClockSpin,
 }

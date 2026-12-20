@@ -17,6 +17,9 @@
 //! - [`socket`]: `socket`, `bind`, `listen` and `connect` make and set up
 //!   simulated sockets, so sockets built with `socket2` or `std::net` run on
 //!   the simulated network.
+//! - [`socket_io`]: `send`, `recv`, `read`, `write` and their relatives,
+//!   `shutdown` and `accept` on a simulated socket go to the world or are
+//!   escapes, never to the placeholder fd.
 //! - [`escape`]: calls that create real files or threads, resolve
 //!   names or sleep are reported as escapes.
 //! - `posix_fadvise` on a simulated file is recorded in its disk's trace.
@@ -32,6 +35,7 @@ pub(crate) mod entropy;
 pub(crate) mod escape;
 mod fds;
 mod socket;
+mod socket_io;
 mod support;
 mod syscall;
 

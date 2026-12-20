@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use compio::BufResult;
-use compio::io::{AsyncReadExt, AsyncWriteExt};
+use compio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use compio::net::{TcpListener, TcpStream, UdpSocket};
 use compio_sim::{Builder, Error, Sim, Trace, machine, net, process};
 use socket2::{Domain, SockRef, Socket, Type};
@@ -430,4 +430,131 @@ fn outside_a_simulation_socket2_makes_real_sockets() {
     // one is alive.
     real();
     std::thread::spawn(real).join().unwrap();
+}
+
+/// A compio server that answers each connection's first message with
+/// `reply`, then reads to the end and counts the bytes.
+fn answer_with(reply: &'static [u8]) -> Rc<RefCell<Option<usize>>> {
+    let total = Rc::new(RefCell::new(None));
+    let out = total.clone();
+    compio::runtime::spawn(async move {
+        let listener = TcpListener::bind("127.0.0.1:80").await.unwrap();
+        let (mut conn, _) = listener.accept().await.unwrap();
+        let BufResult(res, _) = conn.read(Vec::with_capacity(64)).await;
+        let n = res.unwrap();
+        conn.write_all(reply.to_vec()).await.unwrap();
+        let BufResult(res, rest) = conn.read_to_end(Vec::new()).await;
+        res.unwrap();
+        *out.borrow_mut() = Some(n + rest.len());
+    })
+    .detach();
+    total
+}
+
+#[test]
+fn std_reads_and_writes_on_a_simulated_stream_are_served() {
+    use std::io::{IoSlice, Read, Write};
+    run(async || {
+        let total = answer_with(b"pong");
+        compio::time::sleep(Duration::from_millis(1)).await;
+        let mut conn = std::net::TcpStream::connect("127.0.0.1:80").unwrap();
+        // `write` goes out through `send`, `write_vectored` through `writev`.
+        conn.write_all(b"ping").unwrap();
+        // Let the server task run and answer: a blocking read waits only for
+        // packets already on the network, never for a task.
+        compio::time::sleep(Duration::from_millis(10)).await;
+        let mut reply = [0; 4];
+        conn.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"pong");
+        let n = conn
+            .write_vectored(&[IoSlice::new(b"ab"), IoSlice::new(b"cd")])
+            .unwrap();
+        assert_eq!(n, 4);
+        // `shutdown` ends the server's read.
+        conn.shutdown(std::net::Shutdown::Write).unwrap();
+        while total.borrow().is_none() {
+            compio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(*total.borrow(), Some(8));
+    });
+}
+
+#[test]
+fn a_std_read_that_would_wait_for_a_task_is_an_escape() {
+    use std::io::Read;
+    let mut error = None;
+    let result = sim(5).block_on(async {
+        let _total = answer_with(b"late");
+        compio::time::sleep(Duration::from_millis(1)).await;
+        let mut conn = std::net::TcpStream::connect("127.0.0.1:80").unwrap();
+        // Nothing is on the network: only the server task could send, and
+        // it cannot run while this thread blocks.
+        error = conn.read(&mut [0; 4]).err();
+    });
+    match result {
+        Err(Error::Escape(escape)) => {
+            assert_eq!(escape.call, "recv");
+            assert!(escape.detail.contains("from_std"), "{escape}");
+        }
+        other => panic!("expected an escape, got {other:?}"),
+    }
+    assert_eq!(error.unwrap().raw_os_error(), Some(libc::EPERM));
+}
+
+#[test]
+fn a_recv_with_msg_dontwait_fails_with_eagain() {
+    run(async || {
+        let _total = answer_with(b"late");
+        compio::time::sleep(Duration::from_millis(1)).await;
+        let conn = std::net::TcpStream::connect("127.0.0.1:80").unwrap();
+        let mut buf = [0u8; 4];
+        // SAFETY: a valid fd and buffer.
+        let n = unsafe {
+            libc::recv(
+                conn.as_raw_fd(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                libc::MSG_DONTWAIT,
+            )
+        };
+        assert_eq!(n, -1);
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::EAGAIN)
+        );
+    });
+}
+
+#[test]
+fn a_std_accept_on_a_simulated_listener_is_an_escape() {
+    let mut error = None;
+    let result = sim(0).block_on(async {
+        let listener = std::net::TcpListener::bind("127.0.0.1:80").unwrap();
+        error = listener.accept().err();
+    });
+    match result {
+        Err(Error::Escape(escape)) => {
+            assert_eq!(escape.call, "accept");
+            assert!(escape.detail.contains("from_std"), "{escape}");
+        }
+        other => panic!("expected an escape, got {other:?}"),
+    }
+    assert_eq!(error.unwrap().raw_os_error(), Some(libc::EPERM));
+}
+
+#[test]
+fn std_udp_send_to_and_recv_from_are_served() {
+    run(async || {
+        let a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let b = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let b_addr = b.local_addr().unwrap();
+        assert_eq!(b.send_to(b"hi", a.local_addr().unwrap()).unwrap(), 2);
+        let BufResult(res, buf) = a.recv_from(Vec::with_capacity(8)).await;
+        assert_eq!(res.unwrap(), (2, b_addr));
+        assert_eq!(buf, b"hi");
+        a.send_to(b"back".to_vec(), b_addr).await.0.unwrap();
+        let mut got = [0; 8];
+        let (n, from) = b.recv_from(&mut got).unwrap();
+        assert_eq!((&got[..n], from), (&b"back"[..], a.local_addr().unwrap()));
+    });
 }

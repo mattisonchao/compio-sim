@@ -100,6 +100,10 @@ fn io_denied() -> ssize_t {
 /// As for libc's function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn read(fd: c_int, buf: *mut c_void, len: size_t) -> ssize_t {
+    // SAFETY: as for this function.
+    if let Some(n) = unsafe { super::socket_io::read(fd, buf, len) } {
+        return n;
+    }
     if !io_allowed("read", fd) {
         return io_denied();
     }
@@ -115,6 +119,10 @@ pub unsafe extern "C" fn read(fd: c_int, buf: *mut c_void, len: size_t) -> ssize
 /// As for libc's function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn write(fd: c_int, buf: *const c_void, len: size_t) -> ssize_t {
+    // SAFETY: as for this function.
+    if let Some(n) = unsafe { super::socket_io::write(fd, buf, len) } {
+        return n;
+    }
     if !io_allowed("write", fd) {
         return io_denied();
     }
@@ -200,6 +208,10 @@ pub unsafe extern "C" fn pwrite64(
 /// As for libc's function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn readv(fd: c_int, iov: *const iovec, count: c_int) -> ssize_t {
+    // SAFETY: as for this function.
+    if let Some(n) = unsafe { super::socket_io::readv(fd, iov, count) } {
+        return n;
+    }
     if !io_allowed("read", fd) {
         return io_denied();
     }
@@ -215,6 +227,10 @@ pub unsafe extern "C" fn readv(fd: c_int, iov: *const iovec, count: c_int) -> ss
 /// As for libc's function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn writev(fd: c_int, iov: *const iovec, count: c_int) -> ssize_t {
+    // SAFETY: as for this function.
+    if let Some(n) = unsafe { super::socket_io::writev(fd, iov, count) } {
+        return n;
+    }
     if !io_allowed("write", fd) {
         return io_denied();
     }
@@ -513,7 +529,7 @@ pub unsafe extern "C" fn getsockopt(
 /// # Safety
 ///
 /// `len` must be valid, and `out` valid for `*len` bytes of writes.
-unsafe fn write_sockaddr(
+pub(super) unsafe fn write_sockaddr(
     addr: &socket2::SockAddr,
     out: *mut sockaddr,
     len: *mut socklen_t,

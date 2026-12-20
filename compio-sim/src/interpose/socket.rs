@@ -63,7 +63,10 @@ fn simulated_new(domain: c_int, ty: c_int, protocol: c_int) -> Option<c_int> {
 /// # Safety
 ///
 /// `addr` must be null or valid for `len` bytes of reads.
-unsafe fn read_sockaddr(addr: *const sockaddr, len: socklen_t) -> std::io::Result<SockAddr> {
+pub(super) unsafe fn read_sockaddr(
+    addr: *const sockaddr,
+    len: socklen_t,
+) -> std::io::Result<SockAddr> {
     let mut storage = SockAddrStorage::zeroed();
     if len > storage.size_of() {
         return Err(std::io::Error::from_raw_os_error(libc::EINVAL));

@@ -111,6 +111,47 @@ impl World {
         }
     }
 
+    /// A blocking socket call through libc (`send`, `recv`, ...): offers `op`
+    /// to the world until it is ready. While packets are on the network the
+    /// world delivers its own events, moving virtual time to each, as the
+    /// kernel would while the thread sleeps; no task runs. `None` when the op
+    /// would still block with nothing left on the network: only another task
+    /// could unblock it, and none can run while the thread is blocked.
+    pub(crate) fn run_blocking<T>(
+        &self,
+        mut op: impl FnMut(&mut OpCx<'_>) -> Poll<io::Result<T>>,
+    ) -> Option<io::Result<T>> {
+        // As in `connect_blocking`: no driver op runs meanwhile.
+        let id = OpId::new(u64::MAX - 1);
+        let mut cx = OpCx::new(id, Waker::noop());
+        loop {
+            if let Poll::Ready(result) = op(&mut cx) {
+                return Some(result);
+            }
+            let next = {
+                let state = self.state.borrow();
+                let in_flight = state.events.values().any(|e| matches!(e, Event::Net(_)));
+                in_flight
+                    .then(|| state.events.keys().next().map(|(at, _)| *at))
+                    .flatten()
+            };
+            let Some(at) = next else {
+                SimWorld::cancel(self, id);
+                return None;
+            };
+            let now = self.shared.clock.elapsed();
+            if at > now {
+                self.shared.advance(at - now);
+            }
+            self.deliver(at.max(now));
+        }
+    }
+
+    /// Whether `h` is a socket (and not a file or directory).
+    pub(crate) fn is_socket(&self, h: SimHandle) -> bool {
+        self.state.borrow().socket(h).is_ok()
+    }
+
     /// `posix_fadvise` on `h`: counted and traced as a disk op that changes
     /// nothing. Returns 0 or an `errno`, as `posix_fadvise` does.
     pub(crate) fn advise(&self, h: SimHandle, offset: i64, len: i64, advice: i32) -> i32 {

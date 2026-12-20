@@ -3,7 +3,7 @@ resolver = "3"
 members = ["compio-sim", "compio-sim-buggify", "compio-sim-macros", "conformance", "skills/getting-started", "skills/workloads"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/mattisonchao/compio-sim"
@@ -11,9 +11,9 @@ keywords = ["simulation", "deterministic", "testing", "compio", "async"]
 categories = ["asynchronous", "development-tools::testing"]
 
 [workspace.dependencies]
-compio-sim = { path = "./compio-sim", version = "0.2.1" }
-compio-sim-macros = { path = "./compio-sim-macros", version = "0.2.1" }
-compio-sim-buggify = { path = "./compio-sim-buggify", version = "0.2.1" }
+compio-sim = { path = "./compio-sim", version = "0.2.2" }
+compio-sim-macros = { path = "./compio-sim-macros", version = "0.2.2" }
+compio-sim-buggify = { path = "./compio-sim-buggify", version = "0.2.2" }
 # compio with the simulation hooks: the interim `compio-dst` crates, compio
 # 0.19.2 plus the hooks. The library is still `compio`.
 compio = { package = "compio-dst", version = "=0.19.2-dst.1", default-features = false }

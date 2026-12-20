@@ -22,7 +22,7 @@ fn sim(seed: u64) -> Sim {
 #[test]
 fn hours_of_sleep_take_no_real_time() {
     let real = Instant::now();
-    let mut sim = Builder::new().no_time_limit().build().unwrap();
+    let mut sim = Builder::new().time_limit(None).build().unwrap();
     sim.block_on(async {
         let start = compio::time::Instant::now();
         sleep(Duration::from_secs(10 * 3600)).await;
@@ -96,7 +96,7 @@ fn same_seed_gives_same_trace() {
     let a = random_sleeps(7);
     let b = random_sleeps(7);
     assert_eq!(a, b);
-    assert_eq!(a.hash(), b.hash());
+    assert_eq!(a.digest(), b.digest());
     assert_eq!(a.first_divergence(&b), None);
     assert!(
         a.events()
@@ -110,7 +110,7 @@ fn same_seed_gives_same_trace() {
 fn different_seeds_give_different_traces() {
     let a = random_sleeps(1);
     let b = random_sleeps(2);
-    assert_ne!(a.hash(), b.hash());
+    assert_ne!(a.digest(), b.digest());
     assert!(a.first_divergence(&b).is_some());
 }
 
@@ -443,8 +443,8 @@ fn the_default_time_limit_is_an_hour_and_names_the_seed() {
 }
 
 #[test]
-fn no_time_limit_lets_time_run_past_an_hour() {
-    let mut sim = Builder::new().no_time_limit().build().unwrap();
+fn time_limit_none_lets_time_run_past_an_hour() {
+    let mut sim = Builder::new().time_limit(None).build().unwrap();
     sim.block_on(async { compio::time::sleep(Duration::from_secs(24 * 3600)).await })
         .unwrap();
     assert_eq!(sim.elapsed(), Duration::from_secs(24 * 3600));

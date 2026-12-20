@@ -93,12 +93,12 @@ let mut sim = compio_sim::Builder::new().seed(7).build()?;
 let nap = sim.enter(|| compio::time::sleep(Duration::from_secs(5)));
 sim.block_on(nap)?;
 assert_eq!(sim.elapsed(), Duration::from_secs(5));
-let hash = sim.trace().hash(); // the same for every run of seed 7
+let digest = sim.trace().digest(); // the same for every run of seed 7
 ```
 
 compio sets up some futures, such as `sleep`, when they are created, so create them inside `sim.enter(..)` or inside an `async` block passed to `block_on`. `runner::Test` lets a test configure its `Builder` and call `block_on` several times, and `runner::Config` runs such a test over a range of seeds.
 
-`block_on` returns `Error::Deadlock` when the body is pending, no task can run and no timer is pending. It returns `Error::TimeLimit`, naming the seed and the limit, once virtual time would pass `Builder::time_limit`: an hour by default, so a seed stuck in a timer loop fails instead of spinning forever. Raise the limit for a test that runs longer, or turn it off with `Builder::no_time_limit`. It returns `Error::Livelock` after 5,000,000 steps without virtual time moving, when tasks keep waking each other and never wait; `Builder::livelock_limit` changes the count or turns the check off.
+`block_on` returns `Error::Deadlock` when the body is pending, no task can run and no timer is pending. It returns `Error::TimeLimit`, naming the seed and the limit, once virtual time would pass `Builder::time_limit`: an hour by default, so a seed stuck in a timer loop fails instead of spinning forever. Raise the limit for a test that runs longer, or turn it off with `Builder::time_limit(None)`. It returns `Error::Livelock` after 5,000,000 steps without virtual time moving, when tasks keep waking each other and never wait; `Builder::livelock_limit` changes the count or turns the check off.
 
 ## Limits of 0.1
 

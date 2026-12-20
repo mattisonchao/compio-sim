@@ -30,7 +30,7 @@
 //! let writes = OpFilter::any().under("/data").kinds([DiskOp::Write]);
 //! disk.crash_at(3, CrashPoint::After, writes);
 //! store().await;
-//! if disk.crashed() {
+//! if disk.is_crashed() {
 //!     disk.restart();
 //! }
 //! # }).unwrap();
@@ -72,7 +72,7 @@ impl Disk {
 
     /// The disk of `machine`.
     #[must_use]
-    pub fn of(machine: Machine) -> Self {
+    pub fn from_machine(machine: Machine) -> Self {
         Self {
             host: Host::of(machine),
         }
@@ -143,7 +143,7 @@ impl Disk {
 
     /// Whether a `crash_at` lost power and the disk waits for a restart.
     #[must_use]
-    pub fn crashed(self) -> bool {
+    pub fn is_crashed(self) -> bool {
         self.with(|st| st.disk_mut().crashed)
     }
 
@@ -190,7 +190,8 @@ impl Disk {
     /// Limits the bytes the files of this disk may hold together; a write
     /// that would grow them past it fails with `ENOSPC`. `None` lifts the
     /// limit, the default.
-    pub fn set_capacity(self, bytes: Option<u64>) {
+    pub fn set_capacity(self, bytes: impl Into<Option<u64>>) {
+        let bytes = bytes.into();
         self.with(|st| st.disk_mut().capacity = bytes);
     }
 

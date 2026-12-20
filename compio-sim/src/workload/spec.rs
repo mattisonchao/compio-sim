@@ -185,7 +185,8 @@ pub struct TestSpec {
     pub(super) duration: Duration,
     pub(super) liveness: Duration,
     pub(super) buggify: f64,
-    pub(super) time_limit: Option<Duration>,
+    // `None` until the spec sets it, then the limit or `None` for none.
+    pub(super) time_limit: Option<Option<Duration>>,
     pub(super) configure: Option<Configure>,
 }
 
@@ -283,11 +284,12 @@ impl TestSpec {
         self
     }
 
-    /// Fails a run whose virtual time passes `limit`. By default the limit
-    /// is an hour beyond the start phase and the liveness window.
+    /// Fails a run whose virtual time passes `limit`; `None` lets it run
+    /// without limit. By default the limit is an hour beyond the start phase
+    /// and the liveness window.
     #[must_use]
-    pub fn time_limit(mut self, limit: Duration) -> Self {
-        self.time_limit = Some(limit);
+    pub fn time_limit(mut self, limit: impl Into<Option<Duration>>) -> Self {
+        self.time_limit = Some(limit.into());
         self
     }
 

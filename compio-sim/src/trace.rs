@@ -151,7 +151,7 @@ impl fmt::Display for Event {
 /// The events of a simulation, in order.
 ///
 /// Compare two traces with [`Trace::first_divergence`], or keep only the
-/// [`Trace::hash`] of a run to compare against later.
+/// [`Trace::digest`] of a run to compare against later.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Trace {
     events: Vec<Event>,
@@ -205,7 +205,7 @@ impl Trace {
     /// It is stable across platforms and releases of the same compio-sim
     /// minor version, so it can be stored and compared later.
     #[must_use]
-    pub fn hash(&self) -> u64 {
+    pub fn digest(&self) -> u64 {
         self.hash
     }
 
@@ -292,10 +292,10 @@ mod tests {
         let t = Event::Advance {
             to: Duration::from_nanos(1),
         };
-        assert_eq!(trace(&[a, b]).hash(), trace(&[a, b]).hash());
-        assert_ne!(trace(&[a, b]).hash(), trace(&[b, a]).hash());
-        assert_ne!(trace(&[a]).hash(), trace(&[t]).hash());
-        assert_ne!(trace(&[]).hash(), trace(&[a]).hash());
+        assert_eq!(trace(&[a, b]).digest(), trace(&[a, b]).digest());
+        assert_ne!(trace(&[a, b]).digest(), trace(&[b, a]).digest());
+        assert_ne!(trace(&[a]).digest(), trace(&[t]).digest());
+        assert_ne!(trace(&[]).digest(), trace(&[a]).digest());
     }
 
     #[test]

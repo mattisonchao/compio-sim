@@ -85,7 +85,7 @@ impl Workload for Clients {
     }
 
     async fn start(&mut self, cx: &WorkloadCx) -> WorkloadResult {
-        let clients = cx.knob("clients");
+        let clients = cx.knob("clients").expect("the spec declares clients");
         let this = &*self;
         let mut runs: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = (0..clients)
             .map(|id| Box::pin(this.client(cx, id + 1)) as Pin<Box<dyn Future<Output = ()>>>)
@@ -133,7 +133,9 @@ fn the_register_is_linearizable_under_faults() -> TestSpec {
         .knob("clients", 2..=4)
         .faults(
             Faults::random()
-                .with(Attrition::new().interval(Duration::from_millis(500), Duration::from_secs(5)))
+                .fault(
+                    Attrition::new().interval(Duration::from_millis(500), Duration::from_secs(5)),
+                )
                 .maybe(
                     DiskFailures::new().faults(
                         DiskFaults::new()

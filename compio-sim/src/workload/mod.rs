@@ -42,7 +42,8 @@
 //!
 //!     async fn start(&mut self, cx: &WorkloadCx) -> WorkloadResult {
 //!         while cx.is_running() {
-//!             compio::time::sleep(Duration::from_millis(cx.knob("ping_ms"))).await;
+//!             let ms = cx.knob("ping_ms").ok_or("the spec declares ping_ms")?;
+//!             compio::time::sleep(Duration::from_millis(ms)).await;
 //!         }
 //!         Ok(())
 //!     }

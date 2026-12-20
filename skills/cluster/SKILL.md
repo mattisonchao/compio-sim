@@ -66,7 +66,7 @@ With `--cfg compio_sim`, a machine has:
 
 - one IPv4 address, `10.<datacenter>.<n>.1`, and its name in DNS;
 - its own ports, loopback and Unix socket paths, shared by its processes;
-- its own disk (`compio_sim::fs::Disk::of(machine)`), which outlives its processes.
+- its own disk (`compio_sim::fs::Disk::from_machine(machine)`), which outlives its processes.
 
 A machine kill is a power loss: its sockets vanish without a FIN, so peers stay half-open until their own timeouts, and its disk loses what was not synced. The code of the test body is a host of its own, with its own disk.
 

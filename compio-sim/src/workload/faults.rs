@@ -82,7 +82,7 @@ impl Faults {
 
     /// Adds `fault`, on in every seed.
     #[must_use]
-    pub fn with(self, fault: impl Workload) -> Self {
+    pub fn fault(self, fault: impl Workload) -> Self {
         self.maybe(fault, 1.0)
     }
 
@@ -734,7 +734,7 @@ mod sim {
                     .bit_flip(FAULTS.f64() * t.bit_flip)
                     .slow(FAULTS.f64() * t.slow, t.slow_latency)
                     .cancelled_write_lands(FAULTS.f64() * t.cancelled_write_lands);
-                let disk = Disk::of(m);
+                let disk = Disk::from_machine(m);
                 disk.set_faults(faults);
                 if let Some(margin) = self.capacity_margin {
                     disk.set_capacity(Some(disk.usage() + FAULTS.below(margin + 1)));

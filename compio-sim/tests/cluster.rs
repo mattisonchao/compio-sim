@@ -177,11 +177,11 @@ fn each_machine_has_its_own_disk() {
         sleep(Duration::from_secs(1)).await;
         let read = |disk: compio_sim::fs::Disk| disk.snapshot().read("/data/x").map(<[u8]>::to_vec);
         assert_eq!(
-            read(compio_sim::fs::Disk::of(a)).as_deref(),
+            read(compio_sim::fs::Disk::from_machine(a)).as_deref(),
             Some(&b"from a"[..])
         );
         assert_eq!(
-            read(compio_sim::fs::Disk::of(b)).as_deref(),
+            read(compio_sim::fs::Disk::from_machine(b)).as_deref(),
             Some(&b"from b"[..])
         );
         // The code outside any process has a disk of its own.

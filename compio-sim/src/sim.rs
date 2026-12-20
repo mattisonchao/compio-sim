@@ -114,21 +114,13 @@ impl Builder {
     }
 
     /// Fails the simulation with [`Error::TimeLimit`] once virtual time would
-    /// pass `limit`. Defaults to an hour; [`no_time_limit`](Self::no_time_limit)
-    /// turns it off.
+    /// pass `limit`; `None` lets it run without limit. Defaults to an hour.
     ///
     /// It stops code that keeps a timer going forever, which never deadlocks
     /// but never finishes either. Raise it for a test that means to run for
-    /// longer.
-    pub fn time_limit(&mut self, limit: Duration) -> &mut Self {
-        self.time_limit = Some(limit);
-        self
-    }
-
-    /// Lets virtual time run without limit: [`Error::TimeLimit`] never fires.
-    /// A seed stuck in a timer loop then runs forever.
-    pub fn no_time_limit(&mut self) -> &mut Self {
-        self.time_limit = None;
+    /// longer. Without a limit, a seed stuck in a timer loop runs forever.
+    pub fn time_limit(&mut self, limit: impl Into<Option<Duration>>) -> &mut Self {
+        self.time_limit = limit.into();
         self
     }
 
@@ -139,8 +131,8 @@ impl Builder {
     /// A step polls the future given to [`Sim::block_on`] or a batch of
     /// runnable tasks. Tasks that keep waking each other without waiting for
     /// time or I/O never deadlock and never let time pass; this stops them.
-    pub fn livelock_limit(&mut self, steps: Option<u64>) -> &mut Self {
-        self.livelock_limit = steps;
+    pub fn livelock_limit(&mut self, steps: impl Into<Option<u64>>) -> &mut Self {
+        self.livelock_limit = steps.into();
         self
     }
 
@@ -211,8 +203,8 @@ impl Builder {
     /// [partition](crate::net::partition) completes once it heals. A refused
     /// connect fails at once either way.
     #[cfg(compio_sim)]
-    pub fn connect_timeout(&mut self, timeout: Option<Duration>) -> &mut Self {
-        self.connect_timeout = timeout;
+    pub fn connect_timeout(&mut self, timeout: impl Into<Option<Duration>>) -> &mut Self {
+        self.connect_timeout = timeout.into();
         self
     }
 
@@ -687,7 +679,7 @@ pub enum Error {
     /// Virtual time would have passed the configured limit.
     #[error(
         "seed {seed}: virtual time would pass the limit of {limit:?}; raise it with \
-         Builder::time_limit or turn it off with Builder::no_time_limit"
+         Builder::time_limit, or turn it off with Builder::time_limit(None)"
     )]
     TimeLimit {
         /// The seed of the simulation.

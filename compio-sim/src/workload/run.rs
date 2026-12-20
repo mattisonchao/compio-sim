@@ -96,17 +96,11 @@ impl WorkloadCx {
         &self.run.drawn
     }
 
-    /// The value drawn for the knob `name`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the spec did not declare it.
+    /// The value drawn for the knob `name`, or `None` if the spec did not
+    /// declare it.
     #[must_use]
-    pub fn knob(&self, name: &str) -> u64 {
-        match self.run.drawn.knobs.get(name) {
-            Some(v) => *v,
-            None => panic!("compio-sim: the test spec has no knob {name:?}"),
-        }
+    pub fn knob(&self, name: &str) -> Option<u64> {
+        self.run.drawn.knobs.get(name).copied()
     }
 
     /// The classes of the cluster, in the order the spec added them.
@@ -172,7 +166,7 @@ impl WorkloadCx {
 
     /// Whether fault workloads are injecting faults: the start phase.
     #[must_use]
-    pub fn faults_active(&self) -> bool {
+    pub fn is_injecting_faults(&self) -> bool {
         self.phase() == Phase::Start
     }
 
@@ -201,9 +195,9 @@ pub struct SpecTest<F>(pub F);
 impl<F: Fn() -> TestSpec> Test for SpecTest<F> {
     fn configure(&self, builder: &mut Builder) {
         let spec = (self.0)();
-        let limit = spec
-            .time_limit
-            .unwrap_or(spec.duration + spec.liveness + Duration::from_secs(3600));
+        let limit = spec.time_limit.unwrap_or(Some(
+            spec.duration + spec.liveness + Duration::from_secs(3600),
+        ));
         builder.time_limit(limit);
         if let Some(configure) = &spec.configure {
             configure(builder);
@@ -424,7 +418,7 @@ pub(super) fn quiesce(run: &Run) {
     {
         crate::net::heal_all();
         for (_, _, m) in &run.members {
-            let disk = crate::fs::Disk::of(*m);
+            let disk = crate::fs::Disk::from_machine(*m);
             disk.set_faults(crate::fs::DiskFaults::new());
             disk.set_capacity(None);
         }

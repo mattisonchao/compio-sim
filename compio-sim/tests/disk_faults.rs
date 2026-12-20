@@ -163,7 +163,7 @@ fn a_write_cancelled_by_a_kill_from_outside_lands_on_its_machine() {
         sim.block_on(async move {
             let dc = compio_sim::machine::add_datacenter();
             let m = compio_sim::machine::add("m", dc);
-            let disk = Disk::of(m);
+            let disk = Disk::from_machine(m);
             disk.set_faults(
                 DiskFaults::new()
                     .cancelled_write_lands(p)

@@ -37,13 +37,13 @@ impl Workload for Recorder {
 
     async fn setup(&mut self, cx: &WorkloadCx) -> WorkloadResult {
         self.log.borrow_mut().push(format!("{:?}", cx.phase()));
-        assert!(!cx.faults_active());
+        assert!(!cx.is_injecting_faults());
         Ok(())
     }
 
     async fn start(&mut self, cx: &WorkloadCx) -> WorkloadResult {
         self.log.borrow_mut().push(format!("{:?}", cx.phase()));
-        assert!(cx.faults_active() && cx.is_running());
+        assert!(cx.is_injecting_faults() && cx.is_running());
         // Runs past the duration: it is cut off.
         sleep(cx.duration() * 2).await;
         unreachable!("the start phase ends with its duration");
@@ -105,10 +105,10 @@ impl Workload for Shape {
         assert_eq!(cx.processes("proxy").len(), 1);
         assert_eq!(cx.machines("server").len(), servers.len());
         assert_eq!(cx.class_of(servers[0]).as_deref(), Some("server"));
-        assert!((100..=200).contains(&cx.knob("timeout_ms")));
+        assert!((100..=200).contains(&cx.knob("timeout_ms").unwrap()));
         assert_eq!(
             compio_sim::workload::knob("timeout_ms"),
-            Some(cx.knob("timeout_ms"))
+            cx.knob("timeout_ms")
         );
         self.seen
             .borrow_mut()
@@ -237,7 +237,7 @@ fn attrition_spec() -> TestSpec {
         )
         .workload(Quorum)
         .faults(
-            Faults::none().with(
+            Faults::none().fault(
                 Attrition::new()
                     .interval(Duration::from_millis(100), Duration::from_secs(1))
                     .datacenters(false),
@@ -325,7 +325,7 @@ fn attrition_never_kills_testers() {
                 )
                 .workload(TestersLive)
                 .faults(
-                    Faults::none().with(
+                    Faults::none().fault(
                         Attrition::new()
                             .interval(Duration::from_millis(50), Duration::from_millis(200)),
                     ),

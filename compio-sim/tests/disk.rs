@@ -218,13 +218,13 @@ fn crash_at_loses_power_and_waits_for_restart() {
         file.write_all_at(b"SYNCED".to_vec(), 0).await.unwrap();
         let err = file.sync_all().await.unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::EIO));
-        assert!(disk.crashed());
+        assert!(disk.is_crashed());
         assert_eq!(
             File::open("/data/f").await.unwrap_err().raw_os_error(),
             Some(libc::EIO)
         );
         disk.restart();
-        assert!(!disk.crashed());
+        assert!(!disk.is_crashed());
         let err = file.sync_all().await.unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::EBADF));
         let data = read("/data/f").await;
@@ -378,7 +378,7 @@ fn a_stopped_process_leaves_its_files_readable_in_the_disk_image() {
     sim.block_on(async {
         let dc = compio_sim::machine::add_datacenter();
         let m = compio_sim::machine::add("replica", dc);
-        let disk = Disk::of(m);
+        let disk = Disk::from_machine(m);
         disk.create_dir_all("/data").unwrap();
         let replica = compio_sim::process::spawn_on(m, "replica", || async {
             let mut file = open_rw("/data/log").await;

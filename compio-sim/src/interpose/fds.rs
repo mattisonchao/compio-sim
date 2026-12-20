@@ -85,14 +85,34 @@ pub(super) fn io_allowed(call: &'static str, fd: c_int) -> bool {
 pub unsafe extern "C" fn close(fd: c_int) -> c_int {
     // A simulated socket's address goes before close returns, as Linux's
     // does; the driver reports the rest of the close when it next runs.
-    let _ = simulated_socket(fd, |world, h| {
-        world.release_on_close(h);
-        Ok(())
-    });
+    if may_be_placeholder(fd) {
+        let _ = simulated_socket(fd, |world, h| {
+            world.release_on_close(h);
+            Ok(())
+        });
+    }
     forget(fd);
     let real = real!(c"close" as unsafe extern "C" fn(c_int) -> c_int);
     // SAFETY: forwarded unchanged.
     unsafe { real(fd) }
+}
+
+/// Whether `fd` may be a placeholder of the simulation driver, which is the
+/// read end of a pipe and so open read-only.
+///
+/// The driver closes fds of its own while it holds its fd table: the write
+/// ends that keep each placeholder's pipe alive, dropped as it reaps a closed
+/// placeholder. Looking such an fd up in the table from this hook would
+/// borrow the table again. A write end is open write-only, so it is told
+/// apart here with no lookup; so is any fd that is not open at all.
+fn may_be_placeholder(fd: c_int) -> bool {
+    if fd <= 2 {
+        return false;
+    }
+    let real = real!(c"fcntl" as unsafe extern "C" fn(c_int, c_int, ...) -> c_int);
+    // SAFETY: `F_GETFL` takes no argument and only reads the fd's flags.
+    let flags = unsafe { real(fd, libc::F_GETFL) };
+    flags >= 0 && flags & libc::O_ACCMODE == libc::O_RDONLY
 }
 
 fn io_denied() -> ssize_t {

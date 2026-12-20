@@ -3,6 +3,33 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.3.2
+
+### Fixed
+
+- Stopping a server whose accept was in flight now frees its address before
+  another task runs, as close(2) does. A cancelled op kept its fd until its
+  driver next polled, and the run loop polled drivers only once no task was
+  ready, so a synchronous bind right after the stop failed with AddrInUse.
+  The run loop now polls the driver right after a tick that cancelled an op,
+  as compio's own `block_on` polls after each tick (#28).
+- The interposed `close` no longer panics (caught, but printed by the panic
+  hook) when the simulation driver closes its own fds while it reaps dropped
+  sockets or reuses an fd number (#30, #31).
+
+### Changed
+
+- Runs that cancel an op may interleave differently from 0.3.1, since the
+  driver is now polled right after the tick that cancelled it (#28). Runs
+  without a cancel replay as before.
+
+### Tests
+
+- Stopping an adopted listener's server with an accept in flight and
+  binding its address again at once, 100 times with no time passing (#28).
+- Reaping dropped sockets and reusing fd numbers never panics in the close
+  hook (#30, #31).
+
 ## 0.3.1
 
 ### Fixed

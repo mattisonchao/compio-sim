@@ -139,11 +139,11 @@ impl Config {
     }
 
     /// Reads the configuration from variables named after `prefix`, for a
-    /// project that names its own. With the prefix `OXIA_SIM` it reads
-    /// `OXIA_SIM_SEED`, `OXIA_SIM_SEEDS`, `OXIA_SIM_FIRST_SEED`,
-    /// `OXIA_SIM_CHECK_DETERMINISM` and `OXIA_SIM_COVERAGE`, with the meanings
+    /// project that names its own. With the prefix `MYAPP_SIM` it reads
+    /// `MYAPP_SIM_SEED`, `MYAPP_SIM_SEEDS`, `MYAPP_SIM_FIRST_SEED`,
+    /// `MYAPP_SIM_CHECK_DETERMINISM` and `MYAPP_SIM_COVERAGE`, with the meanings
     /// [`Config::from_env`] gives the `COMPIO_SIM_` ones, and a failed seed
-    /// prints `replay with OXIA_SIM_SEED=<seed> cargo test <name>`.
+    /// prints `replay with MYAPP_SIM_SEED=<seed> cargo test <name>`.
     ///
     /// [`Config::from_env`] is `from_env_with_prefix("COMPIO_SIM")`.
     ///
@@ -494,23 +494,23 @@ mod tests {
     #[test]
     fn a_prefix_names_the_variables() {
         let config = Config::from_lookup(
-            "OXIA_SIM",
+            "MYAPP_SIM",
             lookup(&[
-                ("OXIA_SIM_SEEDS", "10"),
-                ("OXIA_SIM_FIRST_SEED", "5"),
-                ("OXIA_SIM_CHECK_DETERMINISM", "1"),
-                ("OXIA_SIM_COVERAGE", "true"),
+                ("MYAPP_SIM_SEEDS", "10"),
+                ("MYAPP_SIM_FIRST_SEED", "5"),
+                ("MYAPP_SIM_CHECK_DETERMINISM", "1"),
+                ("MYAPP_SIM_COVERAGE", "true"),
                 ("COMPIO_SIM_SEEDS", "99"),
             ]),
         );
         assert_eq!(config.seeds, 5..15);
         assert!(config.check_determinism && config.check_coverage);
-        assert_eq!(config.env_prefix, "OXIA_SIM");
+        assert_eq!(config.env_prefix, "MYAPP_SIM");
     }
 
     #[test]
     fn the_default_prefix_matches_from_env_defaults() {
-        let config = Config::from_lookup(DEFAULT_ENV_PREFIX, lookup(&[("OXIA_SIM_SEED", "7")]));
+        let config = Config::from_lookup(DEFAULT_ENV_PREFIX, lookup(&[("MYAPP_SIM_SEED", "7")]));
         assert_eq!(config, Config::default());
         let config = Config::from_lookup(
             DEFAULT_ENV_PREFIX,
@@ -525,11 +525,11 @@ mod tests {
 
     #[test]
     fn a_prefixed_seed_runs_alone_and_replays_with_the_prefix() {
-        let config = Config::from_lookup("OXIA_SIM", lookup(&[("OXIA_SIM_SEED", "7")]));
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_SEED", "7")]));
         let (seeds, message) = failing_run(&config);
         assert_eq!(seeds, [7]);
         assert!(
-            message.ends_with("\nreplay with OXIA_SIM_SEED=7 cargo test fails"),
+            message.ends_with("\nreplay with MYAPP_SIM_SEED=7 cargo test fails"),
             "unexpected message: {message}"
         );
     }
@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn a_custom_hint_replaces_the_line() {
-        let config = Config::from_lookup("OXIA_SIM", lookup(&[("OXIA_SIM_SEED", "7")]))
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_SEED", "7")]))
             .replay_hint(|seed, test| format!("run: just sim-replay {seed} {test}"));
         let (_, message) = failing_run(&config);
         assert!(
@@ -561,16 +561,16 @@ mod tests {
 
     #[test]
     fn the_determinism_hint_turns_the_check_on() {
-        let config = Config::from_lookup("OXIA_SIM", lookup(&[]));
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[]));
         assert_eq!(
             config.replay_line(4, "t", Determinism::Failed),
-            "replay with OXIA_SIM_SEED=4 OXIA_SIM_CHECK_DETERMINISM=1 cargo test t"
+            "replay with MYAPP_SIM_SEED=4 MYAPP_SIM_CHECK_DETERMINISM=1 cargo test t"
         );
     }
 
     #[test]
-    #[should_panic(expected = "OXIA_SIM_SEEDS=\"many\" is not a number")]
+    #[should_panic(expected = "MYAPP_SIM_SEEDS=\"many\" is not a number")]
     fn a_bad_number_names_the_prefixed_variable() {
-        let _ = Config::from_lookup("OXIA_SIM", lookup(&[("OXIA_SIM_SEEDS", "many")]));
+        let _ = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_SEEDS", "many")]));
     }
 }

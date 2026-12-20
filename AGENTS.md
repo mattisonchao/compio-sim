@@ -21,6 +21,7 @@ Prefer the recipes to raw cargo commands, so that local runs and CI use the same
 ## Code
 
 - **All code is original.** Don't copy or translate code, comments or tests from other simulators or test frameworks, or from any other project. Reading documentation and observing behaviour is fine. Don't add third-party license headers.
+- **compio-sim is generic:** no names of the projects that use it in code, docs or tests.
 - **Everything nondeterministic goes through the simulator.** Time comes from the virtual clock, and every random choice is drawn from the simulation's one generator (`compio_sim::rand`), so it ends up in the trace. Never call `std::time::Instant::now`, `SystemTime`, thread RNGs or hash-map iteration order where the result can affect what runs next.
 - **Same seed, same run.** Every change keeps `COMPIO_SIM_CHECK_DETERMINISM=1` passing. A new source of choices records an `Event` in the trace.
 - **Errors** are defined with `thiserror`.
@@ -29,7 +30,7 @@ Prefer the recipes to raw cargo commands, so that local runs and CI use the same
 
 ## Style
 
-We follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) on top of rustfmt and clippy, with the same API conventions as grpc-compio. `just style` checks what tools can check: clippy's style lints on both backends, the accessor names and module files (`style/audit.sh`) and, with a nightly toolchain, the import granularity in `style/rustfmt.toml`. It runs as part of `just check`.
+We follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) on top of rustfmt and clippy, with the API conventions in [style/api.md](style/api.md). `just style` checks what tools can check: clippy's style lints on both backends, the accessor names and module files (`style/audit.sh`) and, with a nightly toolchain, the import granularity in `style/rustfmt.toml`. It runs as part of `just check`.
 
 The rules in brief:
 - **Imports:** one module per `use` line, with no `::` inside `{}`. No glob imports, except `use super::*` in a test module and `use Enum::*` inside a function about that enum.

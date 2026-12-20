@@ -1,6 +1,6 @@
 # API conventions
 
-The shape of compio-sim's public API. These rules sit on top of [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) and the [Rust API guidelines](https://rust-lang.github.io/api-guidelines/naming.html), and match the conventions grpc-compio uses, so code that drives both reads the same.
+The shape of compio-sim's public API. These rules sit on top of [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) and the [Rust API guidelines](https://rust-lang.github.io/api-guidelines/naming.html). They hold for every public item, so the whole API reads the same.
 
 ## Module files
 

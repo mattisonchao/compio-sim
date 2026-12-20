@@ -88,10 +88,10 @@ A project with its own variable names reads them with `Config::from_env_with_pre
 ```rust
 use compio_sim::runner::Config;
 
-// Reads OXIA_SIM_SEED, OXIA_SIM_SEEDS, OXIA_SIM_FIRST_SEED,
-// OXIA_SIM_CHECK_DETERMINISM and OXIA_SIM_COVERAGE, and prints
-// `replay with OXIA_SIM_SEED=7 cargo test <name>` when seed 7 fails.
-let config = Config::from_env_with_prefix("OXIA_SIM");
+// Reads MYAPP_SIM_SEED, MYAPP_SIM_SEEDS, MYAPP_SIM_FIRST_SEED,
+// MYAPP_SIM_CHECK_DETERMINISM and MYAPP_SIM_COVERAGE, and prints
+// `replay with MYAPP_SIM_SEED=7 cargo test <name>` when seed 7 fails.
+let config = Config::from_env_with_prefix("MYAPP_SIM");
 
 // Or print a line of your own.
 let config = config.replay_hint(|seed, test| format!("replay with just sim-replay {seed} {test}"));

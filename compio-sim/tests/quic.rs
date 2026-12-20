@@ -342,7 +342,7 @@ async fn http3_request() {
 
 /// The server answers an HTTP/3 request before the request ends: the client
 /// sends one message and waits for the response headers without finishing its
-/// side, as a bidirectional gRPC call does.
+/// side, as a bidirectional streaming request does.
 #[compio_sim::test]
 async fn http3_response_before_request_ends() {
     use compio::bytes::Buf;

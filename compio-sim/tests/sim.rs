@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use compio::time::{sleep, timeout};
-use compio_sim::{Builder, Error, Escapes, Event, Sim, runner};
+use compio_sim::{Builder, Error, Escapes, Event, LivelockCause, Sim, runner};
 
 fn sim(seed: u64) -> Sim {
     Builder::new().seed(seed).build().unwrap()
@@ -269,7 +269,10 @@ fn runner_runs_each_seed() {
         .run("runner_runs_each_seed", move || async move {
             seen_ref.lock().unwrap().push(compio_sim::seed().unwrap());
         });
-    assert_eq!(seen.into_inner().unwrap(), [5, 6, 7]);
+    // Seeds may run at once, in any order.
+    let mut seen = seen.into_inner().unwrap();
+    seen.sort_unstable();
+    assert_eq!(seen, [5, 6, 7]);
 }
 
 #[test]
@@ -371,7 +374,8 @@ fn spinning_without_time_is_a_livelock() {
         err,
         Error::Livelock {
             steps: 10_000,
-            elapsed: Duration::ZERO
+            elapsed: Duration::ZERO,
+            cause: LivelockCause::Steps,
         }
     );
 

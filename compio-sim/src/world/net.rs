@@ -112,6 +112,9 @@ enum SocketState {
     Listening {
         queue: VecDeque<(SimHandle, Addr)>,
         waker: Option<Waker>,
+        // The accept op waiting on the queue, if any, so that its cancel can
+        // find it.
+        accept: Option<OpId>,
     },
     Connecting {
         op: OpId,
@@ -136,6 +139,9 @@ struct Stream {
     reset_reported: bool,
     read_shut: bool,
     write_shut: bool,
+    // This side sent its FIN before the peer's arrived: it closes first,
+    // and goes to TIME_WAIT.
+    fin_first: bool,
     // Bytes sent that the peer has not read yet: on their way or in its
     // inbox. They fill this socket's send buffer and the peer's receive
     // buffer; a write waits while both are full.
@@ -275,6 +281,23 @@ impl Socket {
             .is_some_and(|v| v.iter().any(|b| *b != 0))
     }
 
+    /// Whether `SO_REUSEADDR` is set: a TCP socket may bind over connections
+    /// that hold its address, if they set it too.
+    fn reuse_addr(&self) -> bool {
+        self.options
+            .get(&(libc::SOL_SOCKET, libc::SO_REUSEADDR))
+            .is_some_and(|v| v.iter().any(|b| *b != 0))
+    }
+
+    /// Whether `SO_LINGER` is on with a zero timeout: close aborts the
+    /// connection with a RST.
+    fn lingers_zero(&self) -> bool {
+        let int = |v: &[u8]| i32::from_ne_bytes(v.try_into().expect("four bytes"));
+        self.options
+            .get(&(libc::SOL_SOCKET, libc::SO_LINGER))
+            .is_some_and(|v| v.len() >= 8 && int(&v[..4]) != 0 && int(&v[4..8]) == 0)
+    }
+
     pub(crate) fn setsockopt(&mut self, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
         if (level, name) == (libc::SOL_UDP, libc::UDP_GRO)
             || (level, name) == (libc::SOL_UDP, libc::UDP_SEGMENT)
@@ -304,7 +327,11 @@ impl Socket {
             (libc::IPPROTO_IPV6, libc::IPV6_V6ONLY) if self.local.is_some() => {
                 return Err(errno(libc::EINVAL));
             }
-            // TODO(model): linger is stored but does not change behaviour yet.
+            // `struct linger`: `l_onoff`, then `l_linger`.
+            (libc::SOL_SOCKET, libc::SO_LINGER) => match value.get(..8) {
+                Some(linger) => linger.to_vec(),
+                None => return Err(errno(libc::EINVAL)),
+            },
             _ => value.to_vec(),
         };
         self.options.insert((level, name), value);
@@ -490,6 +517,9 @@ pub(crate) struct Net {
     connect_timeouts: BTreeMap<SimHandle, (Duration, u64)>,
     // The queued keep-alive event of each socket that has one.
     keepalives: BTreeMap<SimHandle, (Duration, u64)>,
+    // TCP connections closed by the side that closed first, which hold
+    // their address until they leave TIME_WAIT.
+    time_wait: Vec<TimeWait>,
     // The machines that are powered off: they answer nothing.
     pub(crate) down: BTreeSet<Host>,
     // A running hash of every datagram sent on the network, in order.
@@ -586,7 +616,10 @@ impl Net {
             let next = self.next_port.entry(host).or_default();
             let port = EPHEMERAL_PORTS.start() + *next % span;
             *next = next.wrapping_add(1);
-            if !self.in_use(kind, host, &Addr::Inet(SocketAddr::new(ip, port)), dual) {
+            let addr = SocketAddr::new(ip, port);
+            if !self.in_use(kind, host, &Addr::Inet(addr), dual)
+                && !(kind == Kind::Stream && self.in_time_wait(host, addr, dual))
+            {
                 return Ok(port);
             }
         }
@@ -600,17 +633,38 @@ impl Net {
         match addr {
             Addr::Inet(a) => self.bound.iter().any(|((k, o, b), h)| {
                 let Addr::Inet(b) = b else { return false };
-                let clash = if b.is_ipv4() == a.is_ipv4() {
-                    b.ip() == a.ip() || b.ip().is_unspecified() || a.ip().is_unspecified()
-                } else if a.is_ipv4() {
-                    self.dual_stack.contains(h)
-                } else {
-                    dual
-                };
-                *k == kind && *o == host && b.port() == a.port() && clash
+                *k == kind && *o == host && overlaps(*a, dual, *b, self.dual_stack.contains(h))
             }),
             Addr::Unix(_) => self.bound.contains_key(&(kind, host, addr.clone())),
         }
+    }
+
+    /// Whether a TCP connection of `host` in TIME_WAIT holds an address that
+    /// clashes with `addr`.
+    fn in_time_wait(&self, host: Host, addr: SocketAddr, dual: bool) -> bool {
+        self.time_wait
+            .iter()
+            .any(|t| t.host == host && overlaps(addr, dual, t.addr, t.dual))
+    }
+
+    /// Drops the TIME_WAIT entries that ended by `now`.
+    fn expire_time_wait(&mut self, now: Duration) {
+        self.time_wait.retain(|t| t.until > now);
+    }
+
+    /// The host of `conn`, a socket closed first whose connection still
+    /// holds its address, so that the peer's packets to it cross the same
+    /// links as before.
+    fn closing_host(&self, conn: SimHandle) -> Option<Host> {
+        self.time_wait
+            .iter()
+            .find(|t| t.conn == conn)
+            .map(|t| t.host)
+    }
+
+    /// `host` lost power: its connections in TIME_WAIT are gone.
+    pub(crate) fn forget_time_wait(&mut self, host: Host) {
+        self.time_wait.retain(|t| t.host != host);
     }
 
     /// The socket of `kind` bound to receive at `addr`.
@@ -708,6 +762,79 @@ impl Net {
     }
 }
 
+/// Whether addresses `a` and `b` clash on one host: the same port, and the
+/// same address or a wildcard and a specific address of its family. A
+/// dual-stack `[::]` (`a_dual`, `b_dual`) clashes with every IPv4 address on
+/// its port too.
+fn overlaps(a: SocketAddr, a_dual: bool, b: SocketAddr, b_dual: bool) -> bool {
+    let clash = if b.is_ipv4() == a.is_ipv4() {
+        b.ip() == a.ip() || b.ip().is_unspecified() || a.ip().is_unspecified()
+    } else if a.is_ipv4() {
+        b_dual
+    } else {
+        a_dual
+    };
+    b.port() == a.port() && clash
+}
+
+/// A TCP connection closed by the side that closed first. It holds its
+/// address in FIN_WAIT until the peer's FIN arrives, at most
+/// [`FIN_WAIT_TIMEOUT`], and then in TIME_WAIT for the configured time.
+struct TimeWait {
+    // The closed socket, which the peer's packets are still addressed to.
+    conn: SimHandle,
+    host: Host,
+    addr: SocketAddr,
+    // The socket was a dual-stack `[::]`.
+    dual: bool,
+    reuse_addr: bool,
+    reuse_port: bool,
+    // The peer's FIN arrived: the connection is in TIME_WAIT proper.
+    fin_received: bool,
+    until: Duration,
+}
+
+/// How long a connection closed first waits for the peer's FIN before it
+/// lets its address go: Linux's `tcp_fin_timeout` default for an orphaned
+/// FIN_WAIT_2.
+const FIN_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Whether a connection holds the TCP address `addr` of `host` against
+/// socket `h`: an open connection (accepted, or connected), or one in
+/// TIME_WAIT. As in Linux, `SO_REUSEADDR` on both sockets lets `h` bind over
+/// it, and so does `SO_REUSEPORT` on both. Listeners and other bound
+/// sockets are [`Net::in_use`]'s.
+fn held(st: &State, h: SimHandle, host: Host, addr: SocketAddr, dual: bool) -> io::Result<bool> {
+    let socket = st.socket(h)?;
+    let (reuse_addr, reuse_port) = (socket.reuse_addr(), socket.reuse_port());
+    let shares = |holder_addr: bool, holder_port: bool| {
+        (reuse_addr && holder_addr) || (reuse_port && holder_port)
+    };
+    let open = st.objects.iter().any(|(other, object)| {
+        let Object::Socket(s) = object else {
+            return false;
+        };
+        let (Some(Addr::Inet(local)), SocketState::Stream(stream)) = (&s.local, &s.state) else {
+            return false;
+        };
+        // A reset or timed-out connection has let its port go.
+        *other != h
+            && s.host == host
+            && s.kind == Kind::Stream
+            && !stream.reset
+            && !stream.timed_out
+            && overlaps(addr, dual, *local, st.net.dual_stack.contains(other))
+            && !shares(s.reuse_addr(), s.reuse_port())
+    });
+    Ok(open
+        || st.net.time_wait.iter().any(|t| {
+            t.host == host
+                && t.until > st.now
+                && overlaps(addr, dual, t.addr, t.dual)
+                && !shares(t.reuse_addr, t.reuse_port)
+        }))
+}
+
 /// The source address peers see for a socket of `host` bound to `local` (or
 /// not bound) sending to `dest`.
 fn source_ip(net: &Net, host: Host, local: Option<&Addr>, dest: &SocketAddr) -> IpAddr {
@@ -722,9 +849,20 @@ fn source_ip(net: &Net, host: Host, local: Option<&Addr>, dest: &SocketAddr) -> 
 }
 
 pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
+    let mapped = addr
+        .as_socket_ipv6()
+        .is_some_and(|a| a.ip().to_ipv4_mapped().is_some());
     let addr = Addr::from_sock(addr)?;
     let socket = st.socket(h)?;
     if socket.local.is_some() {
+        return Err(errno(libc::EINVAL));
+    }
+    // An IPv6-only socket has no IPv4 side to bind an IPv4-mapped address
+    // to.
+    if mapped
+        && socket.family == libc::AF_INET6
+        && socket.int_option((libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)) != 0
+    {
         return Err(errno(libc::EINVAL));
     }
     let (kind, host) = (socket.kind, socket.host);
@@ -735,6 +873,10 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
                 return Err(errno(libc::EADDRNOTAVAIL));
             }
             let dual = a.ip().is_unspecified() && a.is_ipv6() && st.socket(h)?.dual_stack();
+            st.net.expire_time_wait(st.now);
+            if kind == Kind::Stream && a.port() != 0 && held(st, h, host, a, dual)? {
+                return Err(errno(libc::EADDRINUSE));
+            }
             if a.port() == 0 {
                 a.set_port(st.net.ephemeral_port(kind, host, a.ip(), dual)?);
                 st.net.picked_port.insert(h);
@@ -799,6 +941,7 @@ fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io::Result<()>
         },
     };
     let dual = ip.is_unspecified() && ip.is_ipv6() && socket.dual_stack();
+    st.net.expire_time_wait(st.now);
     let port = st.net.ephemeral_port(kind, host, ip, dual)?;
     st.net.picked_port.insert(h);
     if dual {
@@ -825,6 +968,7 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
     socket.state = SocketState::Listening {
         queue: VecDeque::new(),
         waker: None,
+        accept: None,
     };
     if !st.net.is_member(h) {
         st.net.listeners.insert((host, local), h);
@@ -838,16 +982,23 @@ pub(crate) fn accept(
     h: SimHandle,
 ) -> Poll<io::Result<(SimHandle, SockAddr)>> {
     let socket = st.socket_mut(h)?;
-    let SocketState::Listening { queue, waker } = &mut socket.state else {
+    let SocketState::Listening {
+        queue,
+        waker,
+        accept,
+    } = &mut socket.state
+    else {
         return Poll::Ready(Err(errno(libc::EINVAL)));
     };
     match queue.pop_front() {
         Some((conn, from)) => {
+            *accept = None;
             let name = st.socket(h)?.name(&from);
             Poll::Ready(Ok((conn, name)))
         }
         None => {
             *waker = Some(cx.waker().clone());
+            *accept = Some(cx.id());
             Poll::Pending
         }
     }
@@ -977,6 +1128,63 @@ pub(crate) fn cancel(st: &mut State, op: OpId) {
             result: Some(errno(libc::ECONNABORTED)),
         };
         clear_connect_timeout(st, h);
+    }
+    cancel_accept(st, op);
+}
+
+/// A cancelled accept may still take a connection, as on io_uring when one
+/// arrives just as the op is cancelled: the driver then closes it, and the
+/// client sees it close. With the probability of
+/// [`Builder::cancelled_accept_lands`](crate::Builder::cancelled_accept_lands),
+/// the head of the queue is taken and closed. Draws only when the queue
+/// holds a connection and the fault is on.
+fn cancel_accept(st: &mut State, op: OpId) {
+    let listener = st.objects.iter_mut().find_map(|(h, o)| match o {
+        Object::Socket(Socket {
+            state:
+                SocketState::Listening {
+                    queue,
+                    waker,
+                    accept,
+                },
+            ..
+        }) if *accept == Some(op) => {
+            *accept = None;
+            *waker = None;
+            Some((*h, !queue.is_empty()))
+        }
+        _ => None,
+    });
+    let Some((h, queued)) = listener else {
+        return;
+    };
+    let p = st
+        .net
+        .faults
+        .cancelled_accept_lands
+        .unwrap_or(st.config.cancelled_accept_lands);
+    if !queued || !st.chance(RandomStream::Net, p) {
+        return;
+    }
+    let taken = match st.socket_mut(h) {
+        Ok(Socket {
+            state: SocketState::Listening { queue, .. },
+            ..
+        }) => queue.pop_front(),
+        _ => None,
+    };
+    if let Some((conn, _)) = taken {
+        st.close_object(conn, true);
+    }
+}
+
+/// A connect of `h` that was abandoned leaves the socket idle, as a failed
+/// connect does, so that it can try again.
+pub(crate) fn reset_aborted(st: &mut State, h: SimHandle) {
+    if let Ok(socket) = st.socket_mut(h)
+        && matches!(socket.state, SocketState::Connecting { .. })
+    {
+        socket.state = SocketState::Idle;
     }
 }
 
@@ -1232,6 +1440,7 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
     }
     if matches!(how, Shutdown::Write | Shutdown::Both) && !stream.write_shut {
         stream.write_shut = true;
+        stream.fin_first = !stream.eof;
         if let Some(peer) = stream.peer {
             transmit(
                 st,
@@ -1267,6 +1476,11 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
     clear_connect_timeout(st, h);
     clear_keepalive(st, h);
     let unix = socket.is_unix();
+    // `SO_LINGER` with a zero timeout aborts: a RST, and no TIME_WAIT.
+    let abort = socket.lingers_zero();
+    if !abort {
+        enter_time_wait(st, h, &socket);
+    }
     if let Some(local) = &socket.local {
         st.net.unbind(socket.kind, socket.host, local, h);
     }
@@ -1280,9 +1494,83 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
                 }
             }
         }
-        state @ SocketState::Stream(_) => close_stream(st, socket.host, unix, state, false),
+        state @ SocketState::Stream(_) => close_stream(st, socket.host, unix, state, abort),
         _ => {}
     }
+}
+
+/// Socket `h` is closing: when it closes a TCP connection first, with a FIN
+/// rather than a RST, its address stays held: in FIN_WAIT until the peer's
+/// FIN arrives ([`peer_fin_after_close`]), then in TIME_WAIT for the
+/// configured time. A FIN that arrived before the close starts TIME_WAIT
+/// now.
+fn enter_time_wait(st: &mut State, h: SimHandle, socket: &Socket) {
+    let Some(duration) = st.config.time_wait else {
+        return;
+    };
+    let (Some(Addr::Inet(addr)), SocketState::Stream(stream)) = (&socket.local, &socket.state)
+    else {
+        return;
+    };
+    let first = if stream.write_shut {
+        stream.fin_first
+    } else {
+        !stream.eof
+    };
+    // Unread data turns the close into a RST.
+    let fin = stream.inbox.is_empty() && !stream.reset && !stream.timed_out;
+    if socket.kind != Kind::Stream || stream.peer.is_none() || !first || !fin {
+        return;
+    }
+    st.net.expire_time_wait(st.now);
+    st.net.time_wait.push(TimeWait {
+        host: socket.host,
+        addr: *addr,
+        dual: st.net.dual_stack.contains(&h),
+        reuse_addr: socket.reuse_addr(),
+        reuse_port: socket.reuse_port(),
+        conn: h,
+        fin_received: stream.eof,
+        until: st.now
+            + if stream.eof {
+                duration
+            } else {
+                FIN_WAIT_TIMEOUT
+            },
+    });
+}
+
+/// The peer's FIN reached `conn`, a socket that closed first: its
+/// connection leaves FIN_WAIT for TIME_WAIT, which starts now.
+fn peer_fin_after_close(st: &mut State, conn: SimHandle) {
+    let (now, duration) = (st.now, st.config.time_wait);
+    if let Some(t) = st
+        .net
+        .time_wait
+        .iter_mut()
+        .find(|t| t.conn == conn && !t.fin_received && t.until > now)
+        && let Some(duration) = duration
+    {
+        t.fin_received = true;
+        t.until = now + duration;
+    }
+}
+
+/// What reached a socket after it closed first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Late {
+    Reset,
+    Data,
+}
+
+/// A RST or data reached `conn`, a socket that closed first. As in Linux,
+/// a RST ends its connection in FIN_WAIT or TIME_WAIT (`tcp_rfc1337` is off
+/// by default), and data ends it in FIN_WAIT, where nothing more can be
+/// read: its address is free.
+fn abort_after_close(st: &mut State, conn: SimHandle, late: Late) {
+    st.net
+        .time_wait
+        .retain(|t| t.conn != conn || (t.fin_received && late == Late::Data));
 }
 
 fn close_stream(st: &mut State, src: Host, unix: bool, state: SocketState, force_reset: bool) {
@@ -1614,7 +1902,11 @@ fn dest_host(st: &State, packet: &Packet) -> Option<Host> {
         Packet::SynAck { client: to, .. }
         | Packet::Data { to, .. }
         | Packet::Fin { to, .. }
-        | Packet::Rst { to } => st.socket(*to).ok().map(|s| s.host),
+        | Packet::Rst { to } => st
+            .socket(*to)
+            .ok()
+            .map(|s| s.host)
+            .or_else(|| st.net.closing_host(*to)),
     }
 }
 
@@ -1730,6 +2022,7 @@ pub(crate) struct Faults {
     pub(crate) udp_loss: Option<f64>,
     udp_duplicate: f64,
     udp_reorder: f64,
+    pub(crate) cancelled_accept_lands: Option<f64>,
 }
 
 /// Every link from a host of `a` to a different host of `b`.
@@ -1771,6 +2064,7 @@ pub(crate) fn heal_all(st: &mut State) {
     faults.udp_loss = None;
     faults.udp_duplicate = 0.0;
     faults.udp_reorder = 0.0;
+    faults.cancelled_accept_lands = None;
     release(st, None);
 }
 
@@ -2025,7 +2319,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     st.inherit_owner(conn, l);
                     arm_keepalive(st, conn);
                     if let Ok(Socket {
-                        state: SocketState::Listening { queue, waker },
+                        state: SocketState::Listening { queue, waker, .. },
                         ..
                     }) = st.socket_mut(l)
                     {
@@ -2129,6 +2423,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 _ => {
                     // The receiver is gone: answer with a RST.
+                    abort_after_close(st, to, Late::Data);
                     let unix = is_unix(st, from);
                     let host = st.socket(from).map_or(st.host, |s| s.host);
                     transmit_from(st, host, unix, Duration::ZERO, Packet::Rst { to: from });
@@ -2142,6 +2437,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 if let Some(w) = s.reader.take() {
                     w.wake();
                 }
+            } else {
+                peer_fin_after_close(st, to);
             }
             heard(st, to);
             // After the peer's FIN, keep-alive has nothing left to watch.
@@ -2155,6 +2452,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     w.wake();
                 }
                 wake_writer(s);
+            } else {
+                abort_after_close(st, to, Late::Reset);
             }
             clear_keepalive(st, to);
         }

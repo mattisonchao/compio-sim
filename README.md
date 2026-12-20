@@ -40,7 +40,7 @@ COMPIO_SIM_CHECK_DETERMINISM=1 cargo test             # run each seed twice, com
 
 ### Status
 
-Early development. The 0.0.x releases are interim: they run on `compio-dst`, compio with the simulation hooks, until the hooks are released in compio ([compio-rs/compio#1217](https://github.com/compio-rs/compio/issues/1217)). Time and randomness are always simulated. With `RUSTFLAGS="--cfg compio_sim"` (Linux), sockets and files run on an in-memory network and disk; without it, I/O still uses the kernel. QUIC and HTTP/3 (compio-quic) run on the simulated network, with seeded UDP loss. On Linux it also replaces libc's clocks and random source, so `std` clocks, hash maps, `rand` and TLS replay from the seed, and it reports calls that go around compio to the real machine. `buggify!` and `process_local!` come in the small `compio-sim-buggify` crate. Tests use `#[compio_sim::test]`, replay a seed with `COMPIO_SIM_SEED=<n>` and check that a run replays with `COMPIO_SIM_CHECK_DETERMINISM=1`.
+Early development. Until compio ships the simulation hooks, releases run on `compio-dst`, compio with the hooks ([compio-rs/compio#1217](https://github.com/compio-rs/compio/issues/1217)). Time and randomness are always simulated. With `RUSTFLAGS="--cfg compio_sim"` (Linux), sockets and files run on an in-memory network and disk; without it, I/O still uses the kernel. QUIC and HTTP/3 (compio-quic) run on the simulated network, with seeded UDP loss. On Linux it also replaces libc's clocks and random source, so `std` clocks, hash maps, `rand` and TLS replay from the seed, and it reports calls that go around compio to the real machine. `buggify!`, `process_local!` and `core_local!` come in the small `compio-sim-buggify` crate. Tests use `#[compio_sim::test]`, replay a seed with `COMPIO_SIM_SEED=<n>` and check that a run replays with `COMPIO_SIM_CHECK_DETERMINISM=1`.
 
 ### Failpoints
 
@@ -66,6 +66,7 @@ Each compio-sim version works with one compio version. Your code must use that s
 
 | compio-sim | compio |
 |---|---|
+| 0.3.0 | `compio-dst` =0.19.2-dst.2: compio 0.19.2 with the simulation hooks, under the library name `compio` |
 | 0.2.0 to 0.2.2 | `compio-dst` =0.19.2-dst.1: compio 0.19.2 with the simulation hooks, under the library name `compio` |
 | 0.1.0 | `compio-dst` =0.19.2-dst.1: compio 0.19.2 with the simulation hooks, under the library name `compio` |
 
@@ -80,8 +81,8 @@ Use compio-sim and `compio-dst` only under `--cfg compio_sim`, and the compio re
 compio = { version = "0.19.2", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
-compio = { package = "compio-dst", version = "=0.19.2-dst.1", features = ["time"] }
-compio-sim = "0.2.2"
+compio = { package = "compio-dst", version = "=0.19.2-dst.2", features = ["time"] }
+compio-sim = "0.3.0"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }

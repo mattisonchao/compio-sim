@@ -2,6 +2,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::buggify::Force;
+use crate::process::Process;
 
 /// One nondeterministic choice the simulation made.
 ///
@@ -65,6 +66,22 @@ pub enum Event {
         name: &'static str,
         /// How it was forced.
         force: Force,
+    },
+    /// A core of a running process stopped: its tasks were dropped and its
+    /// sockets closed. See [`Process::stop_core`].
+    CoreStop {
+        /// The process.
+        process: Process,
+        /// The core.
+        core: usize,
+    },
+    /// A stopped core of a running process started again, empty. See
+    /// [`Process::start_core`].
+    CoreStart {
+        /// The process.
+        process: Process,
+        /// The core.
+        core: usize,
     },
 }
 
@@ -165,6 +182,12 @@ impl fmt::Display for Event {
             Self::BuggifyForce { name, force } => {
                 write!(f, "buggify failpoint {name:?} forced to {force}")
             }
+            Self::CoreStop { process, core } => {
+                write!(f, "stop core {core} of process {}", process.id())
+            }
+            Self::CoreStart { process, core } => {
+                write!(f, "start core {core} of process {}", process.id())
+            }
         }
     }
 }
@@ -214,6 +237,8 @@ impl Trace {
                 fired,
             } => (5, site_hash(name, file, line, column) ^ u64::from(fired)),
             Event::BuggifyForce { name, force } => (6, str_hash(name) ^ mix(force.code())),
+            Event::CoreStop { process, core } => (7, core_code(process, core)),
+            Event::CoreStart { process, core } => (8, core_code(process, core)),
         };
         self.hash = mix(mix(self.hash ^ tag) ^ value);
         self.events.push(event);
@@ -297,6 +322,11 @@ fn site_hash(name: Option<&str>, file: &str, line: u32, column: u32) -> u64 {
         Some(name) => at ^ (str_hash(name) << 1),
         None => at,
     }
+}
+
+/// A process and one of its cores as one value, the same on every platform.
+fn core_code(process: Process, core: usize) -> u64 {
+    u64::from(process.id()) << 32 | core as u64
 }
 
 /// A hash of a string, the same on every platform.

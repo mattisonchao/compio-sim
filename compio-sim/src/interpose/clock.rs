@@ -12,7 +12,7 @@ use std::time::Duration;
 use libc::{c_int, clockid_t, time_t, timespec, timeval};
 
 use crate::context;
-use crate::interpose::real;
+use crate::interpose::{real, set_errno};
 
 /// What the monotonic clocks read when a simulation starts: one day, as on
 /// a machine booted a day ago, so code that subtracts a few hours from
@@ -78,16 +78,29 @@ fn kind(clock: clockid_t) -> Option<Kind> {
     }
 }
 
+/// A virtual reading of a clock.
+struct Reading {
+    now: Duration,
+    // The read went past the clock-spin limit: it fails, and so does the
+    // run. `now` is still the time, for code that ignores the failure.
+    failed: bool,
+}
+
 /// The virtual reading of `clock`, or `None` to ask the real clock.
-fn virtual_time(clock: clockid_t) -> Option<Duration> {
+fn virtual_time(clock: clockid_t) -> Option<Reading> {
     let _ = PROBE.try_with(|probe| probe.set(probe.get().map(|n| n + 1)));
     let kind = kind(clock)?;
     if matches!(kind, Kind::Monotonic) && ORIGIN.try_with(Cell::get).unwrap_or(false) {
-        return Some(MONOTONIC_BASE);
+        return Some(Reading {
+            now: MONOTONIC_BASE,
+            failed: false,
+        });
     }
     let shared = context::current()?;
+    // Counts the read: a busy-wait on the clock moves time from here.
+    let failed = shared.read_clock().is_err();
     let elapsed = shared.clock.elapsed();
-    Some(match kind {
+    let now = match kind {
         Kind::Monotonic => MONOTONIC_BASE + elapsed,
         Kind::Wall => {
             let wall = shared.wall_epoch() + elapsed;
@@ -96,7 +109,19 @@ fn virtual_time(clock: clockid_t) -> Option<Duration> {
                 skew => wall.saturating_sub(Duration::from_nanos(skew.unsigned_abs())),
             }
         }
-    })
+    };
+    Some(Reading { now, failed })
+}
+
+/// The return value of a clock read: 0, or -1 with `EINVAL` for a read past
+/// the clock-spin limit, which makes `Instant::now()` panic out of the loop.
+fn status(failed: bool) -> c_int {
+    if failed {
+        set_errno(libc::EINVAL);
+        -1
+    } else {
+        0
+    }
 }
 
 /// `clock_gettime(2)`.
@@ -107,13 +132,13 @@ fn virtual_time(clock: clockid_t) -> Option<Duration> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn clock_gettime(clock: clockid_t, tp: *mut timespec) -> c_int {
     match virtual_time(clock) {
-        Some(now) if !tp.is_null() => {
+        Some(Reading { now, failed }) if !tp.is_null() => {
             // SAFETY: the caller passes a writable `timespec`.
             unsafe {
                 (*tp).tv_sec = now.as_secs() as time_t;
                 (*tp).tv_nsec = now.subsec_nanos().into();
             }
-            0
+            status(failed)
         }
         _ => {
             let real =
@@ -132,7 +157,7 @@ pub unsafe extern "C" fn clock_gettime(clock: clockid_t, tp: *mut timespec) -> c
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gettimeofday(tv: *mut timeval, tz: *mut libc::c_void) -> c_int {
     match virtual_time(libc::CLOCK_REALTIME) {
-        Some(now) => {
+        Some(Reading { now, failed }) => {
             if !tv.is_null() {
                 // SAFETY: the caller passes a writable `timeval`.
                 unsafe {
@@ -140,7 +165,7 @@ pub unsafe extern "C" fn gettimeofday(tv: *mut timeval, tz: *mut libc::c_void) -
                     (*tv).tv_usec = now.subsec_micros().into();
                 }
             }
-            0
+            status(failed)
         }
         None => {
             let real = real!(
@@ -160,7 +185,11 @@ pub unsafe extern "C" fn gettimeofday(tv: *mut timeval, tz: *mut libc::c_void) -
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn time(out: *mut time_t) -> time_t {
     match virtual_time(libc::CLOCK_REALTIME) {
-        Some(now) => {
+        Some(Reading { failed: true, .. }) => {
+            set_errno(libc::EINVAL);
+            -1
+        }
+        Some(Reading { now, .. }) => {
             let secs = now.as_secs() as time_t;
             if !out.is_null() {
                 // SAFETY: the caller passes a writable `time_t`.

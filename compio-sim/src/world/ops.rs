@@ -5,7 +5,7 @@ use std::ffi::CStr;
 use std::io::{self, IoSlice};
 use std::net::{Shutdown, SocketAddr};
 use std::rc::Rc;
-use std::task::Poll;
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use compio::driver::op::{Mode, OFlags, RecvFlags, SendFlags, Stat};
@@ -42,6 +42,7 @@ impl World {
         let mut state = self.state.borrow_mut();
         state.now = self.shared.clock.elapsed();
         state.process = self.shared.active();
+        state.core = self.shared.active_core();
         state.host = self.shared.host();
         f(&mut state)
     }
@@ -62,6 +63,93 @@ impl World {
         insns: Vec<super::bpf::Insn>,
     ) -> io::Result<()> {
         self.with_state(|st| net::attach_program(st, h, insns))
+    }
+
+    /// A blocking `connect(2)` of socket `h` through libc, as `std::net::TcpStream::connect`
+    /// makes it: the calling thread, and so the whole simulation, waits until
+    /// the connect completes. While it waits the world runs its own events
+    /// (packets, timeouts), moving virtual time to each; no task runs. With
+    /// nothing left that could finish the handshake, or after the Linux
+    /// default of about 127 s of SYN retries (or the
+    /// [connect timeout](crate::Builder::connect_timeout), if shorter), the
+    /// attempt is abandoned with `ETIMEDOUT`. A datagram or Unix connect
+    /// completes at once.
+    pub(crate) fn connect_blocking(&self, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
+        // Linux gives up after 6 SYN retries: 1 + 2 + 4 + 8 + 16 + 32 + 64 s.
+        const SYN_RETRIES: Duration = Duration::from_secs(127);
+        // No driver op runs while the thread is blocked here, so no op can be
+        // cancelled under this id; it only names the attempt to the world.
+        let id = OpId::new(u64::MAX);
+        let mut cx = OpCx::new(id, Waker::noop());
+        let wait = self
+            .with_state(|st| st.config.connect_timeout)
+            .map_or(SYN_RETRIES, |t| t.min(SYN_RETRIES));
+        let deadline = self.shared.clock.elapsed().saturating_add(wait);
+        loop {
+            if let Poll::Ready(result) = SimWorld::connect(self, &mut cx, h, addr) {
+                return result;
+            }
+            let now = self.shared.clock.elapsed();
+            let next = self.state.borrow().events.keys().next().map(|(at, _)| *at);
+            match next {
+                Some(at) if at <= deadline => {
+                    if at > now {
+                        self.shared.advance(at - now);
+                    }
+                    self.deliver(at.max(now));
+                }
+                _ => {
+                    if deadline > now {
+                        self.shared.advance(deadline - now);
+                    }
+                    SimWorld::cancel(self, id);
+                    // The attempt is over; the socket can try again.
+                    self.with_state(|st| net::reset_aborted(st, h));
+                    return Err(errno(libc::ETIMEDOUT));
+                }
+            }
+        }
+    }
+
+    /// A blocking socket call through libc (`send`, `recv`, ...): offers `op`
+    /// to the world until it is ready. While packets are on the network the
+    /// world delivers its own events, moving virtual time to each, as the
+    /// kernel would while the thread sleeps; no task runs. `None` when the op
+    /// would still block with nothing left on the network: only another task
+    /// could unblock it, and none can run while the thread is blocked.
+    pub(crate) fn run_blocking<T>(
+        &self,
+        mut op: impl FnMut(&mut OpCx<'_>) -> Poll<io::Result<T>>,
+    ) -> Option<io::Result<T>> {
+        // As in `connect_blocking`: no driver op runs meanwhile.
+        let id = OpId::new(u64::MAX - 1);
+        let mut cx = OpCx::new(id, Waker::noop());
+        loop {
+            if let Poll::Ready(result) = op(&mut cx) {
+                return Some(result);
+            }
+            let next = {
+                let state = self.state.borrow();
+                let in_flight = state.events.values().any(|e| matches!(e, Event::Net(_)));
+                in_flight
+                    .then(|| state.events.keys().next().map(|(at, _)| *at))
+                    .flatten()
+            };
+            let Some(at) = next else {
+                SimWorld::cancel(self, id);
+                return None;
+            };
+            let now = self.shared.clock.elapsed();
+            if at > now {
+                self.shared.advance(at - now);
+            }
+            self.deliver(at.max(now));
+        }
+    }
+
+    /// Whether `h` is a socket (and not a file or directory).
+    pub(crate) fn is_socket(&self, h: SimHandle) -> bool {
+        self.state.borrow().socket(h).is_ok()
     }
 
     /// `posix_fadvise` on `h`: counted and traced as a disk op that changes
@@ -202,11 +290,21 @@ impl SimWorld for World {
     }
 
     fn accept(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<(SimHandle, SockAddr)>> {
-        self.with_state(|st| net::accept(st, cx, h))
+        self.with_state(|st| {
+            st.hold(h);
+            let accepted = net::accept(st, cx, h);
+            if let Poll::Ready(Ok((conn, _))) = &accepted {
+                st.hold(*conn);
+            }
+            accepted
+        })
     }
 
     fn connect(&self, cx: &mut OpCx<'_>, h: SimHandle, addr: &SockAddr) -> Poll<io::Result<()>> {
-        self.with_state(|st| net::connect(st, cx, h, addr))
+        self.with_state(|st| {
+            st.hold(h);
+            net::connect(st, cx, h, addr)
+        })
     }
 
     fn shutdown(&self, _: &mut OpCx<'_>, h: SimHandle, how: Shutdown) -> Poll<io::Result<()>> {
@@ -222,7 +320,10 @@ impl SimWorld for World {
         addr: Option<&SockAddr>,
         _: SendFlags,
     ) -> Poll<io::Result<usize>> {
-        self.with_state(|st| net::send(st, cx, h, bufs, control, addr))
+        self.with_state(|st| {
+            st.hold(h);
+            net::send(st, cx, h, bufs, control, addr)
+        })
     }
 
     fn recv_msg(
@@ -233,7 +334,10 @@ impl SimWorld for World {
         control: &mut [u8],
         flags: RecvFlags,
     ) -> Poll<io::Result<RecvMeta>> {
-        self.with_state(|st| net::recv(st, cx, h, bufs, control, flags))
+        self.with_state(|st| {
+            st.hold(h);
+            net::recv(st, cx, h, bufs, control, flags)
+        })
     }
 
     fn open(

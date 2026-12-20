@@ -21,6 +21,7 @@ Prefer the recipes to raw cargo commands, so that local runs and CI use the same
 ## Code
 
 - **All code is original.** Don't copy or translate code, comments or tests from other simulators or test frameworks, or from any other project. Reading documentation and observing behaviour is fine. Don't add third-party license headers.
+- **compio-sim is generic:** no names of the projects that use it in code, docs or tests.
 - **Everything nondeterministic goes through the simulator.** Time comes from the virtual clock, and every random choice is drawn from the simulation's one generator (`compio_sim::rand`), so it ends up in the trace. Never call `std::time::Instant::now`, `SystemTime`, thread RNGs or hash-map iteration order where the result can affect what runs next.
 - **Same seed, same run.** Every change keeps `COMPIO_SIM_CHECK_DETERMINISM=1` passing. A new source of choices records an `Event` in the trace.
 - **Errors** are defined with `thiserror`.
@@ -29,7 +30,7 @@ Prefer the recipes to raw cargo commands, so that local runs and CI use the same
 
 ## Style
 
-We follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) on top of rustfmt and clippy, with the same API conventions as grpc-compio. `just style` checks what tools can check: clippy's style lints on both backends, the accessor names and module files (`style/audit.sh`) and, with a nightly toolchain, the import granularity in `style/rustfmt.toml`. It runs as part of `just check`.
+We follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) on top of rustfmt and clippy, with the API conventions in [style/api.md](style/api.md). `just style` checks what tools can check: clippy's style lints on both backends, the accessor names and module files (`style/audit.sh`) and, with a nightly toolchain, the import granularity in `style/rustfmt.toml`. It runs as part of `just check`.
 
 The rules in brief:
 - **Imports:** one module per `use` line, with no `::` inside `{}`. No glob imports, except `use super::*` in a test module and `use Enum::*` inside a function about that enum.
@@ -42,7 +43,7 @@ The rules in brief:
 
 compio-sim's exceptions, where the simulator needs them:
 - **`Rc`, `RefCell` and `Cell` are the norm** (the guide says to avoid them). A simulation runs on one thread, and its world, runtimes and processes share state only with each other.
-- **Locks and atomics** appear only where a libc hook can reach state from any thread: the virtual clock, and the set of fds the simulation owns. Each has an `#[allow]` and a comment saying why.
+- **Locks and atomics** appear only where a libc hook can reach state from any thread: the virtual clock, and the set of fds the simulation owns. The runner also counts, in an atomic, the seeds running at once across the test harness's threads, and its extra workers wait for a free slot with `thread::park_timeout`. Each has an `#[allow]` and a comment saying why.
 - **Real clocks, sleeps and threads** (`Instant::now`, `SystemTime::now`, `thread::sleep`, `thread::spawn`) appear only where compio-sim deals with the real machine. That covers the virtual clock's origin, the self-test of libc interposition and the grace period for real I/O, plus tests that check how a simulation treats them. Each use has an `#[allow]` with its reason.
 - **`catch_unwind` is used in three places**, plus tests that check a panic leaves a simulation. The runner catches a failing seed's panic to report the seed. `Sim::block_on` catches a panic to tear the runtime down before it re-raises the panic. The libc hooks catch panics so they never unwind into C.
 - **`unsafe` is denied crate-wide** and allowed only where C types need it: the modules that interpose libc and read ELF symbols, and the zeroed `stat` and socket address structs the world fills in.
@@ -61,11 +62,12 @@ compio-sim's exceptions, where the simulator needs them:
 - User-facing guides and examples live in `skills/`. Each topic gets its own folder with a `SKILL.md`, which starts with `name` and `description` frontmatter and then gives a short guide.
 - API documentation lives in rustdoc. Every public item is documented.
 - Keep the README short: why the project exists, its status, compatibility, install, contributing and license.
-- There is no changelog file. GitHub Releases generates release notes from the commits.
+- `CHANGELOG.md` lists what each release adds or changes, starting with 0.3.0; GitHub Releases also generates notes from the commits.
 
 ## Releases
 
 - Versions ship in order: 0.1, 0.2, and so on.
+- A release that adds a feature is the next minor version. Patch versions only fix bugs.
 - A version ships only when every feature planned for it is implemented and tested. A release is never only a version bump.
 - Each compio-sim version supports one compio minor version. The README records which one.
 - Publish the crates by hand with `just publish` (dependencies first), then push the `v*` tag. The tag opens the GitHub release if it does not exist yet; CI publishes nothing, since the repository keeps no crates.io token.

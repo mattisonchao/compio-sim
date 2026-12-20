@@ -31,6 +31,7 @@
 //! runs on core 0, [`spawn_on_core`] starts work on another, and
 //! [`core_index`] tells a task where it runs. Wakers and
 //! channels work across cores, and a kill ends all of them together.
+//! [`Process::stop_core`] ends one core while the others keep running.
 //!
 //! A panic in a process fails the whole simulation, like a panic of the
 //! future given to [`Sim::block_on`](crate::Sim::block_on).
@@ -47,6 +48,7 @@ use crate::cluster::{self, Main};
 use crate::context::{self, Shared};
 use crate::lifecycle::{self, LifecycleEvent};
 use crate::machine::{self, Machine};
+use crate::trace::Event;
 
 /// A simulated process.
 ///
@@ -80,6 +82,106 @@ impl Process {
     #[must_use]
     pub fn cores(self) -> usize {
         context::with(|shared| shared.cluster.borrow().process(self).cores)
+    }
+
+    /// Stops core `core` of the process while its other cores keep running,
+    /// as when one thread of a thread-per-core server dies.
+    ///
+    /// Every task of the process on that core is dropped before any other
+    /// task runs, including the calling task if it runs there; whoever awaits
+    /// one of them gets [`JoinError::Cancelled`]. With `--cfg compio_sim`, the
+    /// sockets the core holds close as if their process had died, so peers
+    /// see EOF or a reset: those it opened or accepted, and those handed over
+    /// to it and used there. Its listeners leave their `SO_REUSEPORT` groups,
+    /// whose new connections go to the other cores. Its
+    /// [`core_local!`](crate::core_local) values are dropped, as a dead
+    /// thread's thread-locals are.
+    ///
+    /// The core stays stopped, and [`try_spawn_on_core`] onto it fails, until
+    /// [`start_core`](Self::start_core) or the next boot of the process. The
+    /// stop is recorded in the trace as [`Event::CoreStop`](crate::Event).
+    /// Does nothing if the process is down or the core already stopped.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the simulation of the process, or if the
+    /// process has no core `core`.
+    pub fn stop_core(self, core: usize) {
+        let stopped = context::with(|shared| {
+            let stopped = {
+                let mut cluster = shared.cluster.borrow_mut();
+                let state = cluster.process_mut(self);
+                check_core(self, state.cores, core);
+                if !state.alive || !state.stopped_cores.insert(core) {
+                    return None;
+                }
+                Some((
+                    state.runtimes[core].clone(),
+                    cluster::tag(self, state.incarnation),
+                ))
+            };
+            shared.record(Event::CoreStop {
+                process: self,
+                core,
+            });
+            stopped
+        });
+        if let Some((runtime, tag)) = stopped {
+            runtime.cancel_tagged(tag);
+            #[cfg(compio_sim)]
+            context::with(|shared| {
+                shared
+                    .world()
+                    .with_state(|st| st.close_sockets_of_core(self, core));
+                // Its thread is gone, and its thread-locals with it.
+                shared.buggify.drop_core_locals(tag, core);
+            });
+        }
+    }
+
+    /// Starts core `core` of the process again after
+    /// [`stop_core`](Self::stop_core). It comes back empty: nothing runs on
+    /// it until a task spawns work there with [`spawn_on_core`]. The start is
+    /// recorded in the trace as [`Event::CoreStart`](crate::Event).
+    ///
+    /// Does nothing if the process is down or the core is not stopped.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the simulation of the process, or if the
+    /// process has no core `core`.
+    pub fn start_core(self, core: usize) {
+        context::with(|shared| {
+            let started = {
+                let mut cluster = shared.cluster.borrow_mut();
+                let state = cluster.process_mut(self);
+                check_core(self, state.cores, core);
+                state.alive && state.stopped_cores.remove(&core)
+            };
+            if started {
+                shared.record(Event::CoreStart {
+                    process: self,
+                    core,
+                });
+            }
+        });
+    }
+
+    /// Whether core `core` of the process was stopped with
+    /// [`stop_core`](Self::stop_core) and has not started since.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the simulation of the process, or if the
+    /// process has no core `core`.
+    #[must_use]
+    pub fn is_core_stopped(self, core: usize) -> bool {
+        context::with(|shared| {
+            let cluster = shared.cluster.borrow();
+            let state = cluster.process(self);
+            check_core(self, state.cores, core);
+            state.stopped_cores.contains(&core)
+        })
     }
 }
 
@@ -203,27 +305,81 @@ where
 ///
 /// # Panics
 ///
-/// Panics outside a process, or if the process has no core `core`.
+/// Panics outside a process, if the process has no core `core`, or if that
+/// core is stopped. [`try_spawn_on_core`] returns an error instead.
 pub fn spawn_on_core<F: Future + 'static>(core: usize, future: F) -> JoinHandle<F::Output> {
+    match try_spawn_on_core(core, future) {
+        Ok(handle) => handle,
+        Err(e) => panic!("compio-sim: spawn_on_core: {e}"),
+    }
+}
+
+/// Spawns `future` on core `core` of the calling task's process, as part of
+/// the same incarnation, or returns why it cannot.
+///
+/// # Errors
+///
+/// Returns [`SpawnError::NoSuchCore`] if the process has no core `core`, and
+/// [`SpawnError::Stopped`] if [`Process::stop_core`] stopped it.
+///
+/// # Panics
+///
+/// Panics outside a process.
+pub fn try_spawn_on_core<F: Future + 'static>(
+    core: usize,
+    future: F,
+) -> Result<JoinHandle<F::Output>, SpawnError> {
     let process = current().expect("compio-sim: spawn_on_core outside a process");
     let tag = Runtime::with_current(|rt| rt.current_tag());
     context::with(|shared| {
         let runtime = {
             let cluster = shared.cluster.borrow();
-            let runtimes = &cluster.process(process).runtimes;
-            assert!(
-                core < runtimes.len(),
-                "compio-sim: process {} has {} cores, not {}",
-                process.0,
-                runtimes.len(),
-                core + 1
-            );
-            runtimes[core].clone()
+            let state = cluster.process(process);
+            if core >= state.runtimes.len() {
+                return Err(SpawnError::NoSuchCore {
+                    core,
+                    cores: state.runtimes.len(),
+                });
+            }
+            if state.stopped_cores.contains(&core) {
+                return Err(SpawnError::Stopped { core });
+            }
+            state.runtimes[core].clone()
         };
-        shared.as_active(Some((process, core)), || {
+        Ok(shared.as_active(Some((process, core)), || {
             runtime.enter(|| runtime.with_tag(tag, || compio::runtime::spawn(future)))
-        })
+        }))
     })
+}
+
+/// Why [`try_spawn_on_core`] could not spawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[must_use]
+pub enum SpawnError {
+    /// The process has fewer cores.
+    #[error("the process has {cores} cores, so no core {core}")]
+    NoSuchCore {
+        /// The core asked for.
+        core: usize,
+        /// How many cores the process has.
+        cores: usize,
+    },
+    /// The core was stopped with [`Process::stop_core`].
+    #[error("core {core} is stopped")]
+    Stopped {
+        /// The core asked for.
+        core: usize,
+    },
+}
+
+/// Panics unless a process with `cores` cores has core `core`.
+fn check_core(process: Process, cores: usize, core: usize) {
+    assert!(
+        core < cores,
+        "compio-sim: process {} has {cores} cores, so no core {core}",
+        process.0
+    );
 }
 
 /// The core the calling task runs on, or `None` outside any process.
@@ -309,6 +465,8 @@ pub(crate) fn boot(process: Process) {
             "process restarted too often"
         );
         state.alive = true;
+        // A new incarnation boots with every core.
+        state.stopped_cores.clear();
         (
             cluster::tag(process, state.incarnation),
             state.main.clone(),
@@ -361,7 +519,10 @@ fn runtimes_of(shared: &Shared, process: Process) -> Vec<Runtime> {
                 .expect("compio-sim: cannot build the runtime of a process")
         })
         .collect();
-    shared.cluster.borrow_mut().process_mut(process).runtimes = runtimes.clone();
+    shared
+        .cluster
+        .borrow_mut()
+        .set_runtimes(process, runtimes.clone());
     runtimes
 }
 

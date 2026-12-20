@@ -8,9 +8,10 @@
 //!
 //! | Call | Made by, for example |
 //! |---|---|
-//! | `socket`, `socketpair`, `bind`, `connect` | `std::net`, `socket2` |
+//! | `socket` for a kind of socket the world does not model (`AF_NETLINK`, `SOCK_RAW`, ...), `socketpair`, and `bind`, `connect` on a real socket made inside | `socket2`, `std::os::unix::net::UnixStream::pair` |
 //! | `open64`, `openat`, `openat64` (reported as `open`) | `std::fs` |
 //! | `pthread_create` | `std::thread::spawn` |
+//! | `syscall(SYS_io_uring_setup)` (reported as `io_uring_setup`), and `SYS_io_uring_enter`, `SYS_io_uring_register` on a ring made inside (`io_uring_enter`, `io_uring_register`) | a copy of compio, or the `io-uring` crate, that is not the simulated compio |
 //! | `getaddrinfo` | `ToSocketAddrs` for host names |
 //! | `nanosleep`, `clock_nanosleep` | `std::thread::sleep` |
 //! | `stat`, `lstat`, `fstatat`, `statx` and their `64` forms (reported as `stat`) | `std::fs::metadata`, `Path::exists` |
@@ -22,6 +23,21 @@
 //!
 //! (`open` itself cannot be replaced from Rust: it is variadic. The standard
 //! library opens files with `open64` on Linux.)
+//!
+//! Sockets made through libc are simulated instead of caught: `socket` for an
+//! IPv4, IPv6 or Unix stream or datagram socket creates a simulated socket of
+//! the calling process, and `bind`, `listen`, `connect` and the socket options
+//! on it go to the world. A blocking TCP `connect` stops the simulation until
+//! the handshake ends, running only the world's own events meanwhile.
+//!
+//! I/O through libc on such a socket goes to the world too: `send`, `recv`,
+//! their `to`, `from` and `msg` forms, `read`, `write`, `readv`, `writev`
+//! and `shutdown`. A call blocks while the packets it waits for are on the
+//! network; if it would wait for another task, which cannot run while the
+//! thread blocks, it is an escape named after the call (with `MSG_DONTWAIT`,
+//! `EAGAIN` instead). `accept`, `accept4`, `sendmmsg` and `recvmmsg` on a
+//! simulated socket are escapes. Either report says to hand the socket to
+//! compio with `from_std`.
 //!
 //! By default the first escape fails the run: the call returns `EPERM` (a
 //! sleep returns at once), its name and a backtrace are printed, and

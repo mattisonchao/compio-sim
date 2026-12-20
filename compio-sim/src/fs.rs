@@ -12,6 +12,13 @@
 //!   torn by 512-byte sector, the pending directory changes survive as a
 //!   prefix in order, and a file that grew may keep its size with a zero
 //!   tail. Every choice comes from the seed.
+//! - By default a rename over an existing file is ordered like any other
+//!   rename: it may survive a power loss while the moved file's unsynced
+//!   writes do not. [`Disk::set_rename_ordering`] with
+//!   [`RenameOrdering::Lenient`] orders those writes before the rename, as
+//!   ext4 does in its default `data=ordered` mode (the `auto_da_alloc` mount
+//!   option, also a default, detects the replace-via-rename pattern; see
+//!   <https://docs.kernel.org/admin-guide/ext4.html>).
 //!
 //! [`Disk`] also counts operations and can fail, crash or pause the n-th one
 //! of those an [`OpFilter`] selects, keeps a per-path op trace, and takes and
@@ -43,7 +50,7 @@ use std::time::Duration;
 use crate::context;
 use crate::machine::Machine;
 pub use crate::world::disk::{CrashPoint, DiskFaults, DiskOp, OpFilter, TraceEntry};
-pub use crate::world::fs::{DiskImage, ImageEntry};
+pub use crate::world::fs::{DiskImage, ImageEntry, RenameOrdering};
 use crate::world::{Host, State};
 
 /// The disk of a machine in the running simulation.
@@ -193,6 +200,26 @@ impl Disk {
     pub fn set_capacity(self, bytes: impl Into<Option<u64>>) {
         let bytes = bytes.into();
         self.with(|st| st.disk_mut().capacity = bytes);
+    }
+
+    /// Sets how a rename that replaces an existing file is ordered against
+    /// the moved file's unsynced writes. [`RenameOrdering::Strict`], the
+    /// default, promises only what POSIX does; [`RenameOrdering::Lenient`]
+    /// follows ext4's default `data=ordered` mode, where writing a temporary
+    /// file and renaming it over the old one without an fsync leaves either
+    /// the old content or the whole new content after a power loss.
+    ///
+    /// The setting applies to renames made after the call. It lasts across
+    /// restarts and boots of the disk; a [machine wipe](crate::machine::wipe)
+    /// resets it with the rest of the disk.
+    pub fn set_rename_ordering(self, ordering: RenameOrdering) {
+        self.with(|st| st.fs().set_rename_ordering(ordering));
+    }
+
+    /// How this disk orders a rename over an existing file.
+    #[must_use]
+    pub fn rename_ordering(self) -> RenameOrdering {
+        self.with(|st| st.fs().rename_ordering())
     }
 
     /// The bytes the files of this disk hold, as they read now.

@@ -64,6 +64,14 @@ pub(crate) struct Shared {
     pub(crate) coverage: RefCell<crate::coverage::Report>,
     // How far each machine's wall clock is off, in nanoseconds.
     pub(crate) clock_skews: RefCell<std::collections::BTreeMap<crate::machine::Machine, i64>>,
+    // How busy-waiting on the clock is treated; `None` leaves it alone.
+    clock_spin: Cell<Option<crate::time::ClockSpin>>,
+    // Clock reads since the last scheduler step.
+    clock_reads: Cell<u64>,
+    // A read past the threshold moved virtual time in this step.
+    clock_spun: Cell<bool>,
+    // The reads of the step that went past the limit, which fails the run.
+    clock_spin_failed: Cell<Option<u64>>,
 }
 
 impl Shared {
@@ -97,6 +105,10 @@ impl Shared {
             locals_tag: Cell::new(None),
             coverage: RefCell::default(),
             clock_skews: RefCell::default(),
+            clock_spin: Cell::new(Some(crate::time::ClockSpin::default())),
+            clock_reads: Cell::new(0),
+            clock_spun: Cell::new(false),
+            clock_spin_failed: Cell::new(None),
         }
     }
 
@@ -192,6 +204,56 @@ impl Shared {
     pub(crate) fn advance(&self, by: Duration) {
         let to = self.clock.advance(by);
         self.record(Event::Advance { to });
+    }
+
+    pub(crate) fn set_clock_spin(&self, spin: Option<crate::time::ClockSpin>) {
+        self.clock_spin.set(spin);
+    }
+
+    /// Counts a read of the interposed clock. Past the spin threshold the
+    /// read moves virtual time by the spin step; past the limit it fails
+    /// (`Err`), and so does the run.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    pub(crate) fn read_clock(&self) -> Result<(), ()> {
+        let Some(spin) = self.clock_spin.get() else {
+            return Ok(());
+        };
+        let reads = self.clock_reads.get().saturating_add(1);
+        self.clock_reads.set(reads);
+        if reads <= spin.threshold {
+            return Ok(());
+        }
+        // Recorded once, at the next step: one event, not one per read.
+        self.clock.advance(spin.step);
+        self.clock_spun.set(true);
+        if spin.limit.is_some_and(|limit| reads > limit) {
+            if self.clock_spin_failed.get().is_none() {
+                eprintln!(
+                    "compio-sim: the clock was read {reads} times in one scheduler step: code \
+                     busy-waits on the clock; failing the run"
+                );
+                self.clock_spin_failed.set(Some(reads));
+            }
+            return Err(());
+        }
+        Ok(())
+    }
+
+    /// A scheduler step begins: clock reads count from zero again. Time a
+    /// spin moved in the step that ended goes into the trace as one advance.
+    pub(crate) fn step_clock_reads(&self) {
+        self.clock_reads.set(0);
+        if self.clock_spun.replace(false) {
+            self.record(Event::Advance {
+                to: self.clock.elapsed(),
+            });
+        }
+    }
+
+    /// The clock reads of the step that failed the run by spinning, if one
+    /// did.
+    pub(crate) fn take_clock_spin_failure(&self) -> Option<u64> {
+        self.clock_spin_failed.take()
     }
 
     pub(crate) fn record(&self, event: Event) {

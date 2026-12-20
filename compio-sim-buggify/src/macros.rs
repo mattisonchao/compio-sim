@@ -1,4 +1,4 @@
-//! The `buggify!` and `process_local!` macros.
+//! The `buggify!`, `process_local!` and `core_local!` macros.
 
 /// Returns `true` when this call site should take its unusual path.
 ///
@@ -104,6 +104,42 @@ macro_rules! process_local {
         $(
             $(#[$attr])*
             $vis static $name: $crate::ProcessLocal<$ty> = $crate::ProcessLocal::new(|| $init);
+        )*
+    };
+}
+
+/// Declares thread-locals with one value per simulated core.
+///
+/// The syntax is that of `thread_local!`:
+///
+/// ```
+/// use std::cell::{Cell, RefCell};
+///
+/// compio_sim_buggify::core_local! {
+///     static NEXT_ID: Cell<u64> = Cell::new(1);
+///     pub(crate) static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+/// }
+///
+/// assert_eq!(NEXT_ID.with(|id| id.replace(id.get() + 1)), 1);
+/// SCRATCH.with(|s| s.borrow_mut().push(0));
+/// ```
+///
+/// Each static is a [`CoreLocal`](crate::CoreLocal), read with
+/// [`with`](crate::CoreLocal::with). In a simulation, with
+/// `--cfg compio_sim`, each core of each process incarnation has its own
+/// value; otherwise each static is the `thread_local!` it declares. The value
+/// need not be `Send` or `Sync`. See the [crate] docs.
+#[macro_export]
+macro_rules! core_local {
+    ($($(#[$attr:meta])* $vis:vis static $name:ident: $ty:ty = $init:expr;)*) => {
+        $(
+            $(#[$attr])*
+            $vis static $name: $crate::CoreLocal<$ty> = {
+                ::std::thread_local! {
+                    static FALLBACK: $ty = $init;
+                }
+                $crate::CoreLocal::new(FALLBACK, || $init)
+            };
         )*
     };
 }

@@ -1,4 +1,5 @@
-//! Seeded bytes for `getrandom`, `getentropy` and `syscall(SYS_getrandom)`.
+//! Seeded bytes for `getrandom`, `getentropy` and `syscall(SYS_getrandom)`
+//! (the last through [`super::syscall`]).
 //!
 //! The standard library's `RandomState`, the `getrandom` crate (and through
 //! it `rand`), aws-lc and ring all ask the OS for randomness through one of
@@ -7,7 +8,7 @@
 
 use std::cell::Cell;
 
-use libc::{c_int, c_long, c_uint, c_void, size_t, ssize_t};
+use libc::{c_int, c_uint, c_void, size_t, ssize_t};
 
 use crate::context;
 use crate::interpose::{real, set_errno};
@@ -38,7 +39,7 @@ impl Drop for Probe {
 
 /// Fills `len` bytes at `buf` from the running simulation. Returns `false`
 /// when no simulation runs on this thread.
-fn fill(buf: *mut c_void, len: usize) -> bool {
+pub(super) fn fill(buf: *mut c_void, len: usize) -> bool {
     let _ = PROBE.try_with(|probe| probe.set(probe.get().map(|n| n + 1)));
     let Some(shared) = context::current() else {
         return false;
@@ -85,36 +86,4 @@ pub unsafe extern "C" fn getentropy(buf: *mut c_void, len: size_t) -> c_int {
     let real = real!(c"getentropy" as unsafe extern "C" fn(*mut c_void, size_t) -> c_int);
     // SAFETY: forwarded unchanged.
     unsafe { real(buf, len) }
-}
-
-/// `syscall(2)`, for `SYS_getrandom` issued through it, as aws-lc and older
-/// versions of the `getrandom` crate do. Every other call goes straight to
-/// libc.
-///
-/// libc declares `syscall` variadic. On the Linux targets compio-sim
-/// supports (x86-64 and AArch64), variadic integer arguments are passed in
-/// the same registers as fixed ones, so six fixed `long`s receive them, and
-/// forwarding passes all six on, as libc's own implementation does.
-///
-/// # Safety
-///
-/// As for libc's function.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn syscall(
-    number: c_long,
-    a1: c_long,
-    a2: c_long,
-    a3: c_long,
-    a4: c_long,
-    a5: c_long,
-    a6: c_long,
-) -> c_long {
-    if number == libc::SYS_getrandom && fill(a1 as *mut c_void, a2 as usize) {
-        return a2;
-    }
-    let real = real!(c"syscall" as unsafe extern "C" fn(c_long, ...) -> c_long);
-    // SAFETY: forwarded unchanged; the kernel reads only the arguments the
-    // call has.
-    unsafe { real(number, a1, a2, a3, a4, a5, a6) }
 }

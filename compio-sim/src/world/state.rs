@@ -26,11 +26,17 @@ pub(crate) struct Config {
     pub(crate) disk_latency: (Duration, Duration),
     /// Probability that a UDP datagram is lost.
     pub(crate) udp_loss: f64,
+    /// Probability that an accept cancelled while a connection waits takes
+    /// and closes it.
+    pub(crate) cancelled_accept_lands: f64,
     /// The most bytes one read of a stream returns.
     pub(crate) max_read_chunk: usize,
     /// How long a TCP connect waits for its handshake; `None` waits until
     /// the network delivers it.
     pub(crate) connect_timeout: Option<Duration>,
+    /// How long a TCP connection closed first holds its address in
+    /// TIME_WAIT; `None` turns TIME_WAIT off.
+    pub(crate) time_wait: Option<Duration>,
 }
 
 impl Default for Config {
@@ -39,8 +45,11 @@ impl Default for Config {
             net_latency: (Duration::from_micros(50), Duration::from_millis(2)),
             disk_latency: (Duration::from_micros(10), Duration::from_micros(500)),
             udp_loss: 0.0,
+            cancelled_accept_lands: 0.0,
             max_read_chunk: usize::MAX,
             connect_timeout: None,
+            // Linux's `TCP_TIMEWAIT_LEN`.
+            time_wait: Some(Duration::from_secs(60)),
         }
     }
 }
@@ -55,6 +64,10 @@ pub(crate) enum Object {
 pub(crate) struct Owner {
     pub(crate) host: Host,
     pub(crate) process: Option<crate::process::Process>,
+    // The core of `process` that holds the object: the one that opened it,
+    // or the last one that used it, since a connection can be handed over
+    // to another core.
+    pub(crate) core: Option<usize>,
 }
 
 /// Something that happens at a virtual instant.
@@ -88,6 +101,8 @@ pub(crate) struct State {
     pub(crate) host: Host,
     // The process calling into the world right now, if any.
     pub(crate) process: Option<crate::process::Process>,
+    // The core of `process` calling into the world right now, if any.
+    pub(crate) core: Option<usize>,
     // Draws go to the simulation's `Net` and `Disk` streams.
     pub(super) shared: Rc<Shared>,
     pub(super) now: Duration,
@@ -108,6 +123,7 @@ impl State {
             config,
             host: Host::ROOT,
             process: None,
+            core: None,
             shared,
             now: Duration::ZERO,
             seq: 0,
@@ -162,10 +178,41 @@ impl State {
         }
     }
 
+    /// A core of `process` stopped: close the sockets it holds, as its OS
+    /// would if each core were a process of its own.
+    pub(crate) fn close_sockets_of_core(&mut self, process: crate::process::Process, core: usize) {
+        let held: Vec<_> = self
+            .owners
+            .iter()
+            .filter(|(h, o)| {
+                o.process == Some(process)
+                    && o.core == Some(core)
+                    && matches!(self.objects.get(h), Some(Object::Socket(_)))
+            })
+            .map(|(h, _)| *h)
+            .collect();
+        for h in held {
+            self.close_object(h, true);
+        }
+    }
+
+    /// The calling core uses `h`: if its process owns `h`, the calling core
+    /// now holds it.
+    pub(crate) fn hold(&mut self, h: SimHandle) {
+        let (process, core) = (self.process, self.core);
+        if let Some(owner) = self.owners.get_mut(&h)
+            && owner.process == process
+            && process.is_some()
+        {
+            owner.core = core;
+        }
+    }
+
     /// `host` lost power: every object of its processes vanishes without a
     /// word to the peers, and its disk loses what was not synced.
     pub(crate) fn power_off(&mut self, host: Host) {
         self.net.down.insert(host);
+        self.net.forget_time_wait(host);
         let owned: Vec<_> = self
             .owners
             .iter()
@@ -217,6 +264,7 @@ impl State {
             Owner {
                 host: self.host,
                 process: self.process,
+                core: self.core,
             },
         );
         h

@@ -199,8 +199,11 @@ pub fn heal(a: impl Into<Group>, b: impl Into<Group>) {
 }
 
 /// Removes every network fault: partitions heal, clogs and extra latency
-/// end, and datagrams are no longer duplicated or reordered, and lost only
-/// as [`Builder::udp_loss`](crate::Builder::udp_loss) set.
+/// end, datagrams are no longer duplicated or reordered, and lost only as
+/// [`Builder::udp_loss`](crate::Builder::udp_loss) set, and cancelled
+/// accepts take connections only as
+/// [`Builder::cancelled_accept_lands`](crate::Builder::cancelled_accept_lands)
+/// set.
 ///
 /// # Panics
 ///
@@ -251,6 +254,18 @@ pub fn reset(a: impl Into<Group>, b: impl Into<Group>) {
 /// Panics when called outside a simulation.
 pub fn set_udp_loss(p: f64) {
     with(|st| st.net.faults.udp_loss = Some(p));
+}
+
+/// Makes a cancelled accept take and close a queued connection with
+/// probability `p` from now on, in place of
+/// [`Builder::cancelled_accept_lands`](crate::Builder::cancelled_accept_lands)
+/// until [`heal_all`].
+///
+/// # Panics
+///
+/// Panics when called outside a simulation.
+pub fn set_cancelled_accept_lands(p: f64) {
+    with(|st| st.net.faults.cancelled_accept_lands = Some(p));
 }
 
 /// Sends each UDP datagram twice with probability `p`, the copy with a

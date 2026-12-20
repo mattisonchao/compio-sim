@@ -9,15 +9,15 @@ compio-sim runs your compio code on a runtime whose clock is virtual. When nothi
 
 ## Install
 
-compio-sim depends on one exact compio source, and your code must use that same compio. With two copies of compio, your timers would not register with the simulated runtime. For compio-sim 0.0.1, that is `compio-dst` 0.19.2-dst.1: compio 0.19.2 with the simulation hooks, an interim fork until they are released in compio. Its library is named `compio`, so take it under `--cfg compio_sim` and the upstream release otherwise, and the code stays the same:
+compio-sim depends on one exact compio source, and your code must use that same compio. With two copies of compio, your timers would not register with the simulated runtime. For compio-sim 0.3.0, that is `compio-dst` 0.19.2-dst.2: compio 0.19.2 with the simulation hooks, an interim fork until they are released in compio. Its library is named `compio`, so take it under `--cfg compio_sim` and the upstream release otherwise, and the code stays the same:
 
 ```toml
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { version = "0.19.2", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
-compio = { package = "compio-dst", version = "=0.19.2-dst.1", features = ["time"] }
-compio-sim = "0.2.2"
+compio = { package = "compio-dst", version = "=0.19.2-dst.2", features = ["time"] }
+compio-sim = "0.3.0"
 ```
 
 Then run the tests with `RUSTFLAGS="--cfg compio_sim" RUSTDOCFLAGS="--cfg compio_sim"`. To use compio-sim without the cfg too (virtual time and seeded randomness only, real I/O), depend on `compio-dst` and compio-sim unconditionally instead.
@@ -75,12 +75,30 @@ Every time jump and every random draw is recorded in the run's trace.
 | `COMPIO_SIM_FIRST_SEED=<n>` | Start the seeds at `n` (default 0) |
 | `COMPIO_SIM_SEED=<n>` | Run seed `n` alone |
 | `COMPIO_SIM_CHECK_DETERMINISM=1` | Run each seed twice and fail at the first event where the traces differ |
+| `COMPIO_SIM_JOBS=<n>` | Run up to `n` seeds of a test at once, `0` for one per CPU (default 1) |
+
+By default a test runs its seeds one after another, so on a machine with few CPUs a long sweep ends with one long test running alone. `COMPIO_SIM_JOBS=0` runs a test's seeds on several threads at once instead; seeds still replay exactly, and a failing sweep still reports the lowest seed that failed. The seeds of all the tests running at once share the limit. Seeds then run in any order and at the same time, so a test that reaches real files or ports by a fixed name (see [escapes](../escapes/SKILL.md)) must name them per seed first.
 
 When a seed fails, the test prints that seed and the command that replays it:
 
 ```text
 compio-sim: `gives_up_after_the_last_attempt` failed with seed 17
 replay with COMPIO_SIM_SEED=17 cargo test gives_up_after_the_last_attempt
+```
+
+A project with its own variable names reads them with `Config::from_env_with_prefix`, and the replay line names the same variables. To replay some other way, give `Config::replay_hint` the line to print:
+
+```rust
+use compio_sim::runner::Config;
+
+// Reads MYAPP_SIM_SEED, MYAPP_SIM_SEEDS, MYAPP_SIM_FIRST_SEED,
+// MYAPP_SIM_CHECK_DETERMINISM and MYAPP_SIM_COVERAGE, and prints
+// `replay with MYAPP_SIM_SEED=7 cargo test <name>` when seed 7 fails.
+let config = Config::from_env_with_prefix("MYAPP_SIM");
+
+// Or print a line of your own.
+let config = config.replay_hint(|seed, test| format!("replay with just sim-replay {seed} {test}"));
+config.run("leader_moves", || async { /* ... */ });
 ```
 
 In this repository, `just sim-test 1000` runs 1000 seeds with the determinism check, and `just sim-replay 17 gives_up` replays one seed.
@@ -101,7 +119,7 @@ let digest = sim.trace().digest(); // the same for every run of seed 7
 
 compio sets up some futures, such as `sleep`, when they are created, so create them inside `sim.enter(..)` or inside an `async` block passed to `block_on`. `runner::Test` lets a test configure its `Builder` and call `block_on` several times, and `runner::Config` runs such a test over a range of seeds.
 
-`block_on` returns `Error::Deadlock` when the body is pending, no task can run and no timer is pending. It returns `Error::TimeLimit`, naming the seed and the limit, once virtual time would pass `Builder::time_limit`: an hour by default, so a seed stuck in a timer loop fails instead of spinning forever. Raise the limit for a test that runs longer, or turn it off with `Builder::time_limit(None)`. It returns `Error::Livelock` after 5,000,000 steps without virtual time moving, when tasks keep waking each other and never wait; `Builder::livelock_limit` changes the count or turns the check off.
+`block_on` returns `Error::Deadlock` when the body is pending, no task can run and no timer is pending. It returns `Error::TimeLimit`, naming the seed and the limit, once virtual time would pass `Builder::time_limit`: an hour by default, so a seed stuck in a timer loop fails instead of spinning forever. Raise the limit for a test that runs longer, or turn it off with `Builder::time_limit(None)`. It returns `Error::Livelock` after 5,000,000 steps without virtual time moving, when tasks keep waking each other and never wait; `Builder::livelock_limit` changes the count or turns the check off. A busy-wait on the clock that never ends fails with `Error::Livelock` too; see the determinism skill.
 
 ## Limits of 0.1
 

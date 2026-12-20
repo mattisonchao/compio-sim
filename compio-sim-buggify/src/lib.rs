@@ -1,10 +1,11 @@
-//! Fault injection points and per-process state for code tested with
-//! [compio-sim].
+//! Fault injection points and per-process and per-core state for code
+//! tested with [compio-sim].
 //!
 //! This crate is small and has no dependencies, so library code can depend
 //! on it directly while compio-sim itself stays a dev-dependency. Without
 //! `--cfg compio_sim` it compiles away: [`buggify!`] is `false`, [`value`] is
-//! `None` and [`process_local!`] is a plain lazily made static.
+//! `None`, [`process_local!`] is a plain lazily made static and
+//! [`core_local!`] is the `thread_local!` it declares.
 //!
 //! # `buggify!`
 //!
@@ -74,8 +75,33 @@
 //! SERVED.with(|served| served.fetch_add(1, Ordering::Relaxed));
 //! ```
 //!
+//! # `core_local!`
+//!
+//! Every core of every simulated process runs on the same OS thread, so a
+//! `thread_local!` is shared by all of them, while on a real machine each
+//! core's thread has its own. A per-thread registry (a connection pool, a
+//! cache, the receivers of a thread-per-core server) declared with
+//! `core_local!` instead gets one value per core of each process
+//! incarnation, made on first use and dropped when the process is killed.
+//! Code outside any process gets one value per simulation, and code outside
+//! any simulation the plain `thread_local!`. The syntax is that of
+//! `thread_local!`, and the value need not be `Send` or `Sync`.
+//!
+//! ```
+//! use std::cell::RefCell;
+//! use std::collections::BTreeMap;
+//!
+//! compio_sim_buggify::core_local! {
+//!     /// This core's open connections, by peer.
+//!     static CONNECTIONS: RefCell<BTreeMap<String, u32>> = RefCell::new(BTreeMap::new());
+//! }
+//!
+//! CONNECTIONS.with(|c| c.borrow_mut().insert("db-1".to_owned(), 7));
+//! ```
+//!
 //! [compio-sim]: https://github.com/mattisonchao/compio-sim
 
+mod core_local;
 mod macros;
 mod process_local;
 mod value;
@@ -84,5 +110,6 @@ mod value;
 #[doc(hidden)]
 pub mod hook;
 
+pub use self::core_local::CoreLocal;
 pub use self::process_local::ProcessLocal;
 pub use self::value::value;

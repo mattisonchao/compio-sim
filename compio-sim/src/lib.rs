@@ -63,7 +63,7 @@ pub mod workload;
 #[cfg(compio_sim)]
 mod world;
 
-pub use compio_sim_buggify::{ProcessLocal, buggify, process_local};
+pub use compio_sim_buggify::{CoreLocal, ProcessLocal, buggify, core_local, process_local};
 #[cfg(feature = "macros")]
 pub use compio_sim_macros::test;
 
@@ -71,5 +71,5 @@ pub use crate::context::{is_simulation, outside_simulation, seed};
 pub use crate::escape::Escapes;
 pub use crate::process::core_index;
 pub use crate::sched::Scheduling;
-pub use crate::sim::{Builder, Error, Sim};
+pub use crate::sim::{Builder, Error, LivelockCause, Sim};
 pub use crate::trace::{Divergence, Event, Stream, Trace};

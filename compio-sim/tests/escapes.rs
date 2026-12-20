@@ -177,3 +177,106 @@ fn warnings_let_path_calls_through() {
         })
         .unwrap();
 }
+
+/// `io_uring_setup` through `syscall`, as the `io-uring` crate makes it for
+/// a compio driver that is not the simulated one. Returns the ring's fd, or
+/// the error.
+fn io_uring_setup() -> std::io::Result<libc::c_int> {
+    // `struct io_uring_params` is 120 bytes; zeros ask for the defaults.
+    let mut params = [0u64; 15];
+    // SAFETY: the kernel writes at most the 120 bytes of `params`.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_io_uring_setup,
+            8 as libc::c_long,
+            params.as_mut_ptr(),
+        )
+    };
+    if fd < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(libc::c_int::try_from(fd).expect("an fd"))
+    }
+}
+
+/// `io_uring_enter` on `ring` with nothing to submit or wait for.
+fn io_uring_enter(ring: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: no submissions, no wait, no signal mask.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_io_uring_enter,
+            ring as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            std::ptr::null::<libc::c_void>(),
+            0 as libc::c_long,
+        )
+    };
+    if result < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn close(fd: libc::c_int) {
+    // SAFETY: the test owns `fd`.
+    unsafe { libc::close(fd) };
+}
+
+#[test]
+fn a_real_io_uring_is_an_escape() {
+    let mut error = None;
+    let result = sim(Escapes::fail()).block_on(async {
+        error = io_uring_setup().err();
+    });
+    assert_eq!(escape_of(result), "io_uring_setup");
+    assert_eq!(error.unwrap().raw_os_error(), Some(libc::EPERM));
+}
+
+#[test]
+fn entering_a_ring_made_inside_is_an_escape() {
+    let result = sim(Escapes::fail().allow("io_uring_setup")).block_on(async {
+        let ring = io_uring_setup().unwrap();
+        let entered = io_uring_enter(ring);
+        close(ring);
+        entered
+    });
+    assert_eq!(escape_of(result), "io_uring_enter");
+}
+
+#[test]
+fn allowed_io_uring_calls_reach_the_kernel() {
+    let escapes = Escapes::fail()
+        .allow("io_uring_setup")
+        .allow("io_uring_enter");
+    sim(escapes)
+        .block_on(async {
+            let ring = io_uring_setup().unwrap();
+            io_uring_enter(ring).unwrap();
+            close(ring);
+        })
+        .unwrap();
+}
+
+#[test]
+fn io_uring_outside_a_simulation_is_not_an_escape() {
+    let ring = io_uring_setup().unwrap();
+    io_uring_enter(ring).unwrap();
+    // A ring made outside can be used inside too.
+    sim(Escapes::fail())
+        .block_on(async move { io_uring_enter(ring).unwrap() })
+        .unwrap();
+    close(ring);
+    let ring = io_uring_setup().unwrap();
+    close(ring);
+}
+
+#[test]
+fn the_io_uring_library_of_a_compio_driver_is_caught() {
+    let result = sim(Escapes::fail()).block_on(async { io_uring::IoUring::new(8).map(drop) });
+    assert_eq!(escape_of(result), "io_uring_setup");
+    // Outside a simulation it makes a real ring.
+    io_uring::IoUring::new(8).unwrap();
+}

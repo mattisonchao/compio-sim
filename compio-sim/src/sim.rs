@@ -23,6 +23,10 @@ use crate::{Scheduling, context};
 /// How long, in real time, an idle simulation waits for real I/O by default.
 const DEFAULT_IO_GRACE: Duration = Duration::from_millis(100);
 
+/// The runtimes the run loop goes through: the root's, then each booted
+/// process core's.
+type RuntimeList = Rc<[(Active, Runtime)]>;
+
 /// How many steps the run loop takes without virtual time moving, by default,
 /// before it reports a livelock.
 const DEFAULT_LIVELOCK_LIMIT: u64 = 5_000_000;
@@ -49,16 +53,21 @@ pub struct Builder {
     io_grace: Duration,
     time_limit: Option<Duration>,
     livelock_limit: Option<u64>,
+    clock_spin: Option<crate::time::ClockSpin>,
     wall_clock: SystemTime,
     escapes: Escapes,
     #[cfg(compio_sim)]
     udp_loss: f64,
+    #[cfg(compio_sim)]
+    cancelled_accept_lands: f64,
     #[cfg(compio_sim)]
     max_read_chunk: usize,
     #[cfg(compio_sim)]
     net_latency: (Duration, Duration),
     #[cfg(compio_sim)]
     connect_timeout: Option<Duration>,
+    #[cfg(compio_sim)]
+    time_wait: Option<Duration>,
     scheduling: Scheduling,
     buggify: crate::buggify::Plan,
 }
@@ -79,16 +88,21 @@ impl Builder {
             io_grace: DEFAULT_IO_GRACE,
             time_limit: Some(DEFAULT_TIME_LIMIT),
             livelock_limit: Some(DEFAULT_LIVELOCK_LIMIT),
+            clock_spin: Some(crate::time::ClockSpin::default()),
             wall_clock: SystemTime::UNIX_EPOCH + DEFAULT_WALL_EPOCH,
             escapes: Escapes::default(),
             #[cfg(compio_sim)]
             udp_loss: 0.0,
+            #[cfg(compio_sim)]
+            cancelled_accept_lands: 0.0,
             #[cfg(compio_sim)]
             max_read_chunk: usize::MAX,
             #[cfg(compio_sim)]
             net_latency: world::Config::default().net_latency,
             #[cfg(compio_sim)]
             connect_timeout: None,
+            #[cfg(compio_sim)]
+            time_wait: world::Config::default().time_wait,
             scheduling: Scheduling::Random,
             buggify: crate::buggify::Plan::default(),
         }
@@ -138,6 +152,18 @@ impl Builder {
         self
     }
 
+    /// Sets how code that busy-waits on the clock is treated (`--cfg
+    /// compio_sim` on Linux): after a [threshold](crate::time::ClockSpin) of
+    /// clock reads in one scheduler step, each read moves virtual time a
+    /// little, so a loop waiting for a moment passes it; past a limit the run
+    /// fails with [`Error::Livelock`]. Defaults to
+    /// [`ClockSpin::default`](crate::time::ClockSpin::default). `None`
+    /// leaves the clock still within a step, so such a loop never ends.
+    pub fn clock_spin(&mut self, spin: impl Into<Option<crate::time::ClockSpin>>) -> &mut Self {
+        self.clock_spin = spin.into();
+        self
+    }
+
     /// Sets what the wall clock reads when the simulation starts. It then
     /// moves with virtual time. Defaults to 2025-01-01 00:00:00 UTC.
     ///
@@ -162,6 +188,24 @@ impl Builder {
     #[cfg(compio_sim)]
     pub fn udp_loss(&mut self, p: f64) -> &mut Self {
         self.udp_loss = p;
+        self
+    }
+
+    /// Makes a cancelled accept still take a connection with probability `p`
+    /// (`--cfg compio_sim` only). On io_uring an accept can complete in the
+    /// kernel just as it is cancelled; the driver then closes the
+    /// connection it got, so its client sees the connection reset or closed
+    /// although no accept returned it. With this fault, when an accept that
+    /// waits on a listener is cancelled (its future dropped, or its process
+    /// killed) while a connection is queued, the head of the queue is taken
+    /// and closed with probability `p`. Off by default, so seeds without it
+    /// draw nothing more.
+    ///
+    /// [`net::set_cancelled_accept_lands`](crate::net::set_cancelled_accept_lands)
+    /// changes it while the simulation runs.
+    #[cfg(compio_sim)]
+    pub fn cancelled_accept_lands(&mut self, p: f64) -> &mut Self {
+        self.cancelled_accept_lands = p;
         self
     }
 
@@ -207,6 +251,21 @@ impl Builder {
     #[cfg(compio_sim)]
     pub fn connect_timeout(&mut self, timeout: impl Into<Option<Duration>>) -> &mut Self {
         self.connect_timeout = timeout.into();
+        self
+    }
+
+    /// Sets how long a TCP connection on the simulated network stays in
+    /// TIME_WAIT after the side that closes first closes it (`--cfg
+    /// compio_sim` only). Meanwhile its address stays held: a `bind` to it
+    /// fails with [`AddrInUse`](std::io::ErrorKind::AddrInUse) unless both
+    /// sockets set `SO_REUSEADDR` (or both `SO_REUSEPORT`), as on Linux.
+    ///
+    /// Defaults to 60 seconds of virtual time, Linux's `TCP_TIMEWAIT_LEN`.
+    /// `None` turns TIME_WAIT off; open connections still hold their
+    /// address.
+    #[cfg(compio_sim)]
+    pub fn time_wait(&mut self, duration: impl Into<Option<Duration>>) -> &mut Self {
+        self.time_wait = duration.into();
         self
     }
 
@@ -283,6 +342,7 @@ impl Builder {
                 .unwrap_or_default(),
         );
         shared.set_escapes(self.escapes.clone());
+        shared.set_clock_spin(self.clock_spin);
         for (name, planned) in &self.buggify.forces {
             shared.forces.apply(&shared, name, planned.forcing());
         }
@@ -298,9 +358,11 @@ impl Builder {
         let (world, context) = {
             let config = world::Config {
                 udp_loss: self.udp_loss,
+                cancelled_accept_lands: self.cancelled_accept_lands,
                 max_read_chunk: self.max_read_chunk,
                 net_latency: self.net_latency,
                 connect_timeout: self.connect_timeout,
+                time_wait: self.time_wait,
                 ..world::Config::default()
             };
             let world = Rc::new(World::new(shared.clone(), config));
@@ -328,6 +390,7 @@ impl Builder {
             time_limit: self.time_limit,
             livelock_limit: self.livelock_limit,
             picker: RefCell::new(RuntimePicker::new(self.scheduling)),
+            runtimes: RefCell::new(None),
             #[cfg(compio_sim)]
             world,
             #[cfg(compio_sim)]
@@ -364,6 +427,9 @@ pub struct Sim {
     livelock_limit: Option<u64>,
     // Chooses the runtime to tick when several have work.
     picker: RefCell<RuntimePicker>,
+    // The list of runtimes the run loop goes through, with the cluster's
+    // runtimes version it was built for.
+    runtimes: RefCell<Option<(u64, RuntimeList)>>,
     #[cfg(compio_sim)]
     world: Rc<World>,
     #[cfg(compio_sim)]
@@ -488,6 +554,19 @@ impl Sim {
         let result = catch_unwind(AssertUnwindSafe(|| {
             runtime.enter(|| self.drive(runtime, future))
         }));
+        // A clock spin past its limit ends the run, by a panic out of the
+        // clock read or after code caught that panic.
+        if let Some(reads) = self.shared.take_clock_spin_failure() {
+            if result.is_err() {
+                drop(root);
+                self.tear_down();
+            }
+            return Err(Error::Livelock {
+                steps: reads,
+                elapsed: self.elapsed(),
+                cause: LivelockCause::ClockSpin,
+            });
+        }
         match result {
             Ok(result) => match self.shared.take_escape() {
                 Some(escape) => Err(Error::Escape(Box::new(escape))),
@@ -510,6 +589,8 @@ impl Sim {
     /// its world, which keeps the simulation's state: a cycle that would
     /// otherwise outlive the simulation, with every socket and fd it holds.
     fn tear_down(&mut self) {
+        // The run loop's list holds every runtime too.
+        self.runtimes.get_mut().take();
         let processes = self.shared.cluster.borrow_mut().take_runtimes();
         drop(processes);
         drop(self.runtime.take());
@@ -527,6 +608,7 @@ impl Sim {
         let mut still = (self.elapsed(), 0u64);
 
         loop {
+            self.shared.step_clock_reads();
             if let Some(limit) = self.livelock_limit {
                 let now = self.elapsed();
                 if now != still.0 {
@@ -537,6 +619,7 @@ impl Sim {
                     return Err(Error::Livelock {
                         steps: limit,
                         elapsed: now,
+                        cause: LivelockCause::Steps,
                     });
                 }
             }
@@ -552,14 +635,14 @@ impl Sim {
             }
             // Nothing is queued. Pick up finished I/O, expired timers,
             // deferred and cross-thread wakes in every runtime.
-            for (process, rt) in &runtimes {
+            for (process, rt) in runtimes.iter() {
                 self.shared
                     .as_active(*process, || rt.poll_with(Some(Duration::ZERO)));
             }
             if Self::any_scheduled(&runtimes) || root.is_woken() {
                 continue;
             }
-            for (process, rt) in &runtimes {
+            for (process, rt) in runtimes.iter() {
                 self.tick(*process, rt);
             }
             if Self::any_scheduled(&runtimes) || root.is_woken() {
@@ -588,7 +671,7 @@ impl Sim {
                             // the world yet. Poll once more without a
                             // timeout: a driver asks the world to wait only
                             // when it has nothing to do.
-                            for (process, rt) in &runtimes {
+                            for (process, rt) in runtimes.iter() {
                                 self.shared.as_active(*process, || rt.poll_with(None));
                             }
                             if self.world.driver_was_busy()
@@ -640,16 +723,27 @@ impl Sim {
     }
 
     /// The root runtime, then the runtime of every process that has booted.
-    fn runtimes(&self, root: &Runtime) -> Vec<(Active, Runtime)> {
-        let mut runtimes = vec![(None, root.clone())];
-        runtimes.extend(
-            self.shared
-                .cluster
-                .borrow()
-                .runtimes()
-                .into_iter()
-                .map(|(p, rt)| (Some(p), rt)),
-        );
+    ///
+    /// The run loop asks at every step, and the list changes only when a
+    /// process boots for the first time, so it is built once per change.
+    fn runtimes(&self, root: &Runtime) -> RuntimeList {
+        let cluster = self.shared.cluster.borrow();
+        let version = cluster.runtimes_version();
+        let mut cache = self.runtimes.borrow_mut();
+        if let Some((cached, runtimes)) = &*cache
+            && *cached == version
+        {
+            return runtimes.clone();
+        }
+        let runtimes: RuntimeList = std::iter::once((None, root.clone()))
+            .chain(
+                cluster
+                    .runtimes()
+                    .into_iter()
+                    .map(|(process, rt)| (Some(process), rt)),
+            )
+            .collect();
+        *cache = Some((version, runtimes.clone()));
         runtimes
     }
 
@@ -766,14 +860,18 @@ pub enum Error {
         /// The configured limit.
         limit: Duration,
     },
-    /// The run took the configured number of steps without virtual time
-    /// moving: tasks keep waking each other and never wait.
-    #[error("livelock at virtual time {elapsed:?}: {steps} steps without time moving")]
+    /// The run made no progress: tasks kept waking each other without
+    /// virtual time moving, or code busy-waited on the clock; see `cause`.
+    #[error("livelock at virtual time {elapsed:?}: {steps} {cause}")]
     Livelock {
-        /// The configured limit.
+        /// The limit that was reached: scheduler steps without time moving
+        /// ([`Builder::livelock_limit`]), or clock reads in one step
+        /// ([`ClockSpin`](crate::time::ClockSpin)).
         steps: u64,
         /// Virtual time elapsed when the livelock was found.
         elapsed: Duration,
+        /// What made no progress.
+        cause: LivelockCause,
     },
     /// Code inside the simulation reached the real machine around compio.
     /// See [`escape`](crate::escape).
@@ -796,4 +894,17 @@ pub enum Error {
 fn quoted(names: &[String]) -> String {
     let quoted: Vec<String> = names.iter().map(|name| format!("{name:?}")).collect();
     quoted.join(", ")
+}
+
+/// What an [`Error::Livelock`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum LivelockCause {
+    /// Tasks kept waking each other without waiting for time or I/O.
+    #[error("steps without time moving")]
+    Steps,
+    /// Code read the clock over and over in one scheduler step: a busy-wait
+    /// on the clock that never yields. See [`Builder::clock_spin`].
+    #[error("clock reads in one scheduler step: code busy-waits on the clock")]
+    ClockSpin,
 }

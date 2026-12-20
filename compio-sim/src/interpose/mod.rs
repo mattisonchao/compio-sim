@@ -11,7 +11,16 @@
 //! - [`clock`]: `clock_gettime`, `gettimeofday` and `time` read virtual time.
 //! - [`entropy`]: `getrandom`, `getentropy` and `syscall(SYS_getrandom, ..)`
 //!   hand out bytes from the simulation's entropy stream.
-//! - [`escape`]: calls that create real sockets, files or threads, resolve
+//! - [`syscall`]: calls by number; `SYS_getrandom` goes to [`entropy`], and
+//!   real io_uring (`SYS_io_uring_setup`, and enter and register on a ring
+//!   made inside) is reported as an escape.
+//! - [`socket`]: `socket`, `bind`, `listen` and `connect` make and set up
+//!   simulated sockets, so sockets built with `socket2` or `std::net` run on
+//!   the simulated network.
+//! - [`socket_io`]: `send`, `recv`, `read`, `write` and their relatives,
+//!   `shutdown` and `accept` on a simulated socket go to the world or are
+//!   escapes, never to the placeholder fd.
+//! - [`escape`]: calls that create real files or threads, resolve
 //!   names or sleep are reported as escapes.
 //! - `posix_fadvise` on a simulated file is recorded in its disk's trace.
 //!
@@ -25,6 +34,9 @@ mod elf;
 pub(crate) mod entropy;
 pub(crate) mod escape;
 mod fds;
+mod socket;
+mod socket_io;
 mod support;
+mod syscall;
 
 pub(crate) use self::support::{internal, is_internal, lookup, real, self_test, set_errno};

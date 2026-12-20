@@ -87,3 +87,78 @@ pub(crate) fn active_skew(shared: &context::Shared) -> i64 {
         .and_then(|skews| skews.get(&machine).copied())
         .unwrap_or(0)
 }
+
+/// How a simulation treats code that busy-waits on the clock: a loop that
+/// reads `Instant::now()` or `clock_gettime` until it passes a target,
+/// without ever yielding. Set it with
+/// [`Builder::clock_spin`](crate::Builder::clock_spin).
+///
+/// With `--cfg compio_sim` on Linux, virtual time only moves between
+/// scheduler steps, so such a loop would never end. Instead, once one step
+/// has read the clock `threshold` times, each further
+/// read moves virtual time forward by `step`, about what a
+/// read takes on a real machine, and the loop finishes after a bounded
+/// number of reads. Code that reads the clock less often never sees a
+/// difference. After `limit` reads in one step, the clock
+/// read fails, which makes `Instant::now()` panic out of the loop, and the
+/// run fails with [`Error::Livelock`](crate::Error::Livelock).
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use compio_sim::time::ClockSpin;
+///
+/// let spin = ClockSpin::default()
+///     .threshold(10_000)
+///     .step(Duration::from_nanos(50))
+///     .limit(1_000_000);
+/// compio_sim::Builder::new().clock_spin(spin);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ClockSpin {
+    /// Clock reads in one scheduler step before each read moves time.
+    pub threshold: u64,
+    /// How far virtual time moves on each read past the threshold.
+    pub step: Duration,
+    /// Clock reads in one scheduler step after which the run fails; `None`
+    /// never fails.
+    pub limit: Option<u64>,
+}
+
+impl Default for ClockSpin {
+    /// 100,000 reads, then 100 ns per read, failing at 10,000,000 reads
+    /// (about a second of virtual time spent spinning).
+    fn default() -> Self {
+        Self {
+            threshold: 100_000,
+            step: Duration::from_nanos(100),
+            limit: Some(10_000_000),
+        }
+    }
+}
+
+impl ClockSpin {
+    /// Sets how many clock reads one scheduler step makes before each
+    /// further read moves time.
+    #[must_use]
+    pub fn threshold(mut self, reads: u64) -> Self {
+        self.threshold = reads;
+        self
+    }
+
+    /// Sets how far virtual time moves on each read past the threshold.
+    #[must_use]
+    pub fn step(mut self, step: Duration) -> Self {
+        self.step = step;
+        self
+    }
+
+    /// Sets after how many clock reads in one scheduler step the run fails
+    /// with [`Error::Livelock`](crate::Error::Livelock); `None` never fails.
+    #[must_use]
+    pub fn limit(mut self, reads: impl Into<Option<u64>>) -> Self {
+        self.limit = reads.into();
+        self
+    }
+}

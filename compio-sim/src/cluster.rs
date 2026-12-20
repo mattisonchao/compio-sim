@@ -3,6 +3,7 @@
 //! The public handles live in [`machine`](crate::machine) and
 //! [`process`](crate::process); this is the state behind them.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -24,6 +25,9 @@ pub(crate) struct Cluster {
     datacenters: Vec<DatacenterState>,
     machines: Vec<MachineState>,
     processes: Vec<ProcessState>,
+    // Changes whenever the set of process runtimes does, so that the run loop
+    // can keep its list of them between steps.
+    runtimes_version: u64,
 }
 
 struct DatacenterState {
@@ -53,6 +57,8 @@ pub(crate) struct ProcessState {
     /// the first boot. A kill empties them but keeps them: other runtimes may
     /// hold wakers into them.
     pub(crate) runtimes: Vec<Runtime>,
+    // The cores stopped with `Process::stop_core` in this incarnation.
+    pub(crate) stopped_cores: BTreeSet<usize>,
     /// What the process is for: fault workloads never kill testers.
     pub(crate) role: crate::process::Role,
 }
@@ -140,9 +146,22 @@ impl Cluster {
             alive: false,
             cores,
             runtimes: Vec::new(),
+            stopped_cores: BTreeSet::new(),
             role: crate::process::Role::default(),
         });
         id
+    }
+
+    /// Changes whenever [`runtimes`](Self::runtimes) would return another
+    /// list.
+    pub(crate) fn runtimes_version(&self) -> u64 {
+        self.runtimes_version
+    }
+
+    /// Gives `process` its runtimes, one per core, at its first boot.
+    pub(crate) fn set_runtimes(&mut self, process: Process, runtimes: Vec<Runtime>) {
+        self.process_mut(process).runtimes = runtimes;
+        self.runtimes_version += 1;
     }
 
     /// The runtime of every core of every process that has booted, in process
@@ -162,6 +181,7 @@ impl Cluster {
 
     /// Takes every process runtime out, to drop them.
     pub(crate) fn take_runtimes(&mut self) -> Vec<Runtime> {
+        self.runtimes_version += 1;
         self.processes
             .iter_mut()
             .flat_map(|p| std::mem::take(&mut p.runtimes))

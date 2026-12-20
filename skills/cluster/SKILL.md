@@ -42,7 +42,7 @@ assert!(process::is_alive(server));
 - A kill closes what the process opened, as its OS would: peers get a FIN (or a RST with unread data), file locks are released. Its disk stays.
 - `process::current()` tells code which process it runs in; `None` in the test body.
 - A panic in a process fails the whole run.
-- State in `static`s and `thread_local!`s is shared by all processes and survives kills. Use `process_local!` (see the buggify skill) for state a crash must lose.
+- State in `static`s and `thread_local!`s is shared by all processes and survives kills. Use `process_local!` (see the buggify skill) for state a crash must lose, and `core_local!` for a `thread_local!` each core should have on its own.
 
 ## Machines and datacenters
 
@@ -70,7 +70,13 @@ With `--cfg compio_sim`, a machine has:
 
 A machine kill is a power loss: its sockets vanish without a FIN, so peers stay half-open until their own timeouts, and its disk loses what was not synced. The code of the test body is a host of its own, with its own disk.
 
-Each packet takes 50 µs to 2 ms one way; `Builder::net_latency` sets the range, zero included. Streams behave like TCP under load. A read returns between one byte and what has arrived, drawn from the seed, so code must handle short reads; `Builder::max_read_chunk` caps the size to make them shorter. A write waits while its socket's send buffer and the peer's receive buffer (`SO_SNDBUF`, `SO_RCVBUF`) hold bytes the peer has not read. A TCP connect across a partition waits until it heals; with `Builder::connect_timeout` it fails with `TimedOut` instead. TCP keep-alive works as on Linux, with its defaults: once a connection with `SO_KEEPALIVE` has heard nothing from its peer for `TCP_KEEPIDLE`, it probes every `TCP_KEEPINTVL`, and after `TCP_KEEPCNT` unanswered probes (the peer is behind a partition or its machine is off) reads fail with `TimedOut`; a rebooted peer resets it at the first probe. Options set through `socket2` on compio's fd reach the simulated socket, as compio-net's own setters do. Each machine also has an IPv6 address, `Machine::ip6()`, and an IPv6 socket bound to `[::]` takes IPv4 too, naming it `::ffff:a.b.c.d`. `net::rebind_nat(group, Rebinding::Port)` (or `Address`) moves the UDP flows of a group's clients to a new source port (or address), as a NAT rebinding does to a QUIC client; the `NatRebinding` fault workload does it at random times.
+A disk is strict by default: a rename is durable only once both directories are synced, and it may survive a power loss while the renamed file's unsynced writes do not, which is all POSIX promises. So writing a temporary file and renaming it over the old one without an fsync can leave an empty or torn file. ext4 in its default `data=ordered` mode, with its default `auto_da_alloc` option, detects this replace-via-rename pattern and writes the file's data before it commits the rename ([kernel docs](https://docs.kernel.org/admin-guide/ext4.html)). `disk.set_rename_ordering(RenameOrdering::Lenient)` models that: after a power loss, a rename over an existing file leaves the old file or the whole new content. A rename to a new name, and writes made after the rename, are not ordered, as on ext4. Keep strict to test code that must run on any file system.
+
+Each packet takes 50 µs to 2 ms one way; `Builder::net_latency` sets the range, zero included. Streams behave like TCP under load. A read returns between one byte and what has arrived, drawn from the seed, so code must handle short reads; `Builder::max_read_chunk` caps the size to make them shorter. A write waits while its socket's send buffer and the peer's receive buffer (`SO_SNDBUF`, `SO_RCVBUF`) hold bytes the peer has not read. A TCP connect across a partition waits until it heals; with `Builder::connect_timeout` it fails with `TimedOut` instead. TCP keep-alive works as on Linux, with its defaults: once a connection with `SO_KEEPALIVE` has heard nothing from its peer for `TCP_KEEPIDLE`, it probes every `TCP_KEEPINTVL`, and after `TCP_KEEPCNT` unanswered probes (the peer is behind a partition or its machine is off) reads fail with `TimedOut`; a rebooted peer resets it at the first probe. Options set through `socket2` on compio's fd reach the simulated socket, as compio-net's own setters do. Sockets built with `socket2` or `std::net` (create, set options, bind, listen, or a blocking connect) are simulated sockets of the calling process, ready to hand to compio with `from_std`. Each machine also has an IPv6 address, `Machine::ip6()`, and an IPv6 socket bound to `[::]` takes IPv4 too, naming it `::ffff:a.b.c.d`; with `IPV6_V6ONLY` set, binding an IPv4-mapped address fails with `EINVAL`, as on Linux. `net::rebind_nat(group, Rebinding::Port)` (or `Address`) moves the UDP flows of a group's clients to a new source port (or address), as a NAT rebinding does to a QUIC client; the `NatRebinding` fault workload does it at random times.
+
+Binding follows Linux. A TCP port stays held while connections on it are open, accepted ones included, and after the side that closes first closes: in FIN_WAIT until the peer's FIN arrives (at most 60 virtual seconds), then for 60 virtual seconds of TIME_WAIT. A reset, or data reaching the closed side before the peer's FIN, frees the port at once, and a power loss forgets it. Closing with `SO_LINGER` on and a zero timeout aborts instead: the peer gets a RST (`ConnectionReset`) and the port is free at once. A bind over a held port fails with `AddrInUse` unless both the new socket and the one that held the port set `SO_REUSEADDR` (accepted connections take it from their listener; `TcpListener::bind` sets it) or both set `SO_REUSEPORT`; without `SO_REUSEPORT` on both, nothing binds over an active listener. So a restarted server rebinds at once only if it and its previous run set `SO_REUSEADDR`. `Builder::time_wait` changes the duration, and `None` turns TIME_WAIT off.
+
+An accept that is cancelled (its future dropped, or its task cancelled) gives up its claim on the listen queue: a connection that arrives later waits for the next accept. On io_uring an accept can still complete in the kernel just as it is cancelled, and the driver then closes the connection it took, so its client sees it close although no accept returned it. `Builder::cancelled_accept_lands(p)` models that race: a cancel that finds a connection queued takes and closes the head of the queue with probability `p`. `net::set_cancelled_accept_lands` changes it at run time, until `net::heal_all`. It is off by default.
 
 ## Cores
 
@@ -95,9 +101,28 @@ process::Builder::new("server").cores(4).spawn(|| async {
 
 - Each core is a compio runtime; `main` runs on core 0. Wakers and channels work across cores.
 - With `SO_REUSEPORT`, new connections spread over the cores' listeners at random, and UDP datagrams of one sender stay on one socket.
-- A classic BPF program attached with `SO_ATTACH_REUSEPORT_CBPF` (through libc `setsockopt`, as on Linux) picks the socket instead: it returns the index in the group, in bind order, and the last socket takes the place of one that leaves. It runs on a datagram's payload, or on a SYN's payload, which is empty. An index past the end falls back to the hash. `SO_DETACH_REUSEPORT_BPF` removes it.
+- A classic BPF program attached with `SO_ATTACH_REUSEPORT_CBPF` (through libc `setsockopt`, as on Linux) picks the socket instead, for groups made with compio or with `socket2`: it returns the index in the group, in bind order, and the last socket takes the place of one that leaves. It runs on a datagram's payload, or on a SYN's payload, which is empty. An index past the end falls back to the hash. `SO_DETACH_REUSEPORT_BPF` removes it.
 - An accepted socket can move to another core: take it out with `SharedFd::take`, then adopt it there with `TcpStream::from_std`.
 - A kill ends all cores together; a restart reuses them.
+- All cores run on one OS thread, so they share every `thread_local!`. Declare per-thread registries with `core_local!` (see the buggify skill) to give each core its own.
+
+### Stopping one core
+
+`Process::stop_core` ends one core while the others keep running, as when one thread of a thread-per-core server dies:
+
+```rust
+let server = process::Builder::new("server").cores(4).spawn(main);
+// ... connections spread over the cores ...
+server.stop_core(2);
+assert!(server.is_core_stopped(2));
+```
+
+- The core's tasks are dropped before any other task runs, as in a kill; whoever awaits one gets `JoinError::Cancelled`.
+- With `--cfg compio_sim`, the sockets the core holds close, so their peers see EOF or a reset. A socket belongs to the core that opened or accepted it, or to the last core that used it after a hand-over. Its listeners leave their `SO_REUSEPORT` groups, so new connections go to the other cores.
+- `spawn_on_core` onto a stopped core panics; `try_spawn_on_core` returns `SpawnError::Stopped`.
+- With `--cfg compio_sim`, the core's `core_local!` values are dropped, as a dead thread's thread-locals are; the core makes fresh ones when work runs there again.
+- `Process::start_core` brings the core back empty. A restart boots every core.
+- The stop and the start are in the trace (`Event::CoreStop`, `Event::CoreStart`), so a seed replays them at the same step.
 
 ## Lifecycle callbacks
 

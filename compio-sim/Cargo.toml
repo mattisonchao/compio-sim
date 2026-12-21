@@ -46,3 +46,7 @@ workspace = true
 [[test]]
 name = "attribute"
 required-features = ["macros"]
+
+[[test]]
+name = "attribute_helpers"
+required-features = ["macros"]

@@ -9,7 +9,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use compio::runtime::{Runtime, TaskTag};
-use compio_sim_buggify::hook::{Hook, Site};
+use compio_sim_buggify::hook::{Hook, Paused, Site};
 
 use crate::context::Shared;
 use crate::coverage::Report;
@@ -159,6 +159,10 @@ impl fmt::Debug for State {
 }
 
 impl Hook for Shared {
+    fn barrier(&self, name: &str) -> Option<Paused> {
+        crate::barrier::arrive(self, name)
+    }
+
     fn buggify(&self, site: &'static Site, fire: f64) -> bool {
         // A site that can't fire draws nothing, so adding one leaves the
         // seed's other choices as they were.

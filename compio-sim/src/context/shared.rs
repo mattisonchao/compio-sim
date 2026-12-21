@@ -47,6 +47,9 @@ pub(crate) struct Shared {
     pub(crate) forces: crate::buggify::Forces,
     #[cfg(compio_sim)]
     pub(crate) buggify: crate::buggify::State,
+    // The barriers the test registered.
+    #[cfg(compio_sim)]
+    pub(crate) barriers: RefCell<crate::barrier::Registry>,
     #[cfg(compio_sim)]
     world: RefCell<std::rc::Weak<crate::world::World>>,
     pub(crate) cluster: RefCell<Cluster>,
@@ -100,6 +103,8 @@ impl Shared {
             forces: crate::buggify::Forces::default(),
             #[cfg(compio_sim)]
             buggify: crate::buggify::State::new(seed),
+            #[cfg(compio_sim)]
+            barriers: RefCell::default(),
             #[cfg(compio_sim)]
             world: RefCell::new(std::rc::Weak::new()),
             cluster: RefCell::default(),

@@ -62,6 +62,8 @@ machine::kill_datacenter(dc);
 
 `process::spawn` gives a process a machine of its own, named like the process.
 
+Fault rules and helpers can target a node by name instead of keeping their own map: `machine::by_name("db-1")` and `process::by_name("server")` return the first handle with that name (or `None`), and `Machine::name()` and `Process::name()` read it back. An empty name becomes `machine-<number>` or `process-<number>`. Names survive kills and reboots. The trace keeps them too: `trace.process_name(p)`, `trace.describe(event)` and the trace's `Display` show events such as `stop core 1 of process 0 ("server" on "db-1")`, and a run that does not replay names the processes its first differing events are about.
+
 With `--cfg compio_sim`, a machine has:
 
 - one IPv4 address, `10.<datacenter>.<n>.1`, and its name in DNS;

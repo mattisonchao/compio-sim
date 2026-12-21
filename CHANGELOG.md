@@ -12,6 +12,12 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   was. `buggify!(name = .., off, fired = expr)` lets the caller decide when it
   fires, and the coverage report counts it. `buggify::unforce` and
   `Builder::buggify_unforce` undo a force (#23).
+- Names for machines and processes: `Machine::name`, `Process::name`,
+  `machine::by_name` and `process::by_name`. An empty name becomes
+  `machine-<number>` or `process-<number>`. The trace keeps the names
+  (`Trace::machine_name`, `Trace::process_name`, `Trace::describe`, and a
+  `Display` with one event a line), and the report of a seed that does not
+  replay names the processes its differing events are about (#22).
 
 ### Changed
 

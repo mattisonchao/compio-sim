@@ -524,9 +524,10 @@ impl Config {
             };
             let replay = self.replay_line(seed, name, Determinism::Failed);
             if let Some(divergence) = first.first_divergence(&second) {
+                let names = first.names_in(&divergence);
                 return SeedEnd::Diverged(format!(
                     "compio-sim: `{name}` is not deterministic with seed {seed}, \
-                     {divergence}\n{replay}"
+                     {divergence}{names}\n{replay}"
                 ));
             }
             if first_datagrams != second_datagrams {

@@ -2,6 +2,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::buggify::Force;
+use crate::machine::Machine;
 use crate::process::Process;
 
 /// One nondeterministic choice the simulation made.
@@ -196,6 +197,42 @@ impl fmt::Display for Event {
     }
 }
 
+impl Event {
+    /// The process the event is about, if any.
+    fn process(self) -> Option<Process> {
+        match self {
+            Self::CoreStop { process, .. } | Self::CoreStart { process, .. } => Some(process),
+            _ => None,
+        }
+    }
+}
+
+/// An event with the names of the process it is about; see
+/// [`Trace::describe`].
+struct Described<'a> {
+    trace: &'a Trace,
+    event: &'a Event,
+}
+
+impl fmt::Display for Described<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.event)?;
+        match self.event.process().and_then(|p| self.trace.names_of(p)) {
+            Some(names) => write!(f, " ({names})"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl fmt::Display for Trace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for event in &self.events {
+            writeln!(f, "{}", self.describe(event))?;
+        }
+        Ok(())
+    }
+}
+
 /// A `buggify!` site as the trace shows it: its failpoint's name, or else
 /// where it is.
 struct SiteName<'a>(Option<&'static str>, &'a str, u32, u32);
@@ -210,17 +247,93 @@ impl fmt::Display for SiteName<'_> {
     }
 }
 
-/// The events of a simulation, in order.
+/// The events of a simulation, in order, and the names of its machines and
+/// processes.
 ///
 /// Compare two traces with [`Trace::first_divergence`], or keep only the
-/// [`Trace::digest`] of a run to compare against later.
+/// [`Trace::digest`] of a run to compare against later. Its [`Display`]
+/// shows one event a line, with the names of the processes they are about
+/// (see [`Trace::describe`]).
+///
+/// [`Display`]: fmt::Display
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Trace {
     events: Vec<Event>,
     hash: u64,
+    // Kept beside the events, outside the digest: they come from the code,
+    // not from the seed.
+    machines: Vec<String>,
+    processes: Vec<(String, Machine)>,
 }
 
 impl Trace {
+    pub(crate) fn name_machine(&mut self, machine: Machine, name: &str) {
+        let index = machine.id() as usize;
+        if self.machines.len() <= index {
+            self.machines.resize(index + 1, String::new());
+        }
+        name.clone_into(&mut self.machines[index]);
+    }
+
+    pub(crate) fn name_process(&mut self, process: Process, name: &str, machine: Machine) {
+        let index = process.id() as usize;
+        if self.processes.len() <= index {
+            self.processes.resize(index + 1, (String::new(), machine));
+        }
+        self.processes[index] = (name.to_owned(), machine);
+    }
+
+    /// The name of `machine` in this run, if it was added.
+    #[must_use]
+    pub fn machine_name(&self, machine: Machine) -> Option<&str> {
+        self.machines.get(machine.id() as usize).map(String::as_str)
+    }
+
+    /// The name of `process` in this run, if it was spawned.
+    #[must_use]
+    pub fn process_name(&self, process: Process) -> Option<&str> {
+        self.processes
+            .get(process.id() as usize)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// Shows `event` as its [`Display`](fmt::Display) does, followed by the
+    /// names of the process it is about and its machine, such as
+    /// `stop core 1 of process 0 ("server" on "db-1")`.
+    #[must_use]
+    pub fn describe<'a>(&'a self, event: &'a Event) -> impl fmt::Display + 'a {
+        Described { trace: self, event }
+    }
+
+    /// The names of the processes that the events of `divergence` are about,
+    /// for the report of a run that did not replay; empty if they have none.
+    pub(crate) fn names_in(&self, divergence: &Divergence) -> String {
+        let mut names = String::new();
+        for event in [divergence.left, divergence.right].iter().flatten() {
+            if let Some(process) = event.process()
+                && let Some(name) = self.names_of(process)
+                && !names.contains(&name)
+            {
+                names.push_str(if names.is_empty() { " (" } else { ", " });
+                names.push_str(&format!("process {} is {name}", process.id()));
+            }
+        }
+        if !names.is_empty() {
+            names.push(')');
+        }
+        names
+    }
+
+    /// `"server" on "db-1"` for a process named `server` on the machine
+    /// `db-1`.
+    fn names_of(&self, process: Process) -> Option<String> {
+        let (name, machine) = self.processes.get(process.id() as usize)?;
+        Some(match self.machine_name(*machine) {
+            Some(host) => format!("{name:?} on {host:?}"),
+            None => format!("{name:?}"),
+        })
+    }
+
     pub(crate) fn push(&mut self, event: Event) {
         let (tag, value) = match event {
             Event::Advance { to } => (1, u64::try_from(to.as_nanos()).unwrap_or(u64::MAX)),
@@ -430,6 +543,41 @@ mod tests {
                 left: None,
                 right: Some(b)
             })
+        );
+    }
+
+    #[test]
+    fn a_divergence_names_the_processes_it_is_about() {
+        let mut named = Trace::default();
+        named.name_machine(Machine(0), "db-1");
+        named.name_process(Process(0), "server", Machine(0));
+        let stop = Event::CoreStop {
+            process: Process(0),
+            core: 1,
+        };
+        let start = Event::CoreStart {
+            process: Process(0),
+            core: 1,
+        };
+        let divergence = Divergence {
+            step: 0,
+            left: Some(stop),
+            right: Some(start),
+        };
+        assert_eq!(
+            named.names_in(&divergence),
+            " (process 0 is \"server\" on \"db-1\")"
+        );
+        let unnamed = Divergence {
+            step: 0,
+            left: Some(Event::Entropy { len: 1 }),
+            right: None,
+        };
+        assert_eq!(named.names_in(&unnamed), "");
+        assert_eq!(Trace::default().names_in(&divergence), "");
+        assert_eq!(
+            named.describe(&stop).to_string(),
+            "stop core 1 of process 0 (\"server\" on \"db-1\")"
         );
     }
 }

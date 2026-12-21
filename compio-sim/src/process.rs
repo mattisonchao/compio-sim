@@ -64,6 +64,17 @@ impl Process {
         self.0
     }
 
+    /// The name of the process, given to its [`Builder`], or
+    /// `process-<number>` when that was empty.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the simulation of the process.
+    #[must_use]
+    pub fn name(self) -> String {
+        context::with(|shared| shared.cluster.borrow().process(self).name.clone())
+    }
+
     /// The machine the process runs on.
     ///
     /// # Panics
@@ -214,7 +225,9 @@ pub struct Builder {
 }
 
 impl Builder {
-    /// A process named `name`, with one core, on a machine of its own.
+    /// A process named `name`, with one core, on a machine of its own. An
+    /// empty name becomes `process-<number>`. The trace keeps the name
+    /// ([`Trace::process_name`](crate::Trace::process_name)).
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -273,11 +286,26 @@ impl Builder {
             cluster.process_mut(process).role = self.role;
             (process, cluster.machine(machine).up)
         });
+        context::with(|shared| {
+            let name = shared.cluster.borrow().process(process).name.clone();
+            shared.name_process(process, &name, machine);
+        });
         if up {
             boot(process);
         }
         process
     }
+}
+
+/// The first process spawned with the name `name`, if any. Processes keep
+/// their names while they are dead.
+///
+/// # Panics
+///
+/// Panics outside a simulation.
+#[must_use]
+pub fn by_name(name: &str) -> Option<Process> {
+    context::with(|shared| shared.cluster.borrow().process_named(name))
 }
 
 /// Starts a process with one core that runs `main` on a machine of its own,

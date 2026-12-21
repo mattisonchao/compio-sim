@@ -42,7 +42,9 @@ use self::waiters::Waiters;
 pub(crate) use self::arrive::arrive;
 pub(crate) use self::bind::bind;
 pub(crate) use self::close::{close, forget, release_on_close, shutdown};
-pub(crate) use self::connect::{accept, cancel, connect, connect_timed_out, listen, reset_aborted};
+pub(crate) use self::connect::{
+    accept, cancel, connect, connect_nonblocking, connect_timed_out, listen, reset_aborted,
+};
 pub(crate) use self::faults::{
     add_latency, clog, heal, heal_all, partition, rebind_nat, reset, set_udp_faults,
 };

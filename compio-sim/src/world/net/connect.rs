@@ -256,3 +256,23 @@ pub(super) fn clear_connect_timeout(st: &mut State, h: SimHandle) {
         st.events.remove(&key);
     }
 }
+
+/// A non-blocking `connect(2)` of socket `h` through libc, on a socket open
+/// with `O_NONBLOCK`. As on Linux, a connect that must wait for its
+/// handshake fails with `EINPROGRESS` and goes on: `SO_ERROR` reports how
+/// it ended, and a connect after it gives `EALREADY` while it waits, then
+/// success once, then `EISCONN`. A datagram or Unix connect completes at
+/// once.
+pub(crate) fn connect_nonblocking(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
+    // No driver op waits on this attempt, so no cancel can name the id.
+    const ID: u64 = u64::MAX - 2;
+    if let SocketState::Connecting { result: None, .. } = st.socket(h)?.state {
+        return Err(errno(libc::EALREADY));
+    }
+    st.hold(h);
+    let mut cx = OpCx::new(OpId::new(ID), Waker::noop());
+    match connect(st, &mut cx, h, addr) {
+        Poll::Ready(result) => result,
+        Poll::Pending => Err(errno(libc::EINPROGRESS)),
+    }
+}

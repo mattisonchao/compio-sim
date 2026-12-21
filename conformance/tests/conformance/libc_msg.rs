@@ -1,0 +1,281 @@
+//! Socket I/O through libc's `sendmsg`, `recvmsg`, `sendto`, `readv` and
+//! `writev`, on sockets made with `std::net`: how the kernel reads a
+//! `msghdr` and an iovec array, and the limits it puts on a datagram.
+
+#![allow(unsafe_code, reason = "calls libc's socket functions directly")]
+
+use std::io;
+use std::mem::{size_of, zeroed};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::os::fd::AsRawFd;
+
+use compio_sim_conformance::conformance;
+use socket2::SockAddr;
+
+/// Two UDP sockets on the loopback address of `ip`'s family.
+fn udp_pair(ip: IpAddr) -> (UdpSocket, UdpSocket) {
+    let a = UdpSocket::bind((ip, 0)).unwrap();
+    let b = UdpSocket::bind((ip, 0)).unwrap();
+    (a, b)
+}
+
+fn v4() -> IpAddr {
+    IpAddr::V4(Ipv4Addr::LOCALHOST)
+}
+
+fn v6() -> IpAddr {
+    IpAddr::V6(Ipv6Addr::LOCALHOST)
+}
+
+/// The C result of a call that returns a count.
+fn result(n: isize) -> io::Result<usize> {
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(n as usize)
+    }
+}
+
+fn iovecs(bufs: &[&[u8]]) -> Vec<libc::iovec> {
+    bufs.iter()
+        .map(|b| libc::iovec {
+            iov_base: b.as_ptr().cast_mut().cast(),
+            iov_len: b.len(),
+        })
+        .collect()
+}
+
+/// `sendmsg` of `bufs` on `fd`, to the `name_len` bytes at `name`.
+fn send_msg(fd: i32, bufs: &[&[u8]], name: Option<&[u8]>, name_len: u32) -> io::Result<usize> {
+    let iov = iovecs(bufs);
+    // SAFETY: a zeroed msghdr is a valid empty one.
+    let mut msg: libc::msghdr = unsafe { zeroed() };
+    msg.msg_iov = iov.as_ptr().cast_mut();
+    msg.msg_iovlen = iov.len();
+    if let Some(name) = name {
+        assert!(
+            name_len as usize <= name.len(),
+            "the name buffer covers its length"
+        );
+        msg.msg_name = name.as_ptr().cast_mut().cast();
+        msg.msg_namelen = name_len;
+    }
+    // SAFETY: the iovecs and the name point at live buffers of their lengths.
+    result(unsafe { libc::sendmsg(fd, &msg, 0) })
+}
+
+/// What a `recvmsg` returned besides its count.
+struct Received {
+    len: usize,
+    from: Option<SocketAddr>,
+    name_len: u32,
+    flags: i32,
+    control: Vec<u8>,
+}
+
+/// `recvmsg` on `fd` into `bufs`, with a name buffer and `control` bytes of
+/// room for control messages.
+fn recv_msg(fd: i32, bufs: &mut [&mut [u8]], control: usize, flags: i32) -> io::Result<Received> {
+    let mut iov: Vec<libc::iovec> = bufs
+        .iter_mut()
+        .map(|b| libc::iovec {
+            iov_base: b.as_mut_ptr().cast(),
+            iov_len: b.len(),
+        })
+        .collect();
+    // SAFETY: a zeroed sockaddr_storage and msghdr are valid.
+    let mut name: libc::sockaddr_storage = unsafe { zeroed() };
+    // SAFETY: as above.
+    let mut msg: libc::msghdr = unsafe { zeroed() };
+    let mut cbuf = vec![0u8; control];
+    msg.msg_iov = iov.as_mut_ptr();
+    msg.msg_iovlen = iov.len();
+    msg.msg_name = (&raw mut name).cast();
+    msg.msg_namelen = size_of::<libc::sockaddr_storage>() as u32;
+    if control > 0 {
+        msg.msg_control = cbuf.as_mut_ptr().cast();
+        msg.msg_controllen = control;
+    }
+    // SAFETY: every pointer in `msg` names a live buffer of its length.
+    let len = result(unsafe { libc::recvmsg(fd, &mut msg, flags) })?;
+    cbuf.truncate(msg.msg_controllen);
+    Ok(Received {
+        len,
+        from: socket_addr(&name, msg.msg_namelen),
+        name_len: msg.msg_namelen,
+        flags: msg.msg_flags,
+        control: cbuf,
+    })
+}
+
+/// The socket address in the first `len` bytes of `storage`, if any.
+fn socket_addr(storage: &libc::sockaddr_storage, len: u32) -> Option<SocketAddr> {
+    if len == 0 {
+        return None;
+    }
+    // SAFETY: the storage holds `len` bytes of an address the kernel wrote.
+    let addr = unsafe {
+        let mut copy: socket2::SockAddrStorage = zeroed();
+        std::ptr::copy_nonoverlapping(
+            std::ptr::from_ref(storage).cast::<u8>(),
+            (&raw mut copy).cast::<u8>(),
+            len as usize,
+        );
+        SockAddr::new(copy, len)
+    };
+    addr.as_socket()
+}
+
+/// The bytes of `addr` as a C `sockaddr`.
+fn raw_addr(addr: SocketAddr) -> Vec<u8> {
+    let addr = SockAddr::from(addr);
+    // SAFETY: a SockAddr holds `len()` bytes at `as_ptr()`.
+    unsafe { std::slice::from_raw_parts(addr.as_ptr().cast::<u8>(), addr.len() as usize) }.to_vec()
+}
+
+/// The control messages in `control`: level, type and data.
+fn control_messages(control: &[u8]) -> Vec<(i32, i32, Vec<u8>)> {
+    let mut out = Vec::new();
+    // SAFETY: a zeroed msghdr is valid; the CMSG macros only read within
+    // `control`, whose length the msghdr gives.
+    unsafe {
+        let mut msg: libc::msghdr = zeroed();
+        msg.msg_control = control.as_ptr().cast_mut().cast();
+        msg.msg_controllen = control.len();
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            let header = *cmsg;
+            let data_len = header.cmsg_len - libc::CMSG_LEN(0) as usize;
+            let data = std::slice::from_raw_parts(libc::CMSG_DATA(cmsg), data_len).to_vec();
+            out.push((header.cmsg_level, header.cmsg_type, data));
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+    }
+    out
+}
+
+fn set_int_option(fd: i32, level: i32, name: i32, value: i32) -> io::Result<()> {
+    // SAFETY: the value is a live int of the length given.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            name,
+            (&raw const value).cast(),
+            size_of::<i32>() as u32,
+        )
+    };
+    result(rc as isize).map(drop)
+}
+
+conformance! {
+    /// Pins: sendmsg gathers its iovecs into one datagram, and recvmsg
+    /// scatters it over its iovecs, names the sender (`msg_namelen` is a
+    /// `sockaddr_in`'s size), and sets no flags and no control length when
+    /// no option asks for control messages.
+    async fn sendmsg_and_recvmsg_gather_and_scatter_a_datagram() {
+        let (a, b) = udp_pair(v4());
+        let to = raw_addr(b.local_addr().unwrap());
+        let n = send_msg(a.as_raw_fd(), &[b"he", b"llo"], Some(&to), to.len() as u32).unwrap();
+        assert_eq!(n, 5);
+        let (mut first, mut second) = ([0u8; 3], [0u8; 8]);
+        let got = recv_msg(b.as_raw_fd(), &mut [&mut first, &mut second], 64, 0).unwrap();
+        assert_eq!(got.len, 5);
+        assert_eq!((&first, &second[..2]), (b"hel", &b"lo"[..]));
+        assert_eq!(got.from, Some(a.local_addr().unwrap()));
+        assert_eq!(got.name_len as usize, size_of::<libc::sockaddr_in>());
+        assert_eq!(got.flags, 0);
+        assert!(got.control.is_empty(), "no control messages: {:?}", got.control);
+    }
+
+    /// Pins: recvmsg into a buffer smaller than the datagram returns the
+    /// part that fits with MSG_TRUNC in `msg_flags`, and with the MSG_TRUNC
+    /// flag returns the datagram's whole length.
+    async fn recvmsg_flags_a_truncated_datagram() {
+        let (a, b) = udp_pair(v4());
+        let to = b.local_addr().unwrap();
+        a.send_to(b"0123456789", to).unwrap();
+        a.send_to(b"0123456789", to).unwrap();
+        let mut buf = [0u8; 4];
+        let got = recv_msg(b.as_raw_fd(), &mut [&mut buf], 0, 0).unwrap();
+        assert_eq!((got.len, &buf), (4, b"0123"));
+        assert_ne!(got.flags & libc::MSG_TRUNC, 0, "flags {:#x}", got.flags);
+        let got = recv_msg(b.as_raw_fd(), &mut [&mut buf], 0, libc::MSG_TRUNC).unwrap();
+        assert_eq!(got.len, 10);
+        assert_ne!(got.flags & libc::MSG_TRUNC, 0, "flags {:#x}", got.flags);
+    }
+
+    /// Pins: with IP_PKTINFO and IP_RECVTOS on, recvmsg delivers an
+    /// `in_pktinfo` (interface 1, the loopback address) and the sender's TOS
+    /// byte.
+    async fn recvmsg_delivers_ipv4_pktinfo_and_tos() {
+        let (a, b) = udp_pair(v4());
+        set_int_option(b.as_raw_fd(), libc::IPPROTO_IP, libc::IP_PKTINFO, 1).unwrap();
+        set_int_option(b.as_raw_fd(), libc::IPPROTO_IP, libc::IP_RECVTOS, 1).unwrap();
+        set_int_option(a.as_raw_fd(), libc::IPPROTO_IP, libc::IP_TOS, 0x10).unwrap();
+        a.send_to(b"x", b.local_addr().unwrap()).unwrap();
+        let mut buf = [0u8; 4];
+        let got = recv_msg(b.as_raw_fd(), &mut [&mut buf], 128, 0).unwrap();
+        assert_eq!(got.len, 1);
+        let messages = control_messages(&got.control);
+        let pktinfo = messages
+            .iter()
+            .find(|(l, t, _)| (*l, *t) == (libc::IPPROTO_IP, libc::IP_PKTINFO))
+            .expect("an IP_PKTINFO message");
+        assert_eq!(pktinfo.2.len(), size_of::<libc::in_pktinfo>());
+        assert_eq!(i32::from_ne_bytes(pktinfo.2[..4].try_into().unwrap()), 1);
+        assert_eq!(pktinfo.2[8..12], [127, 0, 0, 1]);
+        let tos = messages
+            .iter()
+            .find(|(l, t, _)| (*l, *t) == (libc::IPPROTO_IP, libc::IP_TOS))
+            .expect("an IP_TOS message");
+        assert_eq!(tos.2, [0x10]);
+    }
+
+    /// Pins: with IPV6_RECVPKTINFO and IPV6_RECVTCLASS on, recvmsg delivers
+    /// an `in6_pktinfo` (`::1`, interface 1) and the traffic class as an int.
+    async fn recvmsg_delivers_ipv6_pktinfo_and_tclass() {
+        let (a, b) = udp_pair(v6());
+        set_int_option(b.as_raw_fd(), libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO, 1).unwrap();
+        set_int_option(b.as_raw_fd(), libc::IPPROTO_IPV6, libc::IPV6_RECVTCLASS, 1).unwrap();
+        set_int_option(a.as_raw_fd(), libc::IPPROTO_IPV6, libc::IPV6_TCLASS, 0x20).unwrap();
+        a.send_to(b"x", b.local_addr().unwrap()).unwrap();
+        let mut buf = [0u8; 4];
+        let got = recv_msg(b.as_raw_fd(), &mut [&mut buf], 128, 0).unwrap();
+        assert_eq!(got.len, 1);
+        assert_eq!(got.name_len as usize, size_of::<libc::sockaddr_in6>());
+        let messages = control_messages(&got.control);
+        let pktinfo = messages
+            .iter()
+            .find(|(l, t, _)| (*l, *t) == (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO))
+            .expect("an IPV6_PKTINFO message");
+        assert_eq!(pktinfo.2.len(), size_of::<libc::in6_pktinfo>());
+        assert_eq!(pktinfo.2[..16], Ipv6Addr::LOCALHOST.octets());
+        assert_eq!(u32::from_ne_bytes(pktinfo.2[16..20].try_into().unwrap()), 1);
+        let tclass = messages
+            .iter()
+            .find(|(l, t, _)| (*l, *t) == (libc::IPPROTO_IPV6, libc::IPV6_TCLASS))
+            .expect("an IPV6_TCLASS message");
+        assert_eq!(tclass.2, 0x20i32.to_ne_bytes());
+    }
+
+    /// Pins: writev gathers and readv scatters, on a connected UDP pair.
+    async fn writev_and_readv_gather_and_scatter() {
+        let (a, b) = udp_pair(v4());
+        a.connect(b.local_addr().unwrap()).unwrap();
+        b.connect(a.local_addr().unwrap()).unwrap();
+        let iov = iovecs(&[b"ab", b"cd"]);
+        // SAFETY: the iovecs point at live buffers.
+        let n = result(unsafe { libc::writev(a.as_raw_fd(), iov.as_ptr(), 2) }).unwrap();
+        assert_eq!(n, 4);
+        let (mut first, mut second) = ([0u8; 3], [0u8; 8]);
+        let iov = [
+            libc::iovec { iov_base: first.as_mut_ptr().cast(), iov_len: 3 },
+            libc::iovec { iov_base: second.as_mut_ptr().cast(), iov_len: 8 },
+        ];
+        // SAFETY: as above, writable.
+        let n = result(unsafe { libc::readv(b.as_raw_fd(), iov.as_ptr(), 2) }).unwrap();
+        assert_eq!(n, 4);
+        assert_eq!((&first, second[0]), (b"abc", b'd'));
+    }
+}

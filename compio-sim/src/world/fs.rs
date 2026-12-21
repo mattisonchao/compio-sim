@@ -187,6 +187,18 @@ pub(crate) struct OpenFile {
     read: bool,
     write: bool,
     append: bool,
+    sync: WriteSync,
+}
+
+/// What a write makes durable before it returns, from `O_DSYNC` or `O_SYNC`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteSync {
+    /// Nothing: the write waits for a sync.
+    Off,
+    /// As `fdatasync` after it: the data and the size.
+    Data,
+    /// As `fsync` after it: the metadata too.
+    All,
 }
 
 impl OpenFile {

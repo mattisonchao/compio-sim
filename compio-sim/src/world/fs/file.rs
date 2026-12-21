@@ -9,7 +9,7 @@ use compio::driver::op::{Mode, OFlags};
 use compio::driver::sim::SimHandle;
 
 use super::path::{absolute, cpath};
-use super::{ChangeOp, Dirty, Fs, Kind, MAX_FILE_SIZE, MAX_OFFSET, OpenFile, UMASK};
+use super::{ChangeOp, Dirty, Fs, Kind, MAX_FILE_SIZE, MAX_OFFSET, OpenFile, UMASK, WriteSync};
 use crate::world::errno;
 
 impl Fs {
@@ -88,6 +88,7 @@ impl Fs {
             read,
             write,
             append: flags.contains(OFlags::APPEND),
+            sync: write_sync(flags),
         })
     }
 
@@ -175,6 +176,11 @@ impl Fs {
             data: data.to_vec(),
         });
         inode.mtime = now;
+        match file.sync {
+            WriteSync::Off => {}
+            WriteSync::Data => self.sync(file, true),
+            WriteSync::All => self.sync(file, false),
+        }
         Ok(data.len())
     }
 
@@ -216,6 +222,21 @@ impl Fs {
         inode.set_len(size as usize);
         inode.mtime = now;
         Ok(())
+    }
+}
+
+/// What the writes of a file opened with `flags` make durable. `O_SYNC`
+/// includes `O_DSYNC`'s bit, and the raw bits are tested because rustix's
+/// raw Linux backend names `O_SYNC` as `OFlags::DSYNC`.
+fn write_sync(flags: OFlags) -> WriteSync {
+    let bits = flags.bits();
+    let has = |flag: i32| bits & flag.cast_unsigned() == flag.cast_unsigned();
+    if has(libc::O_SYNC) {
+        WriteSync::All
+    } else if has(libc::O_DSYNC) {
+        WriteSync::Data
+    } else {
+        WriteSync::Off
     }
 }
 

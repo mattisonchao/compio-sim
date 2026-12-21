@@ -5,6 +5,10 @@
 //!
 //! - `sync_all` makes a file's content, size and permissions durable;
 //!   `sync_data` makes its content and size durable, but not its permissions.
+//!   A write to a file opened with `O_DSYNC` is durable when it returns, as
+//!   if `sync_data` followed it, and with `O_SYNC` as if `sync_all` did. A
+//!   new file's name still waits for its directory's sync. `O_DIRECT` is
+//!   ignored.
 //! - A new name, a rename, an unlink or a link is durable only once the
 //!   directory it changes is fsynced (open the directory and call
 //!   `sync_all`); a rename needs both directories.

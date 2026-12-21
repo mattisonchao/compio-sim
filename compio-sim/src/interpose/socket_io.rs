@@ -570,11 +570,13 @@ pub(super) fn set_socket_flags(fd: c_int, flags: c_int) -> std::io::Result<()> {
     } else {
         0
     };
-    // SAFETY: `F_SETFL` and `F_SETFD` take an int and change only the fd's
+    // SAFETY: `F_SETFL` takes an int and changes only the fd's status flags.
+    if unsafe { real(fd, libc::F_SETFL, status) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `F_SETFD` takes an int and changes only the fd's descriptor
     // flags.
-    if unsafe { real(fd, libc::F_SETFL, status) } < 0
-        || unsafe { real(fd, libc::F_SETFD, cloexec) } < 0
-    {
+    if unsafe { real(fd, libc::F_SETFD, cloexec) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())

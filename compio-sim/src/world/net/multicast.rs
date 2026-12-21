@@ -20,6 +20,7 @@ use compio::driver::sim::SimHandle;
 use super::bind::source_ip;
 use super::log::{self, Reason};
 use super::packet::transmit_from;
+use super::socket::option_int;
 use super::{Addr, Kind, Packet, Received, Socket, SocketState};
 use crate::world::{Host, State, errno};
 
@@ -267,5 +268,37 @@ pub(super) fn deliver(
     }
     if !delivered {
         log::dropped_on_arrival(st, Reason::NoReceiver);
+    }
+}
+
+/// Whether `name` at `level` is a multicast TTL (hop limit) or loop option
+/// that the switch options of `setsockopt` do not cover.
+pub(super) fn is_multicast_option(level: i32, name: i32) -> bool {
+    matches!(
+        (level, name),
+        (
+            libc::IPPROTO_IP,
+            libc::IP_MULTICAST_TTL | libc::IP_MULTICAST_ALL
+        ) | (
+            libc::IPPROTO_IPV6,
+            libc::IPV6_MULTICAST_HOPS | libc::IPV6_MULTICAST_LOOP
+        )
+    )
+}
+
+/// The value Linux keeps for a multicast TTL (hop limit) or loop option: a
+/// TTL of -1 is the default, 1, and one past 255 is `EINVAL`, as is an
+/// IPv6 loop other than 0 or 1.
+pub(super) fn multicast_option(level: i32, name: i32, value: &[u8]) -> io::Result<i32> {
+    let v = option_int(level, value)?;
+    match (level, name) {
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL)
+        | (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS) => match v {
+            -1 => Ok(1),
+            0..=255 => Ok(v),
+            _ => Err(errno(libc::EINVAL)),
+        },
+        (libc::IPPROTO_IPV6, _) if !(0..=1).contains(&v) => Err(errno(libc::EINVAL)),
+        _ => Ok(i32::from(v != 0)),
     }
 }

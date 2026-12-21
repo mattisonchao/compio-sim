@@ -43,7 +43,7 @@
 
 use std::any::Any;
 
-use compio::runtime::{JoinError, PanicHandler, Runtime, RuntimeBuilder, TaskTag};
+use compio::runtime::{PanicHandler, Runtime, RuntimeBuilder, TaskTag};
 
 use crate::cluster::{self, Main};
 use crate::context::{self, Shared};
@@ -300,16 +300,9 @@ pub(crate) fn boot(process: Process) {
 }
 
 fn boot_on(rt: &Runtime, tag: TaskTag, main: Main) {
-    let task = rt.with_tag(tag, || compio::runtime::spawn(main()));
-    // The watcher belongs to no process, so that it outlives a crash.
-    rt.with_tag(TaskTag::NONE, || {
-        compio::runtime::spawn(async move {
-            if let Err(JoinError::Panicked(payload)) = task.await {
-                context::with(|shared| shared.fail(payload));
-            }
-        })
-    })
-    .detach();
+    // Nobody awaits `main`: a panic in it reaches the simulation through the
+    // runtime's unread-panic handler, in the tick it happens in.
+    rt.with_tag(tag, || compio::runtime::spawn(main())).detach();
 }
 
 /// The handler every runtime of a simulation gets for the panic of a task

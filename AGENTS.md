@@ -10,7 +10,7 @@ Run every task through [`just`](https://github.com/casey/just). Running `just` w
 |---|---|
 | `just check` | The gate for every change: formatting, clippy, the style checks, tests and docs, once with the default features and once with compio's polling driver |
 | `just test [args]` | The tests with the default features, using the runner's default of 4 seeds |
-| `just sim-test [seeds] [args]` | The tests with more seeds (64 by default), checking that each seed replays |
+| `just sim-test [seeds] [args]` | The tests with more seeds (64 by default), checking that each seed replays; on Linux with the simulated I/O backend (`--cfg compio_sim`) |
 | `just sim-replay <seed> [filter]` | Run one seed again, exactly as it failed |
 | `just lint`, `just doc`, `just fmt` | Run one of the checks on its own |
 | `just style` | The style checks on their own; see [Style](#style) |

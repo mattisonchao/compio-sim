@@ -36,13 +36,17 @@ test *args:
 test-polling *args:
     cargo test --workspace {{polling}} {{args}}
 
-# Run every simulated test over more seeds, each seed twice to check it replays, e.g. `just sim-test 1000`.
-sim-test seeds="64" *args:
-    COMPIO_SIM_SEEDS={{seeds}} COMPIO_SIM_CHECK_DETERMINISM=1 cargo test --workspace {{args}}
+# The simulated I/O backend for the seed sweeps: `--cfg compio_sim` where
+# the simulation driver exists (Linux), nothing elsewhere.
+sim_cfg := if os() == "linux" { "--cfg compio_sim" } else { "" }
 
-# Replay one seed, e.g. `just sim-replay 17 retries`.
+# Run every simulated test over more seeds, each seed twice to check it replays, e.g. `just sim-test 1000`. On Linux this includes the simulated-I/O tests (`--cfg compio_sim`).
+sim-test seeds="64" *args:
+    RUSTFLAGS="${RUSTFLAGS:-} {{sim_cfg}}" COMPIO_SIM_SEEDS={{seeds}} COMPIO_SIM_CHECK_DETERMINISM=1 cargo test --workspace {{args}}
+
+# Replay one seed, e.g. `just sim-replay 17 retries`, built as `sim-test` builds it.
 sim-replay seed *args:
-    COMPIO_SIM_SEED={{seed}} COMPIO_SIM_CHECK_DETERMINISM=1 cargo test --workspace {{args}}
+    RUSTFLAGS="${RUSTFLAGS:-} {{sim_cfg}}" COMPIO_SIM_SEED={{seed}} COMPIO_SIM_CHECK_DETERMINISM=1 cargo test --workspace {{args}}
 
 # Build the API docs, treating warnings as errors.
 doc:

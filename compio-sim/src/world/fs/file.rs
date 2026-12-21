@@ -171,17 +171,11 @@ impl Fs {
             self.sync_dir(&path);
             return;
         }
-        let old = std::mem::replace(&mut inode.durable, inode.data.clone());
+        // fdatasync makes the size durable both ways, as reading the data
+        // back needs it; only the mode and times wait for fsync.
+        inode.durable = inode.data.clone();
         inode.dirty.clear();
-        if datasync {
-            // fdatasync makes the size durable only when it grew: a shrink
-            // stays pending over the old tail.
-            let len = inode.data.len();
-            if len < old.len() {
-                inode.durable.extend_from_slice(&old[len..]);
-                inode.push_dirty(Dirty::SetLen(len));
-            }
-        } else {
+        if !datasync {
             inode.durable_mode = inode.mode;
         }
     }

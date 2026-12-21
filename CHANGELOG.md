@@ -14,6 +14,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   short for its family fails with `EINVAL`, as on Linux (#99).
 - libc `readv` and `writev` on a simulated socket fail with `EINVAL` for a
   negative count or one past 1024, instead of reading it as 0 (#100).
+- A send with a destination on a Unix stream fails with `EISCONN` (or
+  `EOPNOTSUPP` when not connected) instead of ignoring it (#101).
 
 ### Changed
 

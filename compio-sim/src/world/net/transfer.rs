@@ -14,7 +14,7 @@ use super::bind::{autobind, source_ip};
 use super::packet::transmit;
 use super::socket::recv_control;
 use super::waiters;
-use super::{Addr, Packet, SocketState};
+use super::{Addr, Kind, Packet, SocketState};
 use crate::Stream as RandomStream;
 use crate::world::{State, errno};
 
@@ -85,6 +85,16 @@ fn send_now(
 ) -> io::Result<usize> {
     let socket = st.socket(h)?;
     let unix = socket.is_unix();
+    // A Unix stream takes no destination: Linux refuses one before it
+    // looks at the connection.
+    if unix && addr.is_some() && socket.kind == Kind::Stream {
+        let connected = matches!(socket.state, SocketState::Stream(_));
+        return Err(errno(if connected {
+            libc::EISCONN
+        } else {
+            libc::EOPNOTSUPP
+        }));
+    }
     if let Some(code) = unreported_reset(st, h, unix) {
         return Err(errno(code));
     }

@@ -383,3 +383,28 @@ conformance! {
         }
     }
 }
+
+conformance! {
+    /// Pins: a connected Unix stream refuses a destination with EISCONN,
+    /// while a connected TCP stream ignores one.
+    async fn a_connected_stream_and_a_destination() {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::{UnixListener, UnixStream};
+        // An abstract name: nothing to clean up on the real or the simulated disk.
+        let name = format!("compio-sim-conformance-{}-destination", std::process::id());
+        let addr = std::os::unix::net::SocketAddr::from_abstract_name(name).unwrap();
+        let listener = UnixListener::bind_addr(&addr).unwrap();
+        let left = UnixStream::connect_addr(&addr).unwrap();
+        let (_right, _) = listener.accept().unwrap();
+        let to = SockAddr::unix("/nonexistent/socket").unwrap();
+        // SAFETY: a SockAddr holds `len()` bytes at `as_ptr()`.
+        let raw = unsafe { std::slice::from_raw_parts(to.as_ptr().cast::<u8>(), to.len() as usize) };
+        let err = send_to(left.as_raw_fd(), b"x", raw, to.len()).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EISCONN));
+
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let elsewhere = raw_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 9)));
+        assert_eq!(send_to(client.as_raw_fd(), b"x", &elsewhere, elsewhere.len() as u32).unwrap(), 1);
+    }
+}

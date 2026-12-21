@@ -153,3 +153,207 @@ fn a_custom_model() {
     h.invoke(1, ()).complete(2);
     assert!(check(Counter(0), &h.entries()).is_err());
 }
+
+#[test]
+fn an_open_write_seen_only_through_an_open_compare_and_set_is_kept() {
+    // b moves the value from 2 to 1 and c finds 1, so a, which writes the 2,
+    // must have taken effect: a, b, c is the order.
+    let h: History<KvOp<u8, u8>, KvRet<u8>> = History::new();
+    let b = h.invoke(1, KvOp::Cas(0, Some(2), 1));
+    let c = h.invoke(2, KvOp::Cas(0, Some(1), 1));
+    let a = h.invoke(3, KvOp::Cas(0, None, 2));
+    c.complete(KvRet::Cas(true));
+    drop((a, b));
+    assert_eq!(check_kv(&h), Ok(()));
+}
+
+/// One operation of a generated history: what it did, what it returned (if
+/// it completed), and when it was invoked and completed, in event order.
+#[derive(Clone, Debug)]
+struct Gen {
+    op: KvOp<u8, u8>,
+    ret: Option<KvRet<u8>>,
+    invoked: usize,
+    completed: Option<usize>,
+}
+
+/// Whether some subset of the open operations and some order of them and the
+/// completed ones, consistent with real time, explains every result: the
+/// definition, tried exhaustively.
+fn brute_force(ops: &[Gen]) -> bool {
+    let open: Vec<usize> = (0..ops.len()).filter(|&i| ops[i].ret.is_none()).collect();
+    (0..1u32 << open.len()).any(|mask| {
+        let chosen: Vec<usize> = (0..ops.len())
+            .filter(|&i| match open.iter().position(|&o| o == i) {
+                Some(bit) => mask & (1 << bit) != 0,
+                None => true,
+            })
+            .collect();
+        orders(&chosen, &mut Vec::new(), ops)
+    })
+}
+
+/// Whether some order of `left` after `placed` is consistent with real time
+/// and with the register.
+fn orders(left: &[usize], placed: &mut Vec<usize>, ops: &[Gen]) -> bool {
+    if left.is_empty() {
+        return replay(placed, ops);
+    }
+    for (k, &i) in left.iter().enumerate() {
+        // `i` may go next only if nothing left completed before it was invoked.
+        let blocked = left
+            .iter()
+            .any(|&j| j != i && ops[j].completed.is_some_and(|c| c < ops[i].invoked));
+        if blocked {
+            continue;
+        }
+        let rest: Vec<usize> = left
+            .iter()
+            .enumerate()
+            .filter(|&(m, _)| m != k)
+            .map(|(_, &j)| j)
+            .collect();
+        placed.push(i);
+        let ok = orders(&rest, placed, ops);
+        placed.pop();
+        if ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether running `order` on a register that starts absent gives every
+/// completed operation its result.
+fn replay(order: &[usize], ops: &[Gen]) -> bool {
+    let mut value: Option<u8> = None;
+    for &i in order {
+        let Gen { op, ret, .. } = &ops[i];
+        match op {
+            KvOp::Read(_) => {
+                if let Some(KvRet::Read(seen)) = ret
+                    && *seen != value
+                {
+                    return false;
+                }
+            }
+            KvOp::Write(_, v) => value = Some(*v),
+            KvOp::Cas(_, from, to) => {
+                let ok = *from == value;
+                if let Some(KvRet::Cas(said)) = ret
+                    && *said != ok
+                {
+                    return false;
+                }
+                if ok {
+                    value = Some(*to);
+                }
+            }
+        }
+    }
+    true
+}
+
+/// An operation of a generated history that has not completed.
+type PendingKv = Pending<KvOp<u8, u8>, KvRet<u8>>;
+
+/// A small generator, so the test needs no simulation.
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+}
+
+#[test]
+fn check_kv_agrees_with_brute_force_on_small_histories() {
+    let mut rng = Lcg(7);
+    let value = |rng: &mut Lcg| match rng.below(3) {
+        0 => None,
+        n => Some(n as u8),
+    };
+    let (mut linearizable, mut not) = (0, 0);
+    for case in 0..4000 {
+        let n = 1 + rng.below(6) as usize;
+        let mut ops: Vec<Gen> = (0..n)
+            .map(|_| {
+                let op = match rng.below(3) {
+                    0 => KvOp::Read(0),
+                    1 => KvOp::Write(0, 1 + rng.below(2) as u8),
+                    _ => KvOp::Cas(0, value(&mut rng), 1 + rng.below(2) as u8),
+                };
+                Gen {
+                    op,
+                    ret: None,
+                    invoked: 0,
+                    completed: None,
+                }
+            })
+            .collect();
+        // A random interleaving of the invocations and completions; about a
+        // fifth of the operations never complete.
+        let mut events: Vec<(usize, bool)> = Vec::new();
+        let mut invoked = vec![false; n];
+        let mut finished = vec![false; n];
+        let open: Vec<bool> = (0..n).map(|_| rng.below(5) == 0).collect();
+        loop {
+            let ready: Vec<(usize, bool)> = (0..n)
+                .flat_map(|i| {
+                    let call = (!invoked[i]).then_some((i, true));
+                    let ret = (invoked[i] && !finished[i] && !open[i]).then_some((i, false));
+                    call.into_iter().chain(ret)
+                })
+                .collect();
+            if ready.is_empty() {
+                break;
+            }
+            let (i, call) = ready[rng.below(ready.len() as u64) as usize];
+            if call {
+                invoked[i] = true;
+            } else {
+                finished[i] = true;
+            }
+            events.push((i, call));
+        }
+        let history = History::new();
+        let mut pending: Vec<Option<PendingKv>> = (0..n).map(|_| None).collect();
+        for (seq, &(i, call)) in events.iter().enumerate() {
+            if call {
+                ops[i].invoked = seq;
+                pending[i] = Some(history.invoke(i as u64, ops[i].op.clone()));
+            } else {
+                let ret = match ops[i].op {
+                    KvOp::Read(_) => KvRet::Read(value(&mut rng)),
+                    KvOp::Write(..) => KvRet::Write,
+                    KvOp::Cas(..) => KvRet::Cas(rng.below(2) == 0),
+                };
+                ops[i].ret = Some(ret.clone());
+                ops[i].completed = Some(seq);
+                pending[i].take().expect("invoked").complete(ret);
+            }
+        }
+        // The open operations stay open.
+        drop(pending);
+        let expected = brute_force(&ops);
+        let got = check_kv(&history).is_ok();
+        assert_eq!(
+            got, expected,
+            "case {case}: check_kv says {got}, brute force {expected} for {ops:#?}"
+        );
+        if expected {
+            linearizable += 1;
+        } else {
+            not += 1;
+        }
+    }
+    // Both outcomes are well represented.
+    assert!(
+        linearizable > 400 && not > 400,
+        "{linearizable} linearizable, {not} not"
+    );
+}

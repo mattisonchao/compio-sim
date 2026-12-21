@@ -9,6 +9,7 @@
 mod close_releases;
 mod dir_lock;
 mod dns;
+mod dup;
 mod fs;
 mod libc_sockets;
 mod socket_edges;

@@ -31,6 +31,15 @@ socket2 = "0.6"
 io-uring = "0.7"
 thiserror = "2"
 
+# The seed sweeps (`just sim-test`, `just sim-replay`): optimized, so long
+# sweeps run fast, with the dev profile's assertions and overflow checks.
+[profile.sim]
+inherits = "dev"
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+incremental = false
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }

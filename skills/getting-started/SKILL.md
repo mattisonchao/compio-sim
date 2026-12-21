@@ -79,7 +79,7 @@ Every time jump and every random draw is recorded in the run's trace.
 | `COMPIO_SIM_JOBS=<n>` | Run up to `n` seeds of a test at once, `0` for one per CPU (default 1) |
 | `COMPIO_SIM_REPORT=<dir>` | Append each passing sweep's seeds and coverage as a JSON line to `<dir>/<test binary>.jsonl` |
 
-By default a test runs its seeds one after another, so on a machine with few CPUs a long sweep ends with one long test running alone. `COMPIO_SIM_JOBS=0` runs a test's seeds on several threads at once instead; seeds still replay exactly, and a failing sweep still reports the lowest seed that failed. The seeds of all the tests running at once share the limit. Seeds then run in any order and at the same time, so a test that reaches real files or ports by a fixed name (see [escapes](../escapes/SKILL.md)) must name them per seed first.
+By default a test runs its seeds one after another, so on a machine with few CPUs a long sweep ends with one long test running alone. `COMPIO_SIM_JOBS=0` runs a test's seeds on several threads at once instead; seeds still replay exactly, and a failing sweep still reports the lowest seed that failed. The seeds of all the tests running at once share the limit. Seeds then run in any order and at the same time, so a test that reaches real files or ports by a fixed name (see [escapes](../escapes/SKILL.md)) must name them per seed first. With `--cfg compio_sim` each simulated socket holds a real placeholder fd (a pipe), so many seeds at once of a test with many connections can pass a soft limit of 1024 open files and fail with `EMFILE`; raise it with `ulimit -Sn "$(ulimit -Hn)"`, as `just sim-test` does.
 
 When a seed fails, the test prints that seed and the command that replays it:
 
@@ -115,7 +115,7 @@ let config = Config::from_env_with_prefix("MYAPP_SIM").configure(|builder| {
 
 `Config::run` and `Config::run_test` return a `Sweep`: the seeds that ran and the coverage report they added up to (each `sometimes!`, `always!` and `buggify!` failpoint, with how often it was reached and true or fired). For a CI summary, `COMPIO_SIM_REPORT=<dir>` (or `Config::report_dir`) appends one JSON line per passing sweep to a file in `<dir>`, without printing anything or turning on the coverage check.
 
-In this repository, `just sim-test 1000` runs 1000 seeds with the determinism check, and `just sim-replay 17 gives_up` replays one seed.
+In this repository, `just sim-test 1000` runs 1000 seeds with the determinism check, each test's seeds in parallel under `--cfg compio_sim`, built with the optimized `sim` profile; `just sim-replay 17 gives_up` replays one seed with the same build.
 
 If the determinism check fails, the test reads something the simulation does not control. Typical causes are `std::time::Instant`, `SystemTime`, a thread-local RNG, `HashMap` iteration order, or state left over from an earlier run. The message names the first step where the two runs differ.
 

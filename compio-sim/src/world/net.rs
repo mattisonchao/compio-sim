@@ -59,7 +59,9 @@ pub(crate) use self::hold::{drop_held, drop_held_from, hold, in_flight, release_
 pub(crate) use self::latency::{set_latency, set_latency_between};
 pub(crate) use self::log::{deliver, from_env as log_from_env};
 pub(crate) use self::options::{attach_program, keepalive_due, set_option};
-pub(crate) use self::settings::{DEFAULT_BUFFERS, established, set_ephemeral_ports};
+pub(crate) use self::settings::{
+    DEFAULT_TCP_BUFFERS, DEFAULT_UDP_BUFFERS, established, set_ephemeral_ports,
+};
 pub(crate) use self::transfer::{recv, send};
 
 const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 32768..=60999;

@@ -176,8 +176,10 @@ impl Builder {
     /// Sets the send and receive buffer sizes of a new UDP socket on the
     /// simulated network (`--cfg compio_sim` only), as `getsockopt`
     /// reports them for `SO_SNDBUF` and `SO_RCVBUF` until the socket sets
-    /// its own. Defaults to 16384 and 131072 bytes, as for TCP. The
-    /// simulated network does not limit queued datagrams by them.
+    /// its own. Defaults to Linux's 212992 bytes each way
+    /// (`net.core.wmem_default` and `rmem_default`), what UDP and Unix
+    /// sockets start with. Unix sockets always keep those. The simulated
+    /// network does not limit queued datagrams by them.
     pub fn udp_buffers(&mut self, send: usize, receive: usize) -> &mut Self {
         self.world.udp_buffers = (send, receive);
         self

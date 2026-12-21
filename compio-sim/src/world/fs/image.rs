@@ -152,6 +152,16 @@ impl Fs {
                 .insert(self.next_ino, Inode::new(Kind::Dir, 0o755, Duration::ZERO));
             self.entries.insert(PathBuf::from("/"), self.next_ino);
         }
+        // An entry under a directory the image lacks, or under a file, can't
+        // be reached: it is left out, as `snapshot` and `image` leave it out,
+        // so a directory made there later is empty.
+        let reachable: BTreeMap<PathBuf, u64> = self
+            .reachable(&self.entries)
+            .map(|(path, ino)| (path.clone(), *ino))
+            .collect();
+        self.entries = reachable;
+        let named: BTreeSet<u64> = self.entries.values().copied().collect();
+        self.inodes.retain(|ino, _| named.contains(ino));
         self.durable = tree_of(&self.entries);
     }
 

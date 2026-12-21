@@ -69,8 +69,8 @@ impl Default for Config {
             net_log: net::log_from_env(),
             // Linux's `net.ipv4.ip_local_port_range`.
             ephemeral_ports: 32768..=60999,
-            tcp_buffers: net::DEFAULT_BUFFERS,
-            udp_buffers: net::DEFAULT_BUFFERS,
+            tcp_buffers: net::DEFAULT_TCP_BUFFERS,
+            udp_buffers: net::DEFAULT_UDP_BUFFERS,
         }
     }
 }

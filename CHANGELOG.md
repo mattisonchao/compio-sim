@@ -14,6 +14,14 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   groups (protocol, machines, addresses, length, send time), and
   `net::drop_held` loses one held datagram. `heal_all` releases holds too
   (#89).
+- Random TCP connection failures: `Builder::tcp_failure`,
+  `net::set_tcp_failure` and `net::set_tcp_failure_between` take a
+  `net::TcpFailure`, the rate at which a segment between machines breaks
+  its connection (both ends fail with `ECONNRESET`, a connect with
+  `ECONNREFUSED`) and the range a broken link's repair time is drawn from,
+  while it refuses connects. The `ConnectionFailures` fault workload turns
+  them on for the start phase. Off by default; seeds without them replay
+  unchanged (#90).
 
 ### Changed
 

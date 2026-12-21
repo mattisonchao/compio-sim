@@ -24,6 +24,11 @@ pub trait Hook {
     /// Whether `site` fires now, `fire` being its firing probability.
     fn buggify(&self, site: &'static Site, fire: f64) -> bool;
 
+    /// Whether the off-by-default `site` fires now: as its failpoint is
+    /// forced, or else `fired`, which its caller decided. It draws nothing
+    /// from the seed unless the failpoint is forced with a probability.
+    fn buggify_off(&self, site: &'static Site, fired: bool) -> bool;
+
     /// The value forced for the failpoint `name`, if any.
     fn value(&self, name: &str) -> Option<Rc<dyn Any>>;
 
@@ -62,6 +67,15 @@ fn current() -> Option<Rc<dyn Hook>> {
 )]
 pub fn buggify(site: &'static Site, fire: f64) -> bool {
     current().is_some_and(|hook| hook.buggify(site, fire))
+}
+
+#[doc(hidden)]
+#[allow(
+    clippy::must_use_candidate,
+    reason = "`buggify!(name = .., off);` as a statement only marks the site as reached"
+)]
+pub fn buggify_off(site: &'static Site, fired: bool) -> bool {
+    current().is_some_and(|hook| hook.buggify_off(site, fired))
 }
 
 pub(crate) fn value(name: &str) -> Option<Rc<dyn Any>> {

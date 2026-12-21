@@ -3,6 +3,22 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## Unreleased (0.4.0)
+
+### Added
+
+- `buggify!(name = .., off)`: a site that is off unless a test forces it and
+  never draws from the seed, so adding one leaves every seed's trace as it
+  was. `buggify!(name = .., off, fired = expr)` lets the caller decide when it
+  fires, and the coverage report counts it. `buggify::unforce` and
+  `Builder::buggify_unforce` undo a force (#23).
+
+### Changed
+
+- A `buggify!` site with `p = 0` no longer draws from the seed or records an
+  enablement in the trace, so seeds that reach one may run differently from
+  0.3 (#23).
+
 ## 0.3.2
 
 ### Fixed

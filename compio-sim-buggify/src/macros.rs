@@ -9,6 +9,13 @@
 ///   name, are enabled together, show the name in the trace and the coverage
 ///   report, and can be forced on or off by a test (see compio-sim's
 ///   `buggify` module). The name is a `&'static str` constant.
+/// - `buggify!(name = "wal-read", off)` is a named site that is off unless a
+///   test forces it: it never draws from the seed, so adding one leaves every
+///   seed's run unchanged. A site with `p = 0` draws nothing either.
+/// - `buggify!(name = "wal-read", off, fired = expr)` is an off site whose
+///   caller decides itself whether it fires, say from a forced value: unless
+///   the name is forced, it fires when `expr` is true. Either way the site
+///   and whether it fired are counted in the coverage report.
 ///
 /// Without `--cfg compio_sim`, and outside a simulation, it is always
 /// `false`, and without the cfg its arguments are never evaluated. See the
@@ -22,6 +29,18 @@ macro_rules! buggify {
     (name = $name:expr $(,)?) => {
         $crate::buggify!(name = $name, p = 0.25)
     };
+    (name = $name:expr, off $(,)?) => {
+        $crate::buggify!(name = $name, off, fired = false)
+    };
+    (name = $name:expr, off, fired = $fired:expr $(,)?) => {{
+        static SITE: $crate::hook::Site = $crate::hook::Site {
+            name: ::core::option::Option::Some($name),
+            file: ::core::file!(),
+            line: ::core::line!(),
+            column: ::core::column!(),
+        };
+        $crate::hook::buggify_off(&SITE, $fired)
+    }};
     (name = $name:expr, p = $p:expr $(,)?) => {{
         static SITE: $crate::hook::Site = $crate::hook::Site {
             name: ::core::option::Option::Some($name),
@@ -51,6 +70,13 @@ macro_rules! buggify {
 ///   name, are enabled together, show the name in the trace and the coverage
 ///   report, and can be forced on or off by a test (see compio-sim's
 ///   `buggify` module). The name is a `&'static str` constant.
+/// - `buggify!(name = "wal-read", off)` is a named site that is off unless a
+///   test forces it: it never draws from the seed, so adding one leaves every
+///   seed's run unchanged. A site with `p = 0` draws nothing either.
+/// - `buggify!(name = "wal-read", off, fired = expr)` is an off site whose
+///   caller decides itself whether it fires, say from a forced value: unless
+///   the name is forced, it fires when `expr` is true. Either way the site
+///   and whether it fired are counted in the coverage report.
 ///
 /// Without `--cfg compio_sim`, and outside a simulation, it is always
 /// `false`, and without the cfg its arguments are never evaluated. See the
@@ -65,6 +91,21 @@ macro_rules! buggify {
         // Type-checked, never evaluated.
         if false {
             let _: &'static str = $name;
+        }
+        false
+    }};
+    (name = $name:expr, off $(,)?) => {{
+        // Type-checked, never evaluated.
+        if false {
+            let _: &'static str = $name;
+        }
+        false
+    }};
+    (name = $name:expr, off, fired = $fired:expr $(,)?) => {{
+        // Type-checked, never evaluated.
+        if false {
+            let _: &'static str = $name;
+            let _: bool = $fired;
         }
         false
     }};

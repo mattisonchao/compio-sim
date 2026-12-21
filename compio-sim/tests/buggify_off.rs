@@ -33,3 +33,35 @@ fn forces_do_nothing_without_the_cfg() {
 fn forcing_outside_a_simulation_panics() {
     buggify::force("outside");
 }
+
+#[test]
+fn off_sites_and_unforce_do_nothing_without_the_cfg() {
+    let mut sim = Builder::new()
+        .buggify_force("dormant")
+        .buggify_unforce("dormant")
+        .build()
+        .unwrap();
+    let evaluated = std::cell::Cell::new(false);
+    let seen = sim
+        .block_on(async {
+            buggify::force("dormant");
+            let forced = buggify!(name = "dormant", off);
+            buggify::unforce("dormant");
+            let noted = buggify!(
+                name = "gated",
+                off,
+                fired = {
+                    evaluated.set(true);
+                    true
+                }
+            );
+            (forced, noted)
+        })
+        .unwrap();
+    assert_eq!(seen, (false, false));
+    assert!(
+        !evaluated.get(),
+        "the `fired` expression is never evaluated"
+    );
+    sim.check_forced().unwrap();
+}

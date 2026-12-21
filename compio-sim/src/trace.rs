@@ -179,6 +179,10 @@ impl fmt::Display for Event {
                 let site = SiteName(*name, file, *line, *column);
                 write!(f, "buggify at {site} {state}")
             }
+            Self::BuggifyForce {
+                name,
+                force: Force::Unforced,
+            } => write!(f, "buggify failpoint {name:?} unforced"),
             Self::BuggifyForce { name, force } => {
                 write!(f, "buggify failpoint {name:?} forced to {force}")
             }

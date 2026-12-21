@@ -8,7 +8,7 @@ use std::task::{Poll, Waker};
 use compio::driver::sim::{OpCx, OpId, SimHandle};
 use socket2::SockAddr;
 
-use super::bind::autobind;
+use super::bind::{autobind, bind_to_route};
 use super::packet::transmit;
 use super::waiters::{self, Waiters};
 use super::{Addr, Kind, Packet, Socket, SocketState};
@@ -76,6 +76,7 @@ pub(crate) fn connect(
         SocketState::Dgram(_) => {
             // A datagram connect only sets the default peer.
             autobind(st, h, Some(&dest))?;
+            bind_to_route(st, h, &dest)?;
             st.socket_mut(h)?.peer = Some(dest);
             Poll::Ready(Ok(()))
         }

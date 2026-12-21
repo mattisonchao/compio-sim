@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use compio::runtime::{Runnable, Scheduler, SchedulerFactory, TaskKey};
 
 use crate::context::Active;
-use crate::{Stream, context};
+use crate::process::Process;
+use crate::trace::Actor;
+use crate::{Event, Stream, context};
 
 /// How a simulation picks the next task to poll among the runnable ones.
 ///
@@ -44,16 +46,25 @@ pub enum Scheduling {
 
 impl Scheduling {
     /// The compio scheduler for this strategy, or `None` for compio's default.
-    pub(crate) fn factory(self) -> Option<SchedulerFactory> {
+    /// With `traced`, the runtime it names records every wake and poll in
+    /// the trace (the determinism check).
+    pub(crate) fn factory(self, traced: Option<Active>) -> Option<SchedulerFactory> {
+        let tracer = traced.map(Tracer::new);
         match self {
             Self::Fifo => None,
-            Self::Random => Some(SchedulerFactory::new(|| Box::new(RandomOrder::default()))),
+            Self::Random => Some(SchedulerFactory::new(move || {
+                Box::new(RandomOrder {
+                    runnable: Vec::new(),
+                    tracer,
+                })
+            })),
             Self::Pct { depth, steps } => {
                 let pct = Pct::new(depth, steps);
                 Some(SchedulerFactory::new(move || {
                     Box::new(PctOrder {
                         runnable: Vec::new(),
                         pct: pct.clone(),
+                        tracer,
                     })
                 }))
             }
@@ -61,18 +72,72 @@ impl Scheduling {
     }
 }
 
+/// Records a runtime's wakes and polls in the trace, and which task runs.
+#[derive(Debug, Clone, Copy)]
+struct Tracer {
+    process: Option<Process>,
+    core: usize,
+}
+
+impl Tracer {
+    fn new(runtime: Active) -> Self {
+        let (process, core) = runtime.map_or((None, 0), |(process, core)| (Some(process), core));
+        Self { process, core }
+    }
+
+    fn wake(self, task: TaskKey) {
+        let (process, core, task) = (self.process, self.core, task.as_u64());
+        context::try_with(|shared| {
+            shared.record(Event::Wake {
+                process,
+                core,
+                task,
+            });
+        });
+    }
+
+    /// The scheduler is about to choose: what it draws, and the poll it
+    /// records, belong to the run loop, not to the task polled last.
+    fn choosing(self) {
+        context::try_with(|shared| shared.set_actor(Actor::RunLoop));
+    }
+
+    fn poll(self, task: TaskKey) {
+        let (process, core, task) = (self.process, self.core, task.as_u64());
+        context::try_with(|shared| {
+            shared.record(Event::Poll {
+                process,
+                core,
+                task,
+            });
+            shared.set_actor(Actor::Task {
+                process,
+                core,
+                task,
+            });
+        });
+    }
+}
+
 /// Polls a uniformly random runnable task.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct RandomOrder {
     runnable: Vec<TaskKey>,
+    tracer: Option<Tracer>,
 }
 
 impl Scheduler for RandomOrder {
     fn schedule(&mut self, task: Runnable) {
+        if let Some(tracer) = self.tracer {
+            tracer.wake(task.key);
+        }
         self.runnable.push(task.key);
     }
 
     fn next(&mut self) -> Option<TaskKey> {
+        if let Some(tracer) = self.tracer {
+            tracer.choosing();
+        }
         let index = match self.runnable.len() {
             0 => return None,
             // No choice to make, so no draw: a run without concurrency keeps
@@ -80,7 +145,11 @@ impl Scheduler for RandomOrder {
             1 => 0,
             n => context::with(|shared| shared.below(Stream::Sched, n as u64)) as usize,
         };
-        Some(self.runnable.swap_remove(index))
+        let key = self.runnable.swap_remove(index);
+        if let Some(tracer) = self.tracer {
+            tracer.poll(key);
+        }
+        Some(key)
     }
 
     fn remove(&mut self, key: TaskKey) {
@@ -95,10 +164,14 @@ impl Scheduler for RandomOrder {
 struct PctOrder {
     runnable: Vec<TaskKey>,
     pct: Pct<TaskKey>,
+    tracer: Option<Tracer>,
 }
 
 impl Scheduler for PctOrder {
     fn schedule(&mut self, task: Runnable) {
+        if let Some(tracer) = self.tracer {
+            tracer.wake(task.key);
+        }
         self.runnable.push(task.key);
     }
 
@@ -106,8 +179,14 @@ impl Scheduler for PctOrder {
         if self.runnable.is_empty() {
             return None;
         }
+        if let Some(tracer) = self.tracer {
+            tracer.choosing();
+        }
         let key = self.pct.pick(&self.runnable);
         self.runnable.retain(|&k| k != key);
+        if let Some(tracer) = self.tracer {
+            tracer.poll(key);
+        }
         Some(key)
     }
 

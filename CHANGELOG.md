@@ -35,6 +35,18 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - `compio_sim::on_fresh_thread(f)` runs a closure on a fresh thread, as the
   runner runs each seed, for harnesses that build simulations themselves. The
   crate docs gain a section, "Hash maps and determinism" (#32).
+- Under `Builder::check_determinism`, the trace records each task wake and
+  poll (`Event::Wake`, `Event::Poll`) with the Random and PCT schedulers, so
+  two runs that wake tasks in another order fail the determinism check at the
+  first differing wake rather than at the end of the trace. Without the check
+  nothing more is recorded (#19).
+- `Trace::divergence_report` and the runner's determinism failure now explain
+  the split: both runs' events at the first difference with the task that
+  made each and the call site of `compio_sim::rand` draws, the runnable tasks
+  at a differing wake or poll, and a few events before and after (#19).
+- `Config::warm_up(true)` and `COMPIO_SIM_WARM_UP=1` run the first seed once,
+  discarded, before the sweep, so process-wide state made lazily on first use
+  no longer fails the determinism check of whichever test runs first (#19).
 
 ## 0.3.2
 

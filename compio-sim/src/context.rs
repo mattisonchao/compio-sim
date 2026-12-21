@@ -1,6 +1,7 @@
 //! The simulation running on this thread, for the free functions.
 
 use std::cell::{Cell, RefCell};
+use std::panic::Location;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +12,7 @@ use crate::cluster::Cluster;
 use crate::escape::{Escape, Escapes};
 use crate::process::{Panic, Process};
 use crate::rand::Rng;
-use crate::trace::{Event, Stream, Trace};
+use crate::trace::{Actor, Event, Origin, Stream, Trace};
 
 /// Who the run loop is driving: a process and one of its cores, or `None` for
 /// the code outside any process.
@@ -72,6 +73,11 @@ pub(crate) struct Shared {
     clock_spun: Cell<bool>,
     // The reads of the step that went past the limit, which fails the run.
     clock_spin_failed: Cell<Option<u64>>,
+    // Under the determinism check: wakes and polls go into the trace, and
+    // each event keeps where it came from.
+    tracing: Cell<bool>,
+    // What is running now, for the origin of the events it records.
+    actor: Cell<Actor>,
 }
 
 impl Shared {
@@ -109,17 +115,20 @@ impl Shared {
             clock_reads: Cell::new(0),
             clock_spun: Cell::new(false),
             clock_spin_failed: Cell::new(None),
+            tracing: Cell::new(false),
+            actor: Cell::new(Actor::RunLoop),
         }
-    }
-
-    pub(crate) fn next_u64(&self) -> u64 {
-        self.draw(Stream::User)
     }
 
     /// Draws from `stream` and records the draw.
     pub(crate) fn draw(&self, stream: Stream) -> u64 {
+        self.draw_at(stream, None)
+    }
+
+    /// Draws from `stream` and records the draw, made at `site` if known.
+    pub(crate) fn draw_at(&self, stream: Stream, site: Option<&'static Location<'static>>) -> u64 {
         let value = self.streams.borrow_mut()[stream.index()].next_u64();
-        self.record(Event::Random { stream, value });
+        self.record_at(Event::Random { stream, value }, site);
         value
     }
 
@@ -257,7 +266,36 @@ impl Shared {
     }
 
     pub(crate) fn record(&self, event: Event) {
-        self.trace.borrow_mut().push(event);
+        self.record_at(event, None);
+    }
+
+    /// Records `event`, made at `site` if known. Under the determinism
+    /// check the trace keeps what was running and the site, for the
+    /// divergence report.
+    pub(crate) fn record_at(&self, event: Event, site: Option<&'static Location<'static>>) {
+        let mut trace = self.trace.borrow_mut();
+        if self.tracing.get() {
+            let actor = self.actor.get();
+            trace.push_with(event, Origin { actor, site });
+        } else {
+            trace.push(event);
+        }
+    }
+
+    /// Turns on the determinism check's tracing: wakes, polls and where
+    /// each event came from.
+    pub(crate) fn set_tracing(&self, tracing: bool) {
+        self.tracing.set(tracing);
+    }
+
+    /// Whether wakes and polls go into the trace.
+    pub(crate) fn is_tracing(&self) -> bool {
+        self.tracing.get()
+    }
+
+    /// Makes `actor` the one running, for the origin of later events.
+    pub(crate) fn set_actor(&self, actor: Actor) {
+        self.actor.set(actor);
     }
 
     pub(crate) fn trace(&self) -> Trace {

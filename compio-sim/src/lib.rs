@@ -65,6 +65,7 @@ mod clock;
 mod cluster;
 mod context;
 pub mod coverage;
+mod divergence;
 pub mod escape;
 mod fresh_thread;
 #[cfg(compio_sim)]
@@ -93,6 +94,7 @@ pub use compio_sim_buggify::{CoreLocal, ProcessLocal, buggify, core_local, proce
 pub use compio_sim_macros::test;
 
 pub use crate::context::{is_simulation, outside_simulation, seed};
+pub use crate::divergence::DivergenceReport;
 pub use crate::escape::Escapes;
 pub use crate::fresh_thread::on_fresh_thread;
 pub use crate::process::core_index;

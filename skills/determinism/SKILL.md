@@ -5,13 +5,36 @@ description: Make a simulated test replay exactly from its seed, including std c
 
 # Determinism
 
-A seed must produce the same run every time. `COMPIO_SIM_CHECK_DETERMINISM=1` runs each seed twice and compares the two traces (every time jump, random draw and `buggify!` decision) and, with `--cfg compio_sim`, a hash of every UDP payload sent. The first difference is printed:
+A seed must produce the same run every time. `COMPIO_SIM_CHECK_DETERMINISM=1` runs each seed twice and compares the two traces (every time jump, random draw and `buggify!` decision, and every task wake and poll) and, with `--cfg compio_sim`, a hash of every UDP payload sent. The first difference is printed with what led to it:
 
 ```text
-compio-sim: `my_test` is not deterministic with seed 3, at step 41: first run: hand out 48 bytes of entropy; second run: advance time to 12ms
+compio-sim: `my_test` is not deterministic with seed 0, at step 8: first run: wake task 1 on the root runtime; second run: wake task 3 on the root runtime
+  first run: wake task 1 on the root runtime, in the future passed to block_on
+  second run: wake task 3 on the root runtime, in the future passed to block_on
+  runnable on the root runtime after it, first run: [1]
+  runnable on the root runtime after it, second run: [3]
+  before it, in both runs:
+    step 6: poll task 1 on the root runtime, in the run loop
+    step 7: poll task 2 on the root runtime, in the run loop
+  after it, first run:
+    step 9: wake task 2 on the root runtime, in the future passed to block_on
+  after it, second run:
+    step 9: wake task 2 on the root runtime, in the future passed to block_on
+replay with COMPIO_SIM_SEED=0 COMPIO_SIM_CHECK_DETERMINISM=1 cargo test my_test
 ```
 
 The check doubles the cost of a sweep. A divergence usually shows on any seed, so a long CI sweep can check a sample: `COMPIO_SIM_CHECK_DETERMINISM_SEEDS=8` (or `Config::check_determinism_seeds(8)`) checks the first 8 seeds and runs the rest once. Replaying one seed with `COMPIO_SIM_SEED` always checks it.
+
+## Reading the report
+
+- The first line names the first event where the runs differ. The two lines after it say, for each run, which task made that event (`task 3 on process 1, core 0`, `the future passed to block_on`, or `the run loop` for timers, I/O and the scheduler's own draws) and, for draws from `compio_sim::rand`, the file and line of the call.
+- When the event is a wake or a poll, the report lists the tasks of that runtime woken and not yet polled after it, in the order they woke.
+- A few events before the difference (the same in both runs) and after it (from each run) follow.
+- Tasks are named by their key in their runtime's executor, which follows the order they were spawned in.
+
+Wakes and polls go into the trace only under the check (`Builder::check_determinism`, which the runner sets), with `Scheduling::Random` (the default) or `Scheduling::Pct`, so a run without the check spends nothing on them. A trace recorded with the check has more events and another digest than one without. When you compare traces of simulations you build yourself, build them with `check_determinism(true)` and print `first.divergence_report(&second)`.
+
+A split at a wake usually means code iterates something whose order the seed does not decide (a `HashMap` made before the simulation, see below), or state outside the simulation changed between the runs.
 
 ## What compio-sim controls for you
 
@@ -73,7 +96,7 @@ WARM_UP.call_once(|| {
 
 ## What still needs your help
 
-- **Process-wide state made once.** A `static` or `OnceLock` filled during the first simulation is still filled during the second one. Fill it up front with `compio_sim::outside_simulation`, or make it a `process_local!` (see [buggify](../buggify/SKILL.md)).
+- **Process-wide state made once.** A `static` or `OnceLock` filled during the first simulation is still filled during the second one. Fill it up front with `compio_sim::outside_simulation`, or make it a `process_local!` (see [buggify](../buggify/SKILL.md)). When it is a library's own lazy state that you cannot reach, turn on a warm-up run: `runner::Config::warm_up(true)`, or `COMPIO_SIM_WARM_UP=1`, runs the first seed once, its result ignored, before the seeds that count, so the state is made before the first compared run. Without it, the test that happens to run first in a test binary fails the check and the same test run alone may pass.
 - **Seeds from thread ids.** `fastrand` (used by h3, for example) seeds itself from the clock and the `ThreadId`, which differs in every run. Seed it from the simulation: `fastrand::seed(compio_sim::rand::u64())`.
 - **CPU-time clocks** (`CLOCK_PROCESS_CPUTIME_ID`, `CLOCK_THREAD_CPUTIME_ID`) and hardware counters (`rdtsc`, `cntvct`) stay real.
 - **Static or musl binaries**, and code that issues the system call itself, bypass libc and are not covered.

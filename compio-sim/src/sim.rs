@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +15,7 @@ use crate::clock::VirtualClock;
 use crate::context::{Active, DEFAULT_WALL_EPOCH, Shared};
 use crate::escape::{Escape, Escapes};
 use crate::sched::RuntimePicker;
-use crate::trace::Trace;
+use crate::trace::{Actor, Trace};
 #[cfg(compio_sim)]
 use crate::world::{self, World};
 use crate::{Scheduling, context};
@@ -336,6 +336,17 @@ impl Builder {
     /// [determinism check](crate::runner::Config::check_determinism) does.
     /// Off by default; the runner turns it on when it checks.
     ///
+    /// The trace then also records each task wake and each poll
+    /// ([`Event::Wake`](crate::Event::Wake), [`Event::Poll`](crate::Event::Poll),
+    /// under [`Scheduling::Random`] and [`Scheduling::Pct`]), so a run that
+    /// wakes tasks in another order differs at the first such wake, and
+    /// keeps, for each event, the task that made it and the call site of
+    /// [`rand`](crate::rand) draws, which
+    /// [`Trace::divergence_report`](crate::Trace::divergence_report) prints.
+    /// A trace recorded with the check therefore has more events, and
+    /// another [digest](crate::Trace::digest), than one without it. Without
+    /// the check none of this is recorded, and nothing is spent on it.
+    ///
     /// With the check on, what is known to make two runs of a seed differ
     /// fails the run rather than only warning: hash-map keys that this
     /// thread made before the simulation was built fail the first
@@ -370,6 +381,7 @@ impl Builder {
         );
         shared.set_escapes(self.escapes.clone());
         shared.set_clock_spin(self.clock_spin);
+        shared.set_tracing(self.check_determinism);
         for (name, planned) in &self.buggify.forces {
             shared.forces.apply(&shared, name, planned.forcing());
         }
@@ -403,7 +415,8 @@ impl Builder {
         let entered = context.enter();
         let mut runtime = RuntimeBuilder::new();
         runtime.clock(clock);
-        if let Some(factory) = self.scheduling.factory() {
+        let traced = self.check_determinism.then_some(None);
+        if let Some(factory) = self.scheduling.factory(traced) {
             runtime.scheduler(factory);
         }
         let runtime = runtime.build()?;
@@ -687,7 +700,7 @@ impl Sim {
                 }
             }
             if root.woken.swap(false, Ordering::AcqRel)
-                && let Poll::Ready(output) = future.as_mut().poll(&mut cx)
+                && let Poll::Ready(output) = self.poll_root(future.as_mut(), &mut cx)
             {
                 self.tick(None, runtime);
                 return Ok(output);
@@ -838,6 +851,14 @@ impl Sim {
         true
     }
 
+    /// Polls the future given to `block_on`, which is then what runs.
+    fn poll_root<F: Future>(&self, future: Pin<&mut F>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        self.shared.set_actor(Actor::Root);
+        let poll = future.poll(cx);
+        self.shared.set_actor(Actor::RunLoop);
+        poll
+    }
+
     /// Runs a tick of `runtime` on behalf of `process`, and returns whether
     /// tasks are still queued. Resumes the panic of a process, if one
     /// panicked.
@@ -845,6 +866,7 @@ impl Sim {
         let more = self
             .shared
             .as_active(process, || runtime.enter(|| runtime.run()));
+        self.shared.set_actor(Actor::RunLoop);
         if let Some(payload) = self.shared.take_panic() {
             resume_unwind(payload);
         }

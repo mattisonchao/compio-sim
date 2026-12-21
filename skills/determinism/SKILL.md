@@ -85,7 +85,8 @@ Without `--cfg compio_sim`, only compio's own clock and `compio_sim::rand` are s
   });
   ```
 
-- `Builder::build` warns once per thread when it finds keys made before the simulation (`--cfg compio_sim` on Linux). With `Builder::check_determinism(true)`, which the runner sets under `COMPIO_SIM_CHECK_DETERMINISM=1`, the run fails instead with `Error::StaleHashKeys`.
+- `Builder::build` warns once per thread when it finds keys the thread took from the OS before the simulation (`--cfg compio_sim` on Linux). With `Builder::check_determinism(true)`, which the runner sets under `COMPIO_SIM_CHECK_DETERMINISM=1`, the run fails instead with `Error::StaleHashKeys`.
+- Keys that an earlier simulation on the same thread made came from its seed: the simulations on the thread replay together, in order, though a later one does not replay alone from its seed. They only warn, once per thread, even under the check, so a harness can run several checked simulations on one thread (a loop over failure points, run twice and compare). Use `on_fresh_thread` to make each one replay alone.
 - A map that must iterate the same way on any thread can use a fixed hasher (`std::hash::BuildHasherDefault`) or a `BTreeMap`.
 
 ## aws-lc (rustls, quinn)

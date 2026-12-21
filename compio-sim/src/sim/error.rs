@@ -60,9 +60,12 @@ pub enum Error {
         /// The names forced and never reached, in order.
         names: Vec<String>,
     },
-    /// The thread made its `std` hash-map keys before the simulation was
-    /// built, so hash maps iterate in an order the seed does not decide.
-    /// Returned under the [determinism check](Builder::check_determinism);
+    /// The thread took its `std` hash-map keys from the OS before the
+    /// simulation was built, so hash maps iterate in an order the seed does
+    /// not decide. Returned under the
+    /// [determinism check](Builder::check_determinism). Keys that an earlier
+    /// simulation on the thread made from its seed are not stale: they only
+    /// warn, since the simulations on the thread replay together;
     /// see [Hash maps and determinism](crate#hash-maps-and-determinism).
     #[error(
         "this thread made its hash-map keys (std's RandomState) before the simulation was \

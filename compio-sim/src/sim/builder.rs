@@ -250,8 +250,10 @@ impl Builder {
     ///
     /// With the check on, what is known to make two runs of a seed differ
     /// fails the run rather than only warning: hash-map keys that this
-    /// thread made before the simulation was built fail the first
-    /// [`Sim::block_on`] with [`Error::StaleHashKeys`]. See
+    /// thread took from the OS before the simulation was built fail the
+    /// first [`Sim::block_on`] with [`Error::StaleHashKeys`]. Keys that an
+    /// earlier simulation on the thread made from its seed only warn: the
+    /// simulations on the thread still replay together, in order. See
     /// [Hash maps and determinism](crate#hash-maps-and-determinism).
     pub fn check_determinism(&mut self, check: bool) -> &mut Self {
         self.check_determinism = check;
@@ -343,18 +345,30 @@ impl Builder {
 /// it need not. Keys the runner made from `seed` before the build count as
 /// the simulation's own.
 ///
+/// Keys an earlier simulation on the thread made came from its seed: the
+/// simulations on the thread replay as a sequence, though not one alone.
+/// They only warn, once per thread, with or without the check.
+///
 /// Only the libc hooks see where the keys come from; without them the keys
 /// are the OS's anyway.
 fn stale_hash_keys(seed: u64, check: bool) -> bool {
     #[cfg(all(compio_sim, target_os = "linux"))]
     {
+        use crate::interpose::entropy::{HashKeys, hash_keys};
+
         thread_local! {
             static WARNED: Cell<bool> = const { Cell::new(false) };
+            static WARNED_EARLIER: Cell<bool> = const { Cell::new(false) };
         }
-        if !crate::interpose::entropy::hash_keys_were_made()
-            || crate::interpose::entropy::hash_keys_are_from(seed)
-        {
-            return false;
+        match hash_keys(seed) {
+            HashKeys::ThisSeed => return false,
+            HashKeys::EarlierSimulation => {
+                if !WARNED_EARLIER.with(|warned| warned.replace(true)) {
+                    eprintln!("compio-sim: warning: {EARLIER_SIMULATION_KEYS}");
+                }
+                return false;
+            }
+            HashKeys::Os => {}
         }
         if check {
             return true;
@@ -366,3 +380,10 @@ fn stale_hash_keys(seed: u64, check: bool) -> bool {
     let _ = (seed, check);
     false
 }
+
+/// The warning for hash-map keys an earlier simulation on the thread made.
+#[cfg(all(compio_sim, target_os = "linux"))]
+const EARLIER_SIMULATION_KEYS: &str = "this thread's hash-map keys (std's RandomState) were \
+    made by an earlier simulation on it, from that simulation's seed: the simulations on this \
+    thread replay together, in order, but this one does not replay alone from its seed; build \
+    each simulation on a fresh thread (compio_sim::on_fresh_thread) to replay it alone";

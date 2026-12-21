@@ -44,6 +44,11 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Changed
 
+- Hash-map keys that an earlier simulation on the same thread made from
+  its seed no longer fail the determinism check with
+  `Error::StaleHashKeys`: they warn once per thread, since the
+  simulations on the thread replay together. Keys the thread took from
+  the OS before the simulation still fail it, as before (#37).
 - Tooling: `just sim-test`, and so `just release-check`, runs each test's
   seeds in parallel, one per CPU, with the simulated I/O backend
   (`COMPIO_SIM_JOBS=0`; a `COMPIO_SIM_JOBS` already set wins). It builds

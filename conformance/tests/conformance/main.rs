@@ -17,6 +17,7 @@ mod hold;
 mod libc_msg;
 mod libc_sockets;
 mod mapped_bind;
+mod multicast;
 mod net_settings;
 mod socket_buffers;
 mod socket_edges;

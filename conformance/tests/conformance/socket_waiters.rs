@@ -152,7 +152,13 @@ conformance! {
 
     /// Pins: a Unix stream listener bound to an abstract name accepts a connect to that name.
     async fn abstract_unix_name_connects() {
-        let name = format!("\0compio-sim-conformance-{}", std::process::id());
+        // Abstract names are one namespace for the whole machine, and the
+        // backends' variants of this test run at once: one name each.
+        let name = format!(
+            "\0compio-sim-conformance-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        );
         let addr = socket2::SockAddr::unix(&name).unwrap();
         let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
         listener.bind(&addr).unwrap();

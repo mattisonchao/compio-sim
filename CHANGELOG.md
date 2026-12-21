@@ -58,6 +58,13 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   on open files to the hard limit, since each simulated socket holds a
   real placeholder fd and many seeds at once can pass 1024.
 
+### Tests
+
+- `tests/placeholder_fstat.rs` pins #35: with 128 simulated sockets open, a
+  long exchange that closes none makes no `fstat` call, and a close makes
+  the next driver poll look at the placeholders. The binary counts the
+  driver's `fstat` calls with hooks of its own.
+
 ## 0.4.2 (2026-12-21)
 
 0.4.1 was not published; its fixes ship in 0.4.2 and are listed below with

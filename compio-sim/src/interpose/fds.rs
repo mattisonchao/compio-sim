@@ -58,7 +58,7 @@ pub(super) fn created(verdict: Verdict, fd: c_int) {
     }
 }
 
-fn forget(fd: c_int) {
+pub(super) fn forget(fd: c_int) {
     if COUNT.load(Ordering::Acquire) == 0 {
         return;
     }
@@ -114,7 +114,7 @@ pub unsafe extern "C" fn close(fd: c_int) -> c_int {
 /// placeholder. Looking such an fd up in the table from this hook would
 /// borrow the table again. A write end is open write-only, so it is told
 /// apart here with no lookup; so is any fd that is not open at all.
-fn may_be_placeholder(fd: c_int) -> bool {
+pub(super) fn may_be_placeholder(fd: c_int) -> bool {
     if fd <= 2 {
         return false;
     }
@@ -306,7 +306,9 @@ fn is_lock(cmd: c_int) -> bool {
     )
 }
 
-/// `fcntl(2)`. Only lock commands can escape.
+/// `fcntl(2)`. Only lock commands can escape. `F_DUPFD` and
+/// `F_DUPFD_CLOEXEC` of a simulated socket's fd make another fd of the same
+/// socket; see [`dup`](super::dup).
 ///
 /// # Safety
 ///
@@ -318,11 +320,16 @@ pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: c_ulong) -> c_int {
     }
     let real = real!(c"fcntl" as unsafe extern "C" fn(c_int, c_int, ...) -> c_int);
     // SAFETY: forwarded unchanged.
-    unsafe { real(fd, cmd, arg) }
+    let result = unsafe { real(fd, cmd, arg) };
+    if super::dup::is_dup(cmd) {
+        super::dup::duplicated(fd, result);
+    }
+    result
 }
 
 /// `fcntl64(2)`, which glibc's headers call for `fcntl` with 64-bit offsets.
-/// Only lock commands can escape.
+/// Only lock commands can escape; duplicates are made as [`fcntl`] makes
+/// them.
 ///
 /// # Safety
 ///
@@ -334,7 +341,11 @@ pub unsafe extern "C" fn fcntl64(fd: c_int, cmd: c_int, arg: c_ulong) -> c_int {
     }
     let real = real!(c"fcntl64" as unsafe extern "C" fn(c_int, c_int, ...) -> c_int);
     // SAFETY: forwarded unchanged.
-    unsafe { real(fd, cmd, arg) }
+    let result = unsafe { real(fd, cmd, arg) };
+    if super::dup::is_dup(cmd) {
+        super::dup::duplicated(fd, result);
+    }
+    result
 }
 
 /// Answers `posix_fadvise` on a file of the simulation: it changes nothing,

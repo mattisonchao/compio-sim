@@ -3,6 +3,19 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## Unreleased (0.4.0)
+
+### Fixed
+
+- `dup`, `dup2`, `dup3` and `fcntl(F_DUPFD/F_DUPFD_CLOEXEC)` of a simulated
+  socket's fd, and so std's `try_clone`, make another fd of the same
+  simulated socket. They used to copy only the placeholder pipe, so options
+  set and I/O done through the copy (an `SO_ATTACH_REUSEPORT_CBPF` program,
+  say) failed with `ENOTSOCK` or never reached the socket. Closing one fd
+  leaves the others working; the socket closes, and frees its address, with
+  its last fd. `dup2` or `dup3` onto a simulated socket's fd closes that
+  socket first, as close(2) does (#33).
+
 ## 0.3.2
 
 ### Fixed

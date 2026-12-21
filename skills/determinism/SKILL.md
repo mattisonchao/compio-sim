@@ -36,6 +36,22 @@ Wakes and polls go into the trace only under the check (`Builder::check_determin
 
 A split at a wake usually means code iterates something whose order the seed does not decide (a `HashMap` made before the simulation, see below), or state outside the simulation changed between the runs.
 
+## Seeing a seed's network messages
+
+With `--cfg compio_sim`, `COMPIO_SIM_NET_LOG=1` prints a line to stderr for every TCP segment and UDP datagram the simulated network handles: `send`, `hold` and `release` (partitions and `net::hold`), `duplicate`, `drop` with its reason (partition, loss, reset, a closed socket, an unreachable port, a rebound NAT, ...), `deliver` to the destination's network stack, and `receive` when the program reads it. Each line carries the virtual time, the message id that `net::in_flight` reports, the protocol and kind, the payload length, and the machine and address at each end. Replay a failing seed with it instead of adding prints:
+
+```sh
+COMPIO_SIM_NET_LOG=1 just sim-replay 17 my_test
+```
+
+```text
+compio-sim net 0.001000000s send      #1 tcp syn 0 bytes, client 10.1.1.1:32768 -> server 10.1.2.1:80
+compio-sim net 0.001734512s deliver   #1 tcp syn 0 bytes, client 10.1.1.1:32768 -> server 10.1.2.1:80
+compio-sim net 0.004211003s drop      #5 udp datagram 3 bytes, client 10.1.1.1:32769 -> server 10.1.2.1:53 (partition)
+```
+
+The log only reads the network, so the run is the same with it on or off: same draws, same trace digest. Unix sockets are not logged. Under `COMPIO_SIM_CHECK_DETERMINISM=1` each seed runs twice, so its log prints twice.
+
 ## What compio-sim controls for you
 
 With `RUSTFLAGS="--cfg compio_sim"` on Linux, compio-sim replaces libc's clock and random functions while a simulation runs on the thread. Outside a simulation they forward to the real libc.

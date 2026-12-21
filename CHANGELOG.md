@@ -28,6 +28,30 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   `buggify!` failpoints reached and fired) to `<dir>/<test binary>.jsonl`,
   for CI summaries (#25).
 
+- `buggify!(name = .., off)`: a site that is off unless a test forces it and
+  never draws from the seed, so adding one leaves every seed's trace as it
+  was. `buggify!(name = .., off, fired = expr)` lets the caller decide when it
+  fires, and the coverage report counts it. `buggify::unforce` and
+  `Builder::buggify_unforce` undo a force (#23).
+- Names for machines and processes: `Machine::name`, `Process::name`,
+  `machine::by_name` and `process::by_name`. An empty name becomes
+  `machine-<number>` or `process-<number>`. The trace keeps the names
+  (`Trace::machine_name`, `Trace::process_name`, `Trace::describe`, and a
+  `Display` with one event a line), and the report of a seed that does not
+  replay names the processes its differing events are about (#22).
+- `getsockopt(IPPROTO_TCP, TCP_INFO)` on simulated TCP sockets: a Linux
+  `struct tcp_info` with the connection's state, byte and segment counters,
+  a smoothed round-trip time from the simulated path latency, and its
+  delivery rate. A listener reports `LISTEN`; UDP and Unix sockets fail with
+  `EOPNOTSUPP`, as on Linux. Conformance cases pin the shared behaviour (#34).
+
+
+### Changed
+
+- A `buggify!` site with `p = 0` no longer draws from the seed or records an
+  enablement in the trace, so seeds that reach one may run differently from
+  0.3 (#23).
+
 ### Fixed
 
 - `dup`, `dup2`, `dup3` and `fcntl(F_DUPFD/F_DUPFD_CLOEXEC)` of a simulated

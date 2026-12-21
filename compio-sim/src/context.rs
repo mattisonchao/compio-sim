@@ -260,6 +260,21 @@ impl Shared {
         self.trace.borrow_mut().push(event);
     }
 
+    /// Lets the trace show `machine` by its name.
+    pub(crate) fn name_machine(&self, machine: crate::machine::Machine, name: &str) {
+        self.trace.borrow_mut().name_machine(machine, name);
+    }
+
+    /// Lets the trace show `process`, on `machine`, by its name.
+    pub(crate) fn name_process(
+        &self,
+        process: crate::process::Process,
+        name: &str,
+        machine: crate::machine::Machine,
+    ) {
+        self.trace.borrow_mut().name_process(process, name, machine);
+    }
+
     pub(crate) fn trace(&self) -> Trace {
         self.trace.borrow().clone()
     }

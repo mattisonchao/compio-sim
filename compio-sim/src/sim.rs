@@ -320,6 +320,14 @@ impl Builder {
         self
     }
 
+    /// Removes the forces planned so far for the `buggify!` failpoint
+    /// `name`, so that it starts the simulation as written; inside it,
+    /// [`buggify::unforce`](crate::buggify::unforce) does the same.
+    pub fn buggify_unforce(&mut self, name: &'static str) -> &mut Self {
+        self.buggify.forces.retain(|(planned, _)| *planned != name);
+        self
+    }
+
     /// Sets whether the simulation may end with forced `buggify!` names that
     /// no site reached; see
     /// [`buggify::allow_unreached`](crate::buggify::allow_unreached).

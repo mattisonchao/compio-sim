@@ -54,6 +54,10 @@ impl Default for Config {
     }
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "most objects are sockets, so boxing them would only add an indirection"
+)]
 pub(crate) enum Object {
     Socket(Socket),
     File(OpenFile),

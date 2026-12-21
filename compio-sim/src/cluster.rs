@@ -107,6 +107,11 @@ impl Cluster {
 
     pub(crate) fn add_machine(&mut self, name: String, datacenter: Datacenter) -> Machine {
         let id = Machine(u32::try_from(self.machines.len()).expect("too many machines"));
+        let name = if name.is_empty() {
+            format!("machine-{}", id.0)
+        } else {
+            name
+        };
         let dc = self
             .datacenters
             .get_mut(datacenter.0 as usize)
@@ -137,6 +142,11 @@ impl Cluster {
         cores: usize,
     ) -> Process {
         let id = Process(u32::try_from(self.processes.len()).expect("too many processes"));
+        let name = if name.is_empty() {
+            format!("process-{}", id.0)
+        } else {
+            name
+        };
         self.machine_mut(machine).processes.push(id);
         self.processes.push(ProcessState {
             name,
@@ -190,6 +200,22 @@ impl Cluster {
 
     pub(crate) fn machines_of(&self, datacenter: Datacenter) -> Vec<Machine> {
         self.datacenters[datacenter.0 as usize].machines.clone()
+    }
+
+    /// The first machine named `name`, if any.
+    pub(crate) fn machine_named(&self, name: &str) -> Option<Machine> {
+        let index = self.machines.iter().position(|m| m.name == name)?;
+        Some(Machine(
+            u32::try_from(index).expect("machine numbers fit a u32"),
+        ))
+    }
+
+    /// The first process named `name`, if any.
+    pub(crate) fn process_named(&self, name: &str) -> Option<Process> {
+        let index = self.processes.iter().position(|p| p.name == name)?;
+        Some(Process(
+            u32::try_from(index).expect("process numbers fit a u32"),
+        ))
     }
 
     pub(crate) fn machine(&self, machine: Machine) -> &MachineState {

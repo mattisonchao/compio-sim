@@ -22,11 +22,17 @@ impl Socket {
             libc::SOCK_DGRAM => Kind::Dgram,
             _ => return Err(errno(libc::ESOCKTNOSUPPORT)),
         };
+        // The protocols Linux has for each type; any other fails with
+        // `EPROTONOSUPPORT`. 0 picks the type's own.
         let protocol = match (protocol, kind, domain) {
             (0, _, libc::AF_UNIX) => 0,
-            (0, Kind::Stream, _) => libc::IPPROTO_TCP,
-            (0, Kind::Dgram, _) => libc::IPPROTO_UDP,
-            (p, ..) => p,
+            (0 | libc::IPPROTO_TCP, Kind::Stream, _) => libc::IPPROTO_TCP,
+            (0 | libc::IPPROTO_UDP, Kind::Dgram, _) => libc::IPPROTO_UDP,
+            (p @ libc::IPPROTO_MPTCP, Kind::Stream, libc::AF_INET | libc::AF_INET6)
+            | (p @ libc::IPPROTO_UDPLITE, Kind::Dgram, libc::AF_INET | libc::AF_INET6)
+            | (p @ libc::IPPROTO_ICMP, Kind::Dgram, libc::AF_INET)
+            | (p @ libc::IPPROTO_ICMPV6, Kind::Dgram, libc::AF_INET6) => p,
+            _ => return Err(errno(libc::EPROTONOSUPPORT)),
         };
         Ok(Self {
             host,
@@ -117,6 +123,10 @@ impl Socket {
             (libc::SOL_SOCKET, libc::SO_PROTOCOL) => int(self.protocol),
             (libc::SOL_SOCKET, libc::SO_DOMAIN) => int(self.family),
             (libc::SOL_SOCKET, libc::SO_ERROR) => int(self.take_error().unwrap_or(0)),
+            (libc::SOL_SOCKET, libc::SO_ACCEPTCONN) => int(i32::from(matches!(
+                self.state,
+                SocketState::Listening { .. }
+            ))),
             // compio-net reads a successful get as GSO support: one datagram
             // per send instead.
             (libc::SOL_UDP, libc::UDP_SEGMENT | libc::UDP_GRO) => {
@@ -360,12 +370,21 @@ fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
         (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL) => int(1),
         (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP) => int(1),
         (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP) => int(1),
+        // A zero `struct timeval`: no timeout.
+        (libc::SOL_SOCKET, libc::SO_RCVTIMEO | libc::SO_SNDTIMEO) => {
+            Some(vec![0; size_of::<libc::timeval>()])
+        }
+        (libc::SOL_SOCKET, libc::SO_RCVLOWAT | libc::SO_SNDLOWAT) => int(1),
+        (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS) => int(64),
+        (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS) => int(1),
         (
             libc::SOL_SOCKET,
             libc::SO_REUSEADDR | libc::SO_REUSEPORT | libc::SO_KEEPALIVE | libc::SO_BROADCAST,
         )
         | (libc::IPPROTO_TCP, libc::TCP_NODELAY | libc::TCP_QUICKACK)
-        | (libc::IPPROTO_IP, libc::IP_TOS)
+        | (libc::SOL_SOCKET, libc::SO_OOBINLINE | libc::SO_PRIORITY)
+        | (libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT | libc::TCP_CORK)
+        | (libc::IPPROTO_IP, libc::IP_TOS | libc::IP_RECVERR | libc::IP_MULTICAST_IF)
         | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS | libc::IPV6_V6ONLY) => int(0),
         _ => None,
     }

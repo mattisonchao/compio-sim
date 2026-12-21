@@ -3,6 +3,16 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.5 (unreleased)
+
+### Fixed
+
+- `socket` takes only the protocols Linux has for the socket's type and
+  fails any other with `EPROTONOSUPPORT`, instead of keeping it (#132).
+- `getsockopt` answers options never set as Linux does, among them
+  `SO_RCVTIMEO`, `SO_SNDTIMEO` and `SO_ACCEPTCONN`, instead of failing
+  with `ENOPROTOOPT`; so do `read_timeout()` and `is_listener()` (#133).
+
 ## 0.4.4 (2026-12-21)
 
 ### Fixed

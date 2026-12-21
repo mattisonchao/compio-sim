@@ -73,6 +73,8 @@ pub(super) enum Reason {
     Unreachable,
     /// It reached a connected datagram socket from another address.
     NotFromPeer,
+    /// No socket takes a multicast or broadcast datagram on its host.
+    NoReceiver,
     /// A random TCP connection failure broke it as it left.
     TcpFailure,
 }
@@ -92,6 +94,7 @@ impl fmt::Display for Reason {
             Self::Unreachable => "port unreachable",
             Self::NotFromPeer => "not from the connected peer",
             Self::TcpFailure => "tcp failure",
+            Self::NoReceiver => "no receiver",
         })
     }
 }

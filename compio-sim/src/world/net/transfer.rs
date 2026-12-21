@@ -12,6 +12,7 @@ use socket2::SockAddr;
 use super::arrive::{named_by, read_by_peer, stream_mut};
 use super::bind::{autobind, source_ip};
 use super::log;
+use super::multicast::{self, is_many};
 use super::packet::transmit;
 use super::socket::recv_control;
 use super::waiters;
@@ -118,6 +119,13 @@ fn send_now(
                 && data.len() > max_datagram(to)
             {
                 return Err(errno(libc::EMSGSIZE));
+            }
+            // A multicast group or a broadcast address: a copy for each host.
+            if let Addr::Inet(d) = &dest
+                && is_many(d.ip())
+            {
+                let tos = st.socket(h)?.send_tos(control);
+                return multicast::send(st, h, *d, data, tos);
             }
             let socket = st.socket(h)?;
             let tos = socket.send_tos(control);

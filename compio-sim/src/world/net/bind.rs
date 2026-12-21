@@ -6,6 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use compio::driver::sim::SimHandle;
 use socket2::SockAddr;
 
+use super::multicast::is_many;
 use super::table::overlaps;
 use super::{Addr, Kind, Net, Socket, SocketState};
 use crate::world::{Host, Object, State, errno};
@@ -80,7 +81,12 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
     let addr = match addr {
         Addr::Inet(mut a) => {
             // A machine binds only its own addresses; the root host is lenient.
-            if host != Host::ROOT && st.net.route(host, &Addr::Inet(a)) != host {
+            // A datagram socket may bind a multicast group or a broadcast
+            // address, to take only what is sent to it.
+            if host != Host::ROOT
+                && st.net.route(host, &Addr::Inet(a)) != host
+                && !(kind == Kind::Dgram && is_many(a.ip()))
+            {
                 return Err(errno(libc::EADDRNOTAVAIL));
             }
             let dual = a.ip().is_unspecified() && a.is_ipv6() && st.socket(h)?.dual_stack();

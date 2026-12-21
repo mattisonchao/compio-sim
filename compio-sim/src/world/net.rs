@@ -36,6 +36,7 @@ mod faults;
 mod hold;
 mod latency;
 mod log;
+mod multicast;
 mod options;
 mod packet;
 mod settings;
@@ -312,6 +313,8 @@ pub(crate) struct Net {
     // the configured one, and those of single links.
     latency: Option<crate::net::Latency>,
     link_latency: BTreeMap<(Host, Host), crate::net::Latency>,
+    // The multicast groups each datagram socket joined.
+    groups: BTreeMap<SimHandle, BTreeSet<IpAddr>>,
     pub(crate) faults: Faults,
     // The readable message log, off unless asked for.
     log: log::Log,

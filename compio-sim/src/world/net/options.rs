@@ -7,6 +7,7 @@ use std::time::Duration;
 use compio::driver::sim::SimHandle;
 
 use super::arrive::{arrive, stream_mut, wake_writer};
+use super::multicast::membership;
 use super::{Packet, Socket, SocketState, Stream};
 use crate::world::{Event, State, bpf, errno};
 
@@ -63,6 +64,10 @@ pub(crate) fn set_option(
                 Some(_) => Ok(()),
                 None => Err(errno(libc::ENOENT)),
             };
+        }
+        (libc::IPPROTO_IP, libc::IP_ADD_MEMBERSHIP | libc::IP_DROP_MEMBERSHIP)
+        | (libc::IPPROTO_IPV6, libc::IPV6_ADD_MEMBERSHIP | libc::IPV6_DROP_MEMBERSHIP) => {
+            return membership(st, h, level, name, value);
         }
         (libc::SOL_SOCKET, libc::SO_ATTACH_REUSEPORT_CBPF | libc::SO_ATTACH_REUSEPORT_EBPF) => {
             return Err(errno(libc::EINVAL));

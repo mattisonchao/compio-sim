@@ -94,6 +94,7 @@ pub(crate) fn forget(st: &mut State, h: SimHandle, socket: Socket) {
         st.net.unbind(socket.kind, socket.host, local, h);
     }
     st.net.programs.remove(&h);
+    st.net.groups.remove(&h);
     if let SocketState::Listening { queue, .. } = socket.state {
         for (conn, _) in queue {
             st.remove_object(conn);
@@ -110,6 +111,7 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
     let mut socket = socket;
     release_local(st, h, &mut socket);
     st.net.programs.remove(&h);
+    st.net.groups.remove(&h);
     match socket.state {
         SocketState::Listening { queue, .. } => {
             // Connections nobody accepted are reset.

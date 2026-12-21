@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use compio::driver::sim::SimHandle;
 
 use super::faults::links;
+use super::log::{self, Reason};
 use super::packet::enqueue;
 use super::{Addr, Flight, Packet};
 use crate::net::{InFlight, MessageId, Protocol};
@@ -49,11 +50,15 @@ pub(crate) fn release_hold(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host
 pub(super) fn send_released(st: &mut State, flight: Flight) {
     let link = flight.link;
     if st.net.faults.blocked.contains(&link) {
-        if !matches!(flight.packet, Packet::Datagram { .. }) {
+        if matches!(flight.packet, Packet::Datagram { .. }) {
+            log::dropped(st, &flight, Reason::Partition);
+        } else {
+            log::held(st, &flight, Reason::Partition);
             enqueue(&mut st.net.faults.held, flight);
         }
         return;
     }
+    log::released(st, &flight);
     let faults = &st.net.faults;
     let extra = faults.latency.get(&link).copied().unwrap_or_default();
     let clogged = faults.clogged.get(&link).copied().unwrap_or_default();
@@ -74,16 +79,22 @@ pub(crate) fn drop_held(st: &mut State, id: MessageId) -> bool {
     let found = on_hold
         .iter()
         .position(|f| f.id == id.0 && matches!(f.packet, Packet::Datagram { .. }));
-    if let Some(i) = found {
-        on_hold.remove(i);
-    }
-    found.is_some()
+    let Some(i) = found else { return false };
+    let flight = on_hold.remove(i);
+    log::dropped(st, &flight, Reason::DropHeld);
+    true
 }
 
 /// `host` lost power: what its holds kept from it is gone, since it waited
 /// at the machine's edge of the link (TCP has no one left to retransmit).
 pub(crate) fn drop_held_from(st: &mut State, host: Host) {
-    st.net.faults.on_hold.retain(|f| f.link.0 != host);
+    let (lost, kept): (Vec<Flight>, Vec<Flight>) = std::mem::take(&mut st.net.faults.on_hold)
+        .into_iter()
+        .partition(|f| f.link.0 == host);
+    st.net.faults.on_hold = kept;
+    for flight in &lost {
+        log::dropped(st, flight, Reason::PowerOff);
+    }
 }
 
 /// Every packet sent over a link between a host of `a` and a host of `b`,
@@ -105,9 +116,18 @@ pub(crate) fn in_flight(st: &State, a: &BTreeSet<Host>, b: &BTreeSet<Host>) -> V
     found
 }
 
-fn describe(st: &State, flight: &Flight, held: bool) -> InFlight {
-    let (source, destination) = endpoints(st, &flight.packet);
-    let (protocol, len) = match &flight.packet {
+pub(super) fn describe(st: &State, flight: &Flight, held: bool) -> InFlight {
+    let mut message = describe_packet(st, &flight.packet, flight.link);
+    message.id = MessageId(flight.id);
+    message.sent = flight.sent;
+    message.held = held;
+    message
+}
+
+/// `packet`, sent now over `link`, before it has an id (id 0).
+pub(super) fn describe_packet(st: &State, packet: &Packet, link: (Host, Host)) -> InFlight {
+    let (source, destination) = endpoints(st, packet);
+    let (protocol, len) = match packet {
         Packet::Datagram { data, .. } => (Protocol::Udp, data.len()),
         Packet::Data { data, .. } => (Protocol::Tcp, data.len()),
         Packet::Syn { .. } | Packet::SynAck { .. } | Packet::Fin { .. } | Packet::Rst { .. } => {
@@ -115,15 +135,15 @@ fn describe(st: &State, flight: &Flight, held: bool) -> InFlight {
         }
     };
     InFlight {
-        id: MessageId(flight.id),
+        id: MessageId(0),
         protocol,
-        from: flight.link.0.machine(),
-        to: flight.link.1.machine(),
+        from: link.0.machine(),
+        to: link.1.machine(),
         source,
         destination,
         len,
-        sent: flight.sent,
-        held,
+        sent: st.now,
+        held: false,
     }
 }
 

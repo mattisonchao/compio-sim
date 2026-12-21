@@ -6,6 +6,7 @@ use compio::driver::sim::SimHandle;
 
 use super::arrive::arrive;
 use super::failure::{breaks, fail};
+use super::log::{self, Reason};
 use super::{Addr, Flight, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
 use crate::world::{Event, Host, Object, State};
@@ -90,22 +91,29 @@ pub(super) fn transmit_from(
     let link = (src, dst);
     // A TCP segment may break its connection as it leaves.
     if breaks(st, link, &packet) {
+        log::broken(st, link, &packet);
         fail(st, dst, packet);
         return after;
     }
     let datagram = matches!(packet, Packet::Datagram { .. });
     let flight = new_flight(st, link, packet);
+    log::sent(st, &flight);
     if src != dst && st.net.faults.blocked.contains(&link) {
         // TCP retransmits until the link heals; a datagram is gone.
-        if !datagram {
+        if datagram {
+            log::dropped(st, &flight, Reason::Partition);
+        } else {
+            log::held(st, &flight, Reason::Partition);
             st.net.faults.held.push(flight);
         }
         return after;
     }
     if datagram && st.lose_datagram() {
+        log::dropped(st, &flight, Reason::Loss);
         return after;
     }
     if src != dst && st.net.faults.holding.contains(&link) {
+        log::held(st, &flight, Reason::Hold);
         st.net.faults.on_hold.push(flight);
         return after;
     }
@@ -136,6 +144,7 @@ pub(super) fn transmit_from(
             tos: *tos,
         };
         let copy = new_flight(st, link, copy);
+        log::duplicated(st, &copy);
         let at = (st.now + st.net_delay() + extra).max(clogged).max(floor);
         st.schedule(at, Event::Net(copy));
     }
@@ -194,6 +203,7 @@ pub(super) fn release(st: &mut State, link: Option<(Host, Host)>) {
 /// Send a packet a partition held, at once, after everything already on its
 /// way over its link.
 pub(super) fn send_healed(st: &mut State, flight: Flight) {
+    log::released(st, &flight);
     let l = flight.link;
     let faults = &mut st.net.faults;
     let at = faults.last.get(&l).copied().unwrap_or_default().max(st.now);

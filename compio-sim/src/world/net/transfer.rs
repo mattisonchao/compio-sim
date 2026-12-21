@@ -11,6 +11,7 @@ use socket2::SockAddr;
 
 use super::arrive::{named_by, read_by_peer, stream_mut};
 use super::bind::{autobind, source_ip};
+use super::log;
 use super::packet::transmit;
 use super::socket::recv_control;
 use super::waiters;
@@ -209,6 +210,11 @@ pub(crate) fn recv(
     let poll = poll_recv(st, cx, h, bufs, control, flags);
     if poll.is_ready() {
         waiters::done(st, h, cx.id());
+    }
+    if let Poll::Ready(Ok(meta)) = &poll
+        && !flags.contains(RecvFlags::PEEK)
+    {
+        log::received(st, h, meta);
     }
     poll
 }

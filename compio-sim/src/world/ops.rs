@@ -230,7 +230,7 @@ impl World {
             let Some(event) = event else { break };
             match event {
                 Event::Wake(waker) => waker.wake(),
-                Event::Net(flight) => self.with_state(|st| net::arrive(st, flight.packet)),
+                Event::Net(flight) => self.with_state(|st| net::deliver(st, flight)),
                 Event::ConnectTimeout(socket) => {
                     self.with_state(|st| net::connect_timed_out(st, socket));
                 }

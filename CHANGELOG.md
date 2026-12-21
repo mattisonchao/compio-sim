@@ -22,6 +22,11 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   while it refuses connects. The `ConnectionFailures` fault workload turns
   them on for the start phase. Off by default; seeds without them replay
   unchanged (#90).
+- `COMPIO_SIM_NET_LOG=1` prints a readable log of the simulated network's
+  messages to stderr: each send, hold, release, duplicate, drop (with its
+  reason), delivery and read, with the virtual time, message id,
+  protocol, length, machines and addresses. It only reads the network, so
+  a run replays the same with it on or off (#93).
 
 ### Changed
 

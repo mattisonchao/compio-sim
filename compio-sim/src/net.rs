@@ -23,6 +23,34 @@
 //! net::heal_all();
 //! # }).unwrap();
 //! ```
+//!
+//! # Message log
+//!
+//! Set `COMPIO_SIM_NET_LOG=1` to print one line to stderr for each thing
+//! the network does with a TCP segment or UDP datagram: `send`, `hold` (by
+//! a partition or [`hold`]), `release`, `duplicate`, `drop` (with the
+//! reason: partition, loss, a TCP failure, reset, a closed socket, an
+//! unreachable port, ...), `deliver` to the destination's network stack,
+//! and `receive` when a program reads it. Each line has the virtual time,
+//! the message's id as [`in_flight`] reports it (`#-` for a segment that a
+//! TCP failure breaks as it leaves, before it has one), the protocol and
+//! kind, its payload length, and the machine and address at each end.
+//! Unix sockets are not logged.
+//!
+//! The log only reads the network: a run draws, schedules and traces the
+//! same with it on or off. Replay a failing seed with it to see the
+//! messages that led to the failure, in virtual-time order:
+//!
+//! ```sh
+//! COMPIO_SIM_NET_LOG=1 just sim-replay 17 my_test
+//! ```
+//!
+//! ```text
+//! compio-sim net 0.001000000s send      #1 tcp syn 0 bytes, client 10.1.1.1:32768 -> server 10.1.2.1:80
+//! compio-sim net 0.001734512s deliver   #1 tcp syn 0 bytes, client 10.1.1.1:32768 -> server 10.1.2.1:80
+//! compio-sim net 0.004211003s drop      #5 udp datagram 3 bytes, client 10.1.1.1:32769 -> server 10.1.2.1:53 (partition)
+//! compio-sim net 0.006032999s receive   tcp 5 bytes, server 10.1.2.1:80 <- 10.1.1.1:32768
+//! ```
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;

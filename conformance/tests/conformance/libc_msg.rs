@@ -408,3 +408,79 @@ conformance! {
         assert_eq!(send_to(client.as_raw_fd(), b"x", &elsewhere, elsewhere.len() as u32).unwrap(), 1);
     }
 }
+
+fn int_option(fd: i32, level: i32, name: i32) -> io::Result<i32> {
+    let mut value = 0i32;
+    let mut len = size_of::<i32>() as u32;
+    // SAFETY: the value is a live int, and `len` its length.
+    let rc = unsafe { libc::getsockopt(fd, level, name, (&raw mut value).cast(), &mut len) };
+    result(rc as isize).map(|_| value)
+}
+
+conformance! {
+    /// Pins: boolean options set to any non-zero int read back as 1.
+    async fn boolean_options_read_back_as_one() {
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let fd = socket.as_raw_fd();
+        for (level, name) in [
+            (libc::SOL_SOCKET, libc::SO_KEEPALIVE),
+            (libc::SOL_SOCKET, libc::SO_REUSEADDR),
+            (libc::SOL_SOCKET, libc::SO_REUSEPORT),
+            (libc::IPPROTO_TCP, libc::TCP_NODELAY),
+        ] {
+            set_int_option(fd, level, name, 5).unwrap();
+            assert_eq!(int_option(fd, level, name).unwrap(), 1, "{level}/{name}");
+            set_int_option(fd, level, name, 0).unwrap();
+            assert_eq!(int_option(fd, level, name).unwrap(), 0, "{level}/{name}");
+        }
+    }
+
+    /// Pins: a socket-level or TCP option shorter than an int fails with
+    /// EINVAL.
+    async fn an_int_option_needs_an_int() {
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let one = 1u8;
+        for (level, name) in [
+            (libc::SOL_SOCKET, libc::SO_KEEPALIVE),
+            (libc::SOL_SOCKET, libc::SO_REUSEADDR),
+            (libc::IPPROTO_TCP, libc::TCP_NODELAY),
+        ] {
+            // SAFETY: the value is a live byte, and the length 1.
+            let rc = unsafe { libc::setsockopt(socket.as_raw_fd(), level, name, (&raw const one).cast(), 1) };
+            let err = result(rc as isize).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EINVAL), "{level}/{name}");
+        }
+    }
+
+    /// Pins: IP_TTL takes 1 to 255, and -1 restores the default of 64.
+    async fn ip_ttl_is_checked_and_minus_one_restores_the_default() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let fd = socket.as_raw_fd();
+        for bad in [0, 256, -2] {
+            let err = set_int_option(fd, libc::IPPROTO_IP, libc::IP_TTL, bad).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EINVAL), "ttl {bad}");
+        }
+        set_int_option(fd, libc::IPPROTO_IP, libc::IP_TTL, 9).unwrap();
+        assert_eq!(int_option(fd, libc::IPPROTO_IP, libc::IP_TTL).unwrap(), 9);
+        set_int_option(fd, libc::IPPROTO_IP, libc::IP_TTL, -1).unwrap();
+        assert_eq!(int_option(fd, libc::IPPROTO_IP, libc::IP_TTL).unwrap(), 64);
+    }
+
+    /// Pins: SO_LINGER reads back with `l_onoff` as 0 or 1.
+    async fn linger_reads_back_its_switch_as_one() {
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let fd = socket.as_raw_fd();
+        let set = libc::linger { l_onoff: 5, l_linger: 7 };
+        let mut got = libc::linger { l_onoff: 0, l_linger: 0 };
+        let mut len = size_of::<libc::linger>() as u32;
+        // SAFETY: both lingers are live, of the lengths given.
+        let (set_rc, get_rc) = unsafe {
+            (
+                libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_LINGER, (&raw const set).cast(), len),
+                libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_LINGER, (&raw mut got).cast(), &mut len),
+            )
+        };
+        assert_eq!((set_rc, get_rc), (0, 0));
+        assert_eq!((got.l_onoff, got.l_linger), (1, 7));
+    }
+}

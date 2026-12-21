@@ -123,6 +123,10 @@ impl Socket {
             (libc::SOL_SOCKET, libc::SO_PROTOCOL) => int(self.protocol),
             (libc::SOL_SOCKET, libc::SO_DOMAIN) => int(self.family),
             (libc::SOL_SOCKET, libc::SO_ERROR) => int(self.take_error().unwrap_or(0)),
+            (libc::SOL_SOCKET, libc::SO_ACCEPTCONN) => int(i32::from(matches!(
+                self.state,
+                SocketState::Listening { .. }
+            ))),
             // compio-net reads a successful get as GSO support: one datagram
             // per send instead.
             (libc::SOL_UDP, libc::UDP_SEGMENT | libc::UDP_GRO) => {
@@ -366,12 +370,21 @@ fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
         (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL) => int(1),
         (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP) => int(1),
         (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP) => int(1),
+        // A zero `struct timeval`: no timeout.
+        (libc::SOL_SOCKET, libc::SO_RCVTIMEO | libc::SO_SNDTIMEO) => {
+            Some(vec![0; size_of::<libc::timeval>()])
+        }
+        (libc::SOL_SOCKET, libc::SO_RCVLOWAT | libc::SO_SNDLOWAT) => int(1),
+        (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS) => int(64),
+        (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS) => int(1),
         (
             libc::SOL_SOCKET,
             libc::SO_REUSEADDR | libc::SO_REUSEPORT | libc::SO_KEEPALIVE | libc::SO_BROADCAST,
         )
         | (libc::IPPROTO_TCP, libc::TCP_NODELAY | libc::TCP_QUICKACK)
-        | (libc::IPPROTO_IP, libc::IP_TOS)
+        | (libc::SOL_SOCKET, libc::SO_OOBINLINE | libc::SO_PRIORITY)
+        | (libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT | libc::TCP_CORK)
+        | (libc::IPPROTO_IP, libc::IP_TOS | libc::IP_RECVERR | libc::IP_MULTICAST_IF)
         | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS | libc::IPV6_V6ONLY) => int(0),
         _ => None,
     }

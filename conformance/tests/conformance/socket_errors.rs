@@ -132,3 +132,20 @@ conformance! {
         SockRef::from(&socket).shutdown(std::net::Shutdown::Both).unwrap();
     }
 }
+
+conformance! {
+    /// Pins: shutdown(SHUT_RD) on a listener frees its address: another socket binds and listens on it.
+    async fn a_shut_down_listener_frees_its_address() {
+        let first = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        first.bind(&any_local().into()).unwrap();
+        first.listen(4).unwrap();
+        let addr = first.local_addr().unwrap();
+        first.shutdown(std::net::Shutdown::Read).unwrap();
+        let second = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        second.bind(&addr).unwrap();
+        second.listen(4).unwrap();
+        let client = std::net::TcpStream::connect(addr.as_socket().unwrap()).unwrap();
+        let (_server, from) = second.accept().unwrap();
+        assert_eq!(from.as_socket(), Some(client.local_addr().unwrap()));
+    }
+}

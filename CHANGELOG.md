@@ -23,6 +23,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - UDP and Unix sockets start with Linux's default buffer sizes, 212992
   bytes each way, instead of TCP's 16384 and 131072. Unix streams size
   their flow control from these, so they hold more in flight (#108).
+- `shutdown(SHUT_RD)` on a TCP listener frees its address for another
+  socket, as on Linux, instead of keeping it bound (#109).
 
 ### Changed
 

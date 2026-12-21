@@ -3,6 +3,9 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
 use std::rc::Rc;
 
 /// A `buggify!` call site.
@@ -21,6 +24,11 @@ pub struct Site {
 
 /// What a simulator provides.
 pub trait Hook {
+    /// The task reached the barrier `name`: a future that finishes when the
+    /// test resumes it, or `None` when no barrier of that name is
+    /// registered and the task goes on at once.
+    fn barrier(&self, name: &str) -> Option<Paused>;
+
     /// Whether `site` fires now, `fire` being its firing probability.
     fn buggify(&self, site: &'static Site, fire: f64) -> bool;
 
@@ -40,6 +48,9 @@ pub trait Hook {
     /// current process, made with `init` if it has none yet.
     fn core_local(&self, key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any>;
 }
+
+/// A task paused at a barrier, until the test resumes it.
+pub type Paused = Pin<Box<dyn Future<Output = io::Result<()>>>>;
 
 thread_local! {
     static HOOK: RefCell<Option<Rc<dyn Hook>>> = const { RefCell::new(None) };
@@ -88,4 +99,8 @@ pub(crate) fn local(key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Option<Rc<dyn
 
 pub(crate) fn core_local(key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Option<Rc<dyn Any>> {
     current().map(|hook| hook.core_local(key, init))
+}
+
+pub(crate) fn barrier(name: &str) -> Option<Paused> {
+    current().and_then(|hook| hook.barrier(name))
 }

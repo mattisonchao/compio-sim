@@ -4,8 +4,8 @@
 //! This crate is small and has no dependencies, so library code can depend
 //! on it directly while compio-sim itself stays a dev-dependency. Without
 //! `--cfg compio_sim` it compiles away: [`buggify!`] is `false`, [`value`] is
-//! `None`, [`process_local!`] is a plain lazily made static and
-//! [`core_local!`] is the `thread_local!` it declares.
+//! `None`, [`barrier`] returns at once, [`process_local!`] is a plain lazily
+//! made static and [`core_local!`] is the `thread_local!` it declares.
 //!
 //! # `buggify!`
 //!
@@ -55,6 +55,14 @@
 //! # assert!(read_next().is_ok());
 //! ```
 //!
+//! # Barriers
+//!
+//! [`barrier`] marks a named point where a test can pause the code under
+//! test, look at the simulation, and resume the task, fail it or let it go
+//! on after a delay; the test side is compio-sim's `barrier` module. A
+//! barrier that no test registered, and every barrier outside a simulation,
+//! returns `Ok(())` at once.
+//!
 //! # `process_local!`
 //!
 //! All simulated processes share one OS thread and one address space, so a
@@ -102,6 +110,7 @@
 //!
 //! [compio-sim]: https://github.com/mattisonchao/compio-sim
 
+mod barrier;
 mod core_local;
 mod macros;
 mod process_local;
@@ -111,6 +120,7 @@ mod value;
 #[doc(hidden)]
 pub mod hook;
 
+pub use self::barrier::barrier;
 pub use self::core_local::CoreLocal;
 pub use self::process_local::ProcessLocal;
 pub use self::value::value;

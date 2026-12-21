@@ -45,7 +45,12 @@ impl Builder {
     /// network is drawn from (`--cfg compio_sim` only). Defaults to 50 µs to
     /// 2 ms. Equal bounds give every packet the same delay, and zero
     /// delivers packets at once. Unix sockets never have a delay, and
-    /// [`net::add_latency`](crate::net::add_latency) adds to this.
+    /// [`net::add_latency`](crate::net::add_latency) adds to this. How the
+    /// delay is drawn between the bounds is set by
+    /// [`net_latency_distribution`](Self::net_latency_distribution);
+    /// [`net::set_latency`](crate::net::set_latency) and
+    /// [`net::set_latency_between`](crate::net::set_latency_between) change
+    /// it while the simulation runs.
     ///
     /// # Panics
     ///
@@ -56,6 +61,32 @@ impl Builder {
             "compio-sim: net_latency min {min:?} is greater than max {max:?}"
         );
         self.world.net_latency = (min, max);
+        self
+    }
+
+    /// Sets how the one-way delay of each packet on the simulated network
+    /// is drawn between the bounds of [`net_latency`](Self::net_latency)
+    /// (`--cfg compio_sim` only): uniformly, the default, or with an
+    /// exponential long tail. See
+    /// [`LatencyDistribution`](crate::net::LatencyDistribution).
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use compio_sim::net::LatencyDistribution;
+    ///
+    /// let mut builder = compio_sim::Builder::new();
+    /// builder
+    ///     .net_latency(Duration::from_micros(100), Duration::from_millis(500))
+    ///     .net_latency_distribution(LatencyDistribution::Exponential {
+    ///         mean: Duration::from_millis(1),
+    ///     });
+    /// ```
+    pub fn net_latency_distribution(
+        &mut self,
+        distribution: crate::net::LatencyDistribution,
+    ) -> &mut Self {
+        self.world.net_latency_distribution = distribution;
         self
     }
 

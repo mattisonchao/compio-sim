@@ -142,3 +142,83 @@ conformance! {
         assert_eq!((&got[..n], from), (&b"back"[..], a.local_addr().unwrap()));
     }
 }
+
+/// The status flags (`F_GETFL`) and fd flags (`F_GETFD`) of `fd`.
+#[allow(unsafe_code)]
+fn fd_flags(fd: &impl std::os::fd::AsRawFd) -> (i32, i32) {
+    // SAFETY: `F_GETFL` and `F_GETFD` take no argument and only read flags.
+    unsafe {
+        (
+            libc::fcntl(fd.as_raw_fd(), libc::F_GETFL),
+            libc::fcntl(fd.as_raw_fd(), libc::F_GETFD),
+        )
+    }
+}
+
+conformance! {
+    /// Pins: a std listener's accept takes a std connection from the backlog, names its peer, and gives a blocking, close-on-exec stream that carries data.
+    async fn std_accept_takes_a_std_connection() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(any_local()).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = std::net::TcpStream::connect(addr).unwrap();
+        let (mut server, from) = listener.accept().unwrap();
+        assert_eq!(from, client.local_addr().unwrap());
+        assert_eq!(server.local_addr().unwrap(), addr);
+        let (status, flags) = fd_flags(&server);
+        assert_eq!(status & libc::O_NONBLOCK, 0);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+        client.write_all(b"ping").unwrap();
+        let mut got = [0; 4];
+        server.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"ping");
+    }
+
+    /// Pins: a std listener's accept takes a compio client's connection, and the accepted stream works once adopted with from_std.
+    async fn std_accept_takes_a_compio_client() {
+        let listener = std::net::TcpListener::bind(any_local()).unwrap();
+        let addr = listener.local_addr().unwrap();
+        // The connect completes from the backlog; the accept then takes it.
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let (server, from) = listener.accept().unwrap();
+        assert_eq!(from, client.local_addr().unwrap());
+        let mut server = TcpStream::from_std(server).unwrap();
+        client.write_all(b"hello".to_vec()).await.unwrap();
+        let BufResult(res, buf) = server.read_exact(vec![0; 5]).await;
+        res.unwrap();
+        assert_eq!(buf, b"hello");
+    }
+
+    /// Pins: accept on a non-blocking std listener with nothing queued fails with WouldBlock.
+    async fn std_accept_non_blocking_would_block() {
+        let listener = std::net::TcpListener::bind(any_local()).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let err = listener.accept().unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::WouldBlock);
+    }
+
+    /// Pins: accept4 sets the new socket's O_NONBLOCK and FD_CLOEXEC from SOCK_NONBLOCK and SOCK_CLOEXEC.
+    async fn accept4_sets_flags() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let listener = std::net::TcpListener::bind(any_local()).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _a = std::net::TcpStream::connect(addr).unwrap();
+        let _b = std::net::TcpStream::connect(addr).unwrap();
+        #[allow(unsafe_code)]
+        let take = |flags| {
+            // SAFETY: a null address is allowed; the result is a new fd or -1.
+            let fd = unsafe {
+                libc::accept4(listener.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut(), flags)
+            };
+            assert!(fd >= 0, "accept4: {}", std::io::Error::last_os_error());
+            // SAFETY: accept4 returned a new fd that nothing else owns.
+            unsafe { OwnedFd::from_raw_fd(fd) }
+        };
+        let (status, flags) = fd_flags(&take(libc::SOCK_NONBLOCK));
+        assert_ne!(status & libc::O_NONBLOCK, 0);
+        assert_eq!(flags & libc::FD_CLOEXEC, 0);
+        let (status, flags) = fd_flags(&take(libc::SOCK_CLOEXEC));
+        assert_eq!(status & libc::O_NONBLOCK, 0);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+    }
+}

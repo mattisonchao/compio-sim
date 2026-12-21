@@ -20,6 +20,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   back as 0 or 1, a socket, TCP or IPv6 option shorter than an int fails
   with `EINVAL`, `IP_TTL` takes 1 to 255 or -1 for the default, and
   `SO_LINGER` keeps `l_onoff` as 0 or 1 (#102).
+- UDP and Unix sockets start with Linux's default buffer sizes, 212992
+  bytes each way, instead of TCP's 16384 and 131072. Unix streams size
+  their flow control from these, so they hold more in flight (#108).
 
 ### Changed
 

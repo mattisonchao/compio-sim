@@ -491,3 +491,42 @@ conformance! {
         assert_eq!((got.l_onoff, got.l_linger), (1, 7));
     }
 }
+
+conformance! {
+    /// Pins: libc accept writes as much of the peer's address as fits and reports its full length; accept4 refuses unknown flags with EINVAL and sets O_NONBLOCK and FD_CLOEXEC from SOCK_NONBLOCK and SOCK_CLOEXEC.
+    async fn libc_accept_and_accept4() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let first = std::net::TcpStream::connect(addr).unwrap();
+        let second = std::net::TcpStream::connect(addr).unwrap();
+        let fd = listener.as_raw_fd();
+
+        // SAFETY: a zeroed sockaddr_storage is valid.
+        let mut name: libc::sockaddr_storage = unsafe { zeroed() };
+        let mut len: libc::socklen_t = 4;
+        // SAFETY: `name` has room for `len` bytes.
+        let conn = unsafe { libc::accept(fd, (&raw mut name).cast(), &mut len) };
+        assert!(conn >= 0, "accept: {}", io::Error::last_os_error());
+        assert_eq!(len as usize, size_of::<libc::sockaddr_in>(), "the full length");
+        assert_eq!(i32::from(name.ss_family), libc::AF_INET);
+
+        // SAFETY: null address and length pointers ask for no address.
+        let err = result(unsafe { libc::accept4(fd, std::ptr::null_mut(), std::ptr::null_mut(), 0x4000_0000) } as isize).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+
+        let flags = libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        // SAFETY: as above.
+        let conn2 = unsafe { libc::accept4(fd, std::ptr::null_mut(), std::ptr::null_mut(), flags) };
+        assert!(conn2 >= 0, "accept4: {}", io::Error::last_os_error());
+        // SAFETY: F_GETFL and F_GETFD only read the new fd's flags.
+        let (status, descriptor) = unsafe { (libc::fcntl(conn2, libc::F_GETFL), libc::fcntl(conn2, libc::F_GETFD)) };
+        assert_ne!(status & libc::O_NONBLOCK, 0);
+        assert_ne!(descriptor & libc::FD_CLOEXEC, 0);
+        // SAFETY: both fds are ours to close.
+        unsafe {
+            libc::close(conn);
+            libc::close(conn2);
+        }
+        drop((first, second));
+    }
+}

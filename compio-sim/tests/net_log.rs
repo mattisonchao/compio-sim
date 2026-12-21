@@ -12,7 +12,7 @@ use compio::BufResult;
 use compio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use compio::net::{TcpListener, TcpStream, UdpSocket};
 use compio::time::sleep;
-use compio_sim::net::{self, Group};
+use compio_sim::net::{self, Group, TcpFailure};
 use compio_sim::{Builder, machine, process};
 
 /// Set in the child runs: what [`child`] does.
@@ -22,7 +22,8 @@ const CHILD: &str = "COMPIO_SIM_TEST_NET_LOG_CHILD";
 const FAILING_SEED: u64 = 7;
 
 /// A TCP exchange with a machine named `echo`, a datagram a partition
-/// drops, and one a hold keeps until it is dropped.
+/// drops, one a hold keeps until it is dropped, and a connect that a TCP
+/// failure breaks.
 async fn exchange() {
     let dc = machine::add_datacenter();
     let m = machine::add("echo", dc);
@@ -70,6 +71,9 @@ async fn exchange() {
     assert!(net::drop_held(held.id));
     net::release(Group::outside(), m);
     sleep(Duration::from_millis(100)).await;
+    net::set_tcp_failure_between(Group::outside(), m, TcpFailure::new().rate(1.0));
+    assert!(TcpStream::connect("echo:80").await.is_err());
+    net::heal_all();
 }
 
 /// What a child run does, as [`CHILD`] says: print the digest of a run, or
@@ -155,6 +159,8 @@ fn a_replayed_failing_seed_shows_its_message_history() {
         "(partition)",
         "(hold)",
         "(dropped while held)",
+        "drop      #- tcp syn 0 bytes, outside ",
+        "(tcp failure)",
     ] {
         assert!(
             has(needle),

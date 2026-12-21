@@ -115,7 +115,7 @@ let config = Config::from_env_with_prefix("MYAPP_SIM").configure(|builder| {
 
 `Config::run` and `Config::run_test` return a `Sweep`: the seeds that ran and the coverage report they added up to (each `sometimes!`, `always!` and `buggify!` failpoint, with how often it was reached and true or fired). For a CI summary, `COMPIO_SIM_REPORT=<dir>` (or `Config::report_dir`) appends one JSON line per passing sweep to a file in `<dir>`, without printing anything or turning on the coverage check.
 
-In this repository, `just sim-test 1000` runs 1000 seeds with the determinism check, and `just sim-replay 17 gives_up` replays one seed.
+In this repository, `just sim-test 1000` runs 1000 seeds with the determinism check, each test's seeds in parallel under `--cfg compio_sim`, built with the optimized `sim` profile; `just sim-replay 17 gives_up` replays one seed with the same build.
 
 If the determinism check fails, the test reads something the simulation does not control. Typical causes are `std::time::Instant`, `SystemTime`, a thread-local RNG, `HashMap` iteration order, or state left over from an earlier run. The message names the first step where the two runs differ.
 

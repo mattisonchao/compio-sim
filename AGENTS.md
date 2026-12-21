@@ -10,8 +10,8 @@ Run every task through [`just`](https://github.com/casey/just). Running `just` w
 |---|---|
 | `just check` | The gate for every change: formatting, clippy, the style checks, tests and docs, once with the default features and once with compio's polling driver |
 | `just test [args]` | The tests with the default features, using the runner's default of 4 seeds |
-| `just sim-test [seeds] [args]` | The tests with more seeds (64 by default), checking that each seed replays; on Linux with the simulated I/O backend (`--cfg compio_sim`) |
-| `just sim-replay <seed> [filter]` | Run one seed again, exactly as it failed |
+| `just sim-test [seeds] [args]` | The tests with more seeds (64 by default), checking that each seed replays; on Linux with the simulated I/O backend (`--cfg compio_sim`), each test's seeds in parallel (one per CPU; `COMPIO_SIM_JOBS` overrides it). Built with the optimized `sim` profile, assertions on |
+| `just sim-replay <seed> [filter]` | Run one seed again, exactly as it failed, built with the same `sim` profile |
 | `just lint`, `just doc`, `just fmt` | Run one of the checks on its own |
 | `just style` | The style checks on their own; see [Style](#style) |
 | `just release-check` | Everything a release needs: the full check, 1000 seeds and a packaging dry run |

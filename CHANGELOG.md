@@ -3,6 +3,17 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## Unreleased
+
+### Changed
+
+- Tooling: `just sim-test`, and so `just release-check`, runs each test's
+  seeds in parallel, one per CPU, with the simulated I/O backend
+  (`COMPIO_SIM_JOBS=0`; a `COMPIO_SIM_JOBS` already set wins). It builds
+  with a new `sim` profile: optimized, with debug assertions and overflow
+  checks. `just sim-replay` builds with the same profile, so a failing
+  seed replays as it ran in the sweep.
+
 ## 0.4.2 (unreleased)
 
 ### Fixed

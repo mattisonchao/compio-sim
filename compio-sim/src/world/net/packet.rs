@@ -5,7 +5,7 @@ use std::time::Duration;
 use compio::driver::sim::SimHandle;
 
 use super::arrive::arrive;
-use super::{Addr, Packet, Socket, SocketState};
+use super::{Addr, Flight, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
 use crate::world::{Event, Host, Object, State};
 
@@ -66,9 +66,10 @@ fn dest_host(st: &State, packet: &Packet) -> Option<Host> {
 ///
 /// The faults of the link apply here, to packets as they are sent: a
 /// partition holds stream packets until it heals and drops datagrams; a
-/// clogged link delays delivery until the clog ends; extra latency adds to
-/// the drawn one; datagrams may be lost, duplicated or reordered. Packets
-/// already on their way are not affected.
+/// hold queues what survives loss until it is released; a clogged link
+/// delays delivery until the clog ends; extra latency adds to the drawn
+/// one; datagrams may be lost, duplicated or reordered. Packets already on
+/// their way are not affected.
 pub(super) fn transmit_from(
     st: &mut State,
     src: Host,
@@ -86,14 +87,19 @@ pub(super) fn transmit_from(
     let dst = dest_host(st, &packet).unwrap_or(src);
     let link = (src, dst);
     let datagram = matches!(packet, Packet::Datagram { .. });
+    let flight = new_flight(st, link, packet);
     if src != dst && st.net.faults.blocked.contains(&link) {
         // TCP retransmits until the link heals; a datagram is gone.
         if !datagram {
-            st.net.faults.held.push((link, packet));
+            st.net.faults.held.push(flight);
         }
         return after;
     }
     if datagram && st.lose_datagram() {
+        return after;
+    }
+    if src != dst && st.net.faults.holding.contains(&link) {
+        st.net.faults.on_hold.push(flight);
         return after;
     }
     let faults = &st.net.faults;
@@ -112,7 +118,7 @@ pub(super) fn transmit_from(
             to_host,
             data,
             tos,
-        } = &packet
+        } = &flight.packet
     {
         let copy = Packet::Datagram {
             sender: *sender,
@@ -122,37 +128,69 @@ pub(super) fn transmit_from(
             data: data.clone(),
             tos: *tos,
         };
+        let copy = new_flight(st, link, copy);
         let at = (st.now + st.net_delay() + extra).max(clogged).max(floor);
         st.schedule(at, Event::Net(copy));
     }
     if reordered {
         // It keeps the time it drew, ahead of or behind the socket's other
         // datagrams, and does not hold back the ones after it.
-        st.schedule(at, Event::Net(packet));
+        st.schedule(at, Event::Net(flight));
         return after;
     }
     let at = at.max(after);
-    st.schedule(at, Event::Net(packet));
+    st.schedule(at, Event::Net(flight));
     let last = st.net.faults.last.entry(link).or_default();
     *last = (*last).max(at);
     at
 }
 
+/// `packet`, sent now over `link`, with the next id.
+fn new_flight(st: &mut State, link: (Host, Host), packet: Packet) -> Flight {
+    st.net.faults.last_flight += 1;
+    Flight {
+        packet,
+        link,
+        sent: st.now,
+        id: st.net.faults.last_flight,
+    }
+}
+
+/// Put `flight` in `queue` in the order packets were sent, so that a
+/// stream's packets keep their order when they move from one fault's queue
+/// to another's.
+pub(super) fn enqueue(queue: &mut Vec<Flight>, flight: Flight) {
+    let at = queue.partition_point(|f| f.id < flight.id);
+    queue.insert(at, flight);
+}
+
 /// Send the packets a partition held on `link`, or on every link, in the
 /// order they were sent, after everything already on its way over the link.
+/// A packet whose link is still held by [`net::hold`](crate::net::hold)
+/// waits for its release instead.
 pub(super) fn release(st: &mut State, link: Option<(Host, Host)>) {
     let held = std::mem::take(&mut st.net.faults.held);
-    let (now, mut keep) = (st.now, Vec::new());
-    for (l, packet) in held {
+    let mut keep = Vec::new();
+    for flight in held {
+        let l = flight.link;
         if link.is_some_and(|link| link != l) || st.net.faults.blocked.contains(&l) {
-            keep.push((l, packet));
-            continue;
+            keep.push(flight);
+        } else if st.net.faults.holding.contains(&l) {
+            enqueue(&mut st.net.faults.on_hold, flight);
+        } else {
+            send_healed(st, flight);
         }
-        let faults = &mut st.net.faults;
-        let at = faults.last.get(&l).copied().unwrap_or_default().max(now);
-        faults.floor.insert(l, at);
-        faults.last.insert(l, at);
-        st.schedule(at, Event::Net(packet));
     }
     st.net.faults.held.extend(keep);
+}
+
+/// Send a packet a partition held, at once, after everything already on its
+/// way over its link.
+pub(super) fn send_healed(st: &mut State, flight: Flight) {
+    let l = flight.link;
+    let faults = &mut st.net.faults;
+    let at = faults.last.get(&l).copied().unwrap_or_default().max(st.now);
+    faults.floor.insert(l, at);
+    faults.last.insert(l, at);
+    st.schedule(at, Event::Net(flight));
 }

@@ -8,13 +8,14 @@ use std::time::Duration;
 use compio::driver::sim::SimHandle;
 
 use super::arrive::{stream_mut, wake_writer};
-use super::packet::release;
-use super::{Addr, EPHEMERAL_PORTS, Kind, Net, Socket, SocketState, Stream};
+use super::hold::send_released;
+use super::packet::{release, send_healed};
+use super::{Addr, EPHEMERAL_PORTS, Flight, Kind, Net, Socket, SocketState, Stream};
 use crate::Stream as RandomStream;
 use crate::world::{Host, Object, State};
 
 /// Every link from a host of `a` to a different host of `b`.
-fn links<'a>(
+pub(super) fn links<'a>(
     a: &'a BTreeSet<Host>,
     b: &'a BTreeSet<Host>,
 ) -> impl Iterator<Item = (Host, Host)> + 'a {
@@ -42,18 +43,36 @@ pub(crate) fn heal(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host>) {
     }
 }
 
-/// Remove every network fault: partitions heal, clogs and extra latency end,
-/// and datagrams are lost as configured and never duplicated or reordered.
+/// Remove every network fault: partitions heal, holds are released, clogs
+/// and extra latency end, and datagrams are lost as configured and never
+/// duplicated or reordered.
 pub(crate) fn heal_all(st: &mut State) {
     let faults = &mut st.net.faults;
     faults.blocked.clear();
+    faults.holding.clear();
     faults.clogged.clear();
     faults.latency.clear();
     faults.udp_loss = None;
     faults.udp_duplicate = 0.0;
     faults.udp_reorder = 0.0;
     faults.cancelled_accept_lands = None;
-    release(st, None);
+    // What the partitions and the holds kept goes out in the order it was
+    // sent, so that a stream held by both stays in order.
+    let partitioned = std::mem::take(&mut faults.held)
+        .into_iter()
+        .map(|f| (false, f));
+    let held = std::mem::take(&mut faults.on_hold)
+        .into_iter()
+        .map(|f| (true, f));
+    let mut waiting: Vec<(bool, Flight)> = partitioned.chain(held).collect();
+    waiting.sort_by_key(|(_, f)| f.id);
+    for (on_hold, flight) in waiting {
+        if on_hold {
+            send_released(st, flight);
+        } else {
+            send_healed(st, flight);
+        }
+    }
 }
 
 /// Hold what is sent between `a` and `b`, both ways, until `until`.

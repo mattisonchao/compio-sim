@@ -16,8 +16,9 @@ use compio::quic::{
     ClientBuilder, ClientConfig, ConnectionError, Endpoint, EndpointConfig, ServerBuilder,
     ServerConfig, TimeSource, TransportConfig, VarInt,
 };
+use compio_sim::net::{self, Group, Protocol};
 use compio_sim::runner::{Config, Test};
-use compio_sim::{Builder, Sim};
+use compio_sim::{Builder, Sim, machine, process};
 
 const SERVER: &str = "10.0.0.2:4433";
 const CLIENT: &str = "10.0.0.1:0";
@@ -405,4 +406,52 @@ async fn http3_response_before_request_ends() {
     driver.await.unwrap();
     client.shutdown().await.unwrap();
     server_task.await.unwrap();
+}
+
+/// A QUIC stream over a held link waits; its datagrams show as held, and
+/// the echo arrives once the link is released.
+#[compio_sim::test]
+async fn a_held_link_delays_a_stream() {
+    let (server_config, client_config) = configs(None, &[]);
+    let m = machine::add("server", machine::add_datacenter());
+    process::spawn_on(m, "server", move || {
+        let config = server_config.clone();
+        async move {
+            let server = endpoint("0.0.0.0:4433", Some(config)).await;
+            let conn = server.wait_incoming().await.unwrap().await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            let (_, buf) = recv.read_to_end(Vec::new()).await.unwrap();
+            send.write_all(buf).await.unwrap();
+            send.finish().unwrap();
+            std::future::pending::<()>().await;
+        }
+    });
+    compio::time::sleep(Duration::from_millis(1)).await;
+    let client = endpoint("0.0.0.0:0", None).await;
+    let conn = client
+        .connect(
+            SocketAddr::new(m.ip(), 4433),
+            "localhost",
+            Some(client_config),
+        )
+        .unwrap()
+        .await
+        .unwrap();
+
+    net::hold(Group::outside(), m);
+    let (mut send, mut recv) = conn.open_bi().unwrap();
+    send.write_all(b"held".to_vec()).await.unwrap();
+    send.finish().unwrap();
+    compio::time::sleep(Duration::from_secs(2)).await;
+    let flying = net::in_flight(Group::outside(), m);
+    assert!(!flying.is_empty());
+    assert!(flying.iter().all(|f| f.protocol == Protocol::Udp));
+    assert!(flying.iter().any(|f| f.held));
+
+    net::release(Group::outside(), m);
+    let (_, echoed) = recv.read_to_end(Vec::new()).await.unwrap();
+    assert_eq!(echoed, b"held");
+    conn.close(VarInt::from_u32(0), b"");
+    drop((send, recv, conn));
+    client.shutdown().await.unwrap();
 }

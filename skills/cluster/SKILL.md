@@ -26,6 +26,20 @@ sim.run().unwrap(); // returns when every client has finished
 
 `host` adds a machine with one process; `client` adds one that runs its future once. With `--cfg compio_sim`, `"server"` resolves to the server machine's address.
 
+### Stepping through time
+
+`sim.step(duration)` runs the simulation for a slice of virtual time instead of to the end, so a test can check its state between slices. It returns `true` once every client has finished:
+
+```rust
+use std::time::Duration;
+
+while !sim.step(Duration::from_secs(1))? {
+    // Look at the cluster here, e.g. through `sim.enter(..)`.
+}
+```
+
+A step runs everything due by its end and leaves the clock there. Stepping alone doesn't change the run: a seed stepped to its end has the same trace as `sim.run()`. Whatever the test changes between steps (a partition, a new task) is part of the run like any other event. A step reports a deadlock or the time limit as `run` does.
+
 ## Processes
 
 ```rust

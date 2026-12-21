@@ -7,6 +7,10 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Added
 
+- `Sim::step(duration)` runs a simulation for a slice of virtual time,
+  or until its clients finish, and reports whether they have, so a test
+  can check the state between slices. A seed stepped to its end has the
+  same trace as one `Sim::run` (#95).
 - `net::hold` and `net::hold_oneway` queue every message between two
   groups of machines, TCP segments and UDP datagrams (and so QUIC), until
   `net::release` sends them in their original order with a fresh latency.

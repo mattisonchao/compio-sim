@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use compio::driver::sim::SimHandle;
 
-use super::arrive::{stream_mut, wake_writer};
+use super::failure::break_connection;
 use super::hold::send_released;
 use super::packet::{release, send_healed};
 use super::{Addr, EPHEMERAL_PORTS, Flight, Kind, Net, Socket, SocketState, Stream};
@@ -56,6 +56,9 @@ pub(crate) fn heal_all(st: &mut State) {
     faults.udp_duplicate = 0.0;
     faults.udp_reorder = 0.0;
     faults.cancelled_accept_lands = None;
+    faults.tcp_failure = None;
+    faults.tcp_failure_links.clear();
+    faults.broken.clear();
     // What the partitions and the holds kept goes out in the order it was
     // sent, so that a stream held by both stays in order.
     let partitioned = std::mem::take(&mut faults.held)
@@ -134,15 +137,7 @@ pub(crate) fn reset(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host>) {
         if !between || host == peer_host {
             continue;
         }
-        if let Some(s) = stream_mut(st, h)
-            && !s.reset
-        {
-            s.reset = true;
-            s.peer_closed = true;
-            s.inbox.clear();
-            s.readers.wake_all();
-            wake_writer(s);
-        }
+        break_connection(st, h);
     }
 }
 

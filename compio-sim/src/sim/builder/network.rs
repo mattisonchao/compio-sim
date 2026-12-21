@@ -1,0 +1,109 @@
+//! The settings of the simulated network (`--cfg compio_sim` only).
+
+use std::time::Duration;
+
+use super::Builder;
+
+impl Builder {
+    /// Loses each UDP datagram on the simulated network with probability `p`
+    /// (`--cfg compio_sim` only). Which datagrams are lost follows from the
+    /// seed. Off by default.
+    pub fn udp_loss(&mut self, p: f64) -> &mut Self {
+        self.world.udp_loss = p;
+        self
+    }
+
+    /// Makes a cancelled accept still take a connection with probability `p`
+    /// (`--cfg compio_sim` only). On io_uring an accept can complete in the
+    /// kernel just as it is cancelled; the driver then closes the
+    /// connection it got, so its client sees the connection reset or closed
+    /// although no accept returned it. With this fault, when an accept that
+    /// waits on a listener is cancelled (its future dropped, or its process
+    /// killed) while a connection is queued, the head of the queue is taken
+    /// and closed with probability `p`. Off by default, so seeds without it
+    /// draw nothing more.
+    ///
+    /// [`net::set_cancelled_accept_lands`](crate::net::set_cancelled_accept_lands)
+    /// changes it while the simulation runs.
+    pub fn cancelled_accept_lands(&mut self, p: f64) -> &mut Self {
+        self.world.cancelled_accept_lands = p;
+        self
+    }
+
+    /// Caps how many bytes one read of a simulated TCP or Unix stream returns
+    /// (`--cfg compio_sim` only). Below the cap, a read returns between one
+    /// byte and what has arrived, as much as the buffer holds; the amount
+    /// follows from the seed. Unlimited by default; zero counts as one.
+    ///
+    /// Small caps exercise code that must cope with short reads.
+    pub fn max_read_chunk(&mut self, bytes: usize) -> &mut Self {
+        self.world.max_read_chunk = bytes;
+        self
+    }
+
+    /// Sets the range the one-way delay of each packet on the simulated
+    /// network is drawn from (`--cfg compio_sim` only). Defaults to 50 µs to
+    /// 2 ms. Equal bounds give every packet the same delay, and zero
+    /// delivers packets at once. Unix sockets never have a delay, and
+    /// [`net::add_latency`](crate::net::add_latency) adds to this.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `min` is greater than `max`.
+    pub fn net_latency(&mut self, min: Duration, max: Duration) -> &mut Self {
+        assert!(
+            min <= max,
+            "compio-sim: net_latency min {min:?} is greater than max {max:?}"
+        );
+        self.world.net_latency = (min, max);
+        self
+    }
+
+    /// Sets how long a TCP connect on the simulated network waits for its
+    /// handshake before it fails with
+    /// [`TimedOut`](std::io::ErrorKind::TimedOut) (`--cfg compio_sim`
+    /// only), as the kernel gives up after its SYN retries.
+    ///
+    /// `None`, the default, waits as long as it takes: a connect across a
+    /// [partition](crate::net::partition) completes once it heals. A refused
+    /// connect fails at once either way.
+    pub fn connect_timeout(&mut self, timeout: impl Into<Option<Duration>>) -> &mut Self {
+        self.world.connect_timeout = timeout.into();
+        self
+    }
+
+    /// Sets how long a TCP connection on the simulated network stays in
+    /// TIME_WAIT after the side that closes first closes it (`--cfg
+    /// compio_sim` only). Meanwhile its address stays held: a `bind` to it
+    /// fails with [`AddrInUse`](std::io::ErrorKind::AddrInUse) unless both
+    /// sockets set `SO_REUSEADDR` (or both `SO_REUSEPORT`), as on Linux.
+    ///
+    /// Defaults to 60 seconds of virtual time, Linux's `TCP_TIMEWAIT_LEN`.
+    /// `None` turns TIME_WAIT off; open connections still hold their
+    /// address.
+    pub fn time_wait(&mut self, duration: impl Into<Option<Duration>>) -> &mut Self {
+        self.world.time_wait = duration.into();
+        self
+    }
+
+    /// Breaks TCP connections between machines at random, as `failure`
+    /// says (`--cfg compio_sim` only): each segment breaks its connection
+    /// with its rate, and the broken link then refuses connections for its
+    /// repair time. See [`TcpFailure`](crate::net::TcpFailure). Off by
+    /// default, so seeds without it draw nothing more.
+    ///
+    /// [`net::set_tcp_failure`](crate::net::set_tcp_failure) and
+    /// [`net::set_tcp_failure_between`](crate::net::set_tcp_failure_between)
+    /// change it while the simulation runs.
+    ///
+    /// ```
+    /// use compio_sim::net::TcpFailure;
+    ///
+    /// let mut builder = compio_sim::Builder::new();
+    /// builder.tcp_failure(TcpFailure::new().rate(0.01));
+    /// ```
+    pub fn tcp_failure(&mut self, failure: crate::net::TcpFailure) -> &mut Self {
+        self.world.tcp_failure = failure;
+        self
+    }
+}

@@ -8,7 +8,8 @@
 //!
 //! Faults act on links, one direction each, as packets are sent: partitions
 //! (which hold stream packets and drop datagrams), holds (which queue every
-//! packet until released), clogs, extra latency, connection resets, and
+//! packet until released), clogs, extra latency, connection resets and
+//! random connection failures, and
 //! datagram loss, duplication and reordering.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -30,6 +31,7 @@ mod arrive;
 mod bind;
 mod close;
 mod connect;
+mod failure;
 mod faults;
 mod hold;
 mod options;
@@ -47,6 +49,7 @@ pub(crate) use self::close::{close, forget, release_on_close, shutdown};
 pub(crate) use self::connect::{
     accept, cancel, connect, connect_nonblocking, connect_timed_out, listen, reset_aborted,
 };
+pub(crate) use self::failure::{set_tcp_failure, set_tcp_failure_between};
 pub(crate) use self::faults::{
     add_latency, clog, heal, heal_all, partition, rebind_nat, reset, set_udp_faults,
 };
@@ -390,4 +393,10 @@ pub(crate) struct Faults {
     udp_duplicate: f64,
     udp_reorder: f64,
     pub(crate) cancelled_accept_lands: Option<f64>,
+    // Random TCP connection failures: the setting of every link, in place
+    // of the configured one, and those of single links.
+    tcp_failure: Option<crate::net::TcpFailure>,
+    tcp_failure_links: BTreeMap<(Host, Host), crate::net::TcpFailure>,
+    // The links a failure broke, and when they are repaired.
+    broken: BTreeMap<(Host, Host), Duration>,
 }

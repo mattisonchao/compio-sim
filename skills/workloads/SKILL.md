@@ -1,6 +1,6 @@
 ---
 name: workloads
-description: Test a distributed system the FoundationDB way with compio-sim - a cluster of processes on machines in datacenters, workloads that drive and check it, fault workloads (crashes, partitions, clogs, resets, datagram chaos, disk failures, clock skew), swarm-drawn configuration per seed, a linearizability checker and sometimes!/always! coverage. Use when writing a cluster-level simulated test or debugging one.
+description: Test a distributed system the FoundationDB way with compio-sim - a cluster of processes on machines in datacenters, workloads that drive and check it, fault workloads (crashes, partitions, clogs, resets, random connection failures, datagram chaos, disk failures, clock skew), swarm-drawn configuration per seed, a linearizability checker and sometimes!/always! coverage. Use when writing a cluster-level simulated test or debugging one.
 ---
 
 # Workloads, faults and checkers
@@ -46,12 +46,13 @@ Workloads run outside any process and are never killed; `Group::outside()` names
 | `Partitions` | Symmetric and one-way splits, isolated datacenters; TCP waits, datagrams are lost |
 | `Clogging` | Clogs a link or a whole machine for a while, adds latency |
 | `Resets` | Resets the TCP connections of a machine |
+| `ConnectionFailures` | Breaks TCP connections at random, at a rate drawn per seed; a broken link refuses connects until it is repaired (not in `builtin`; add it with `.maybe(ConnectionFailures::new(), p)`) |
 | `DatagramChaos` | UDP loss, duplication and reordering |
 | `NatRebinding` | A node's UDP flows move to a new source port or address (not in `builtin`; add it with `.maybe(NatRebinding::new(), p)`) |
 | `DiskFailures` | Failed fsyncs that drop dirty pages, latent read errors, slow operations, cancelled writes that land, an optional space limit |
 | `ClockSkew` | Moves machine wall clocks (`SystemTime::now` in their processes) |
 
-`Faults::random()` turns each built-in on for half the seeds; `with` and `maybe` add others. A fault workload is an ordinary `Workload`, so you can write your own. The same faults are functions for hand-written tests: `compio_sim::net::{partition, partition_oneway, heal, heal_all, clog, hold, release, add_latency, reset, set_udp_*, set_cancelled_accept_lands}`, `Disk::{set_faults, set_capacity, latent_error}` and `time::set_clock_skew`.
+`Faults::random()` turns each built-in on for half the seeds; `with` and `maybe` add others. A fault workload is an ordinary `Workload`, so you can write your own. The same faults are functions for hand-written tests: `compio_sim::net::{partition, partition_oneway, heal, heal_all, clog, hold, release, add_latency, reset, set_tcp_failure, set_tcp_failure_between, set_udp_*, set_cancelled_accept_lands}`, `Disk::{set_faults, set_capacity, latent_error}` and `time::set_clock_skew`.
 
 ### Holding a link until something happens
 
@@ -73,6 +74,28 @@ net::release(client, leader);               // held messages leave now, in send 
 ```
 
 Messages already on their way when the hold starts arrive as planned, as with a clog. On release each held message leaves with a fresh latency from the seed, after what is already on its link, so a stream's bytes stay in order. TCP segments can't be dropped (TCP would resend them); `net::reset` fails a connection instead. A partition comes first: what it drops or keeps is not held, and a link still partitioned at release keeps the released TCP segments and loses the released datagrams. `heal` ends partitions only; `heal_all` releases holds too. A killed process's FIN or RST waits behind its held data, as its kernel would send it; a machine that loses power loses what the holds kept from it. A hold never touches traffic within one machine, and nothing changes for seeds that don't hold.
+
+### Connections that drop at random
+
+`net::reset` breaks the connections you name. To exercise the code that handles a connection dropping mid-stream without writing a test for each spot, let connections break at random:
+
+```rust
+use compio_sim::net::{self, Group, TcpFailure};
+
+// Every simulated run, from the start (or net::set_tcp_failure inside it):
+builder.tcp_failure(TcpFailure::new().rate(0.001));
+// One link only, with a repair window: once a segment breaks, connects
+// across the link are refused for 1 to 5 s.
+net::set_tcp_failure_between(
+    Group::outside(),
+    server,
+    TcpFailure::new()
+        .rate(0.01)
+        .repair(Duration::from_secs(1), Duration::from_secs(5)),
+);
+```
+
+Each TCP segment between two machines, data or a SYN, breaks with the rate, drawn from the seed as it is sent. A broken data segment is lost and both ends fail as after `net::reset`: the next read or write gets `ECONNRESET`, then reads return end of file and writes `EPIPE`, as on Linux. A broken SYN fails the connect with `ECONNREFUSED`. The link then stays broken, both ways, for the repair time: connects across it are refused and its data segments fail their connections. Loopback, Unix sockets and UDP never break; segments already on their way, held or partitioned arrive as planned. `heal_all` repairs every link and turns failures back to the builder's setting. A rate of zero (the default) draws nothing, so seeds replay unchanged.
 
 `DiskFailures` is not in `Faults::random()`: a store that trusts its disk is right to break when the disk lies. The example survives failed fsyncs because a server that sees a disk error restarts itself and serves only what is durable.
 

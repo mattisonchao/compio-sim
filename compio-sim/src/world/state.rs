@@ -39,6 +39,8 @@ pub(crate) struct Config {
     /// How long a TCP connection closed first holds its address in
     /// TIME_WAIT; `None` turns TIME_WAIT off.
     pub(crate) time_wait: Option<Duration>,
+    /// How TCP connections between machines break at random.
+    pub(crate) tcp_failure: crate::net::TcpFailure,
 }
 
 impl Default for Config {
@@ -52,6 +54,7 @@ impl Default for Config {
             connect_timeout: None,
             // Linux's `TCP_TIMEWAIT_LEN`.
             time_wait: Some(Duration::from_secs(60)),
+            tcp_failure: crate::net::TcpFailure::new(),
         }
     }
 }

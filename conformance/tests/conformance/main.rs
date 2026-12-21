@@ -21,6 +21,7 @@ mod socket_errors;
 mod socket_flags;
 mod socket_waiters;
 mod tcp;
+mod tcp_failure;
 mod tcp_info;
 mod udp;
 mod unix;

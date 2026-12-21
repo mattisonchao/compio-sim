@@ -13,6 +13,7 @@
 //! | `Partitions` | symmetric and one-way partitions, and isolated datacenters (`--cfg compio_sim`) |
 //! | `Clogging` | clogged links and added latency (`--cfg compio_sim`) |
 //! | `Resets` | TCP connections reset (`--cfg compio_sim`) |
+//! | `ConnectionFailures` | TCP connections broken at random, links refusing connections until repaired (`--cfg compio_sim`; not in [`Faults::builtin`]) |
 //! | `DatagramChaos` | UDP loss, duplication and reordering (`--cfg compio_sim`) |
 //! | `NatRebinding` | UDP flows moved to a new source port or address (`--cfg compio_sim`; not in [`Faults::builtin`]) |
 //! | `DiskFailures` | failed fsyncs, latent read errors, slow disks, cancelled writes that land (`--cfg compio_sim`) |
@@ -21,6 +22,8 @@
 
 mod attrition;
 mod clock_skew;
+#[cfg(compio_sim)]
+mod connections;
 #[cfg(compio_sim)]
 mod sim;
 
@@ -115,5 +118,7 @@ fn between((min, max): (Duration, Duration)) -> Duration {
 
 pub use self::attrition::Attrition;
 pub use self::clock_skew::ClockSkew;
+#[cfg(compio_sim)]
+pub use self::connections::ConnectionFailures;
 #[cfg(compio_sim)]
 pub use self::sim::{Clogging, DatagramChaos, DiskFailures, NatRebinding, Partitions, Resets};

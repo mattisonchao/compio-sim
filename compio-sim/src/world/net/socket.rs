@@ -124,7 +124,9 @@ impl Socket {
             }
             key => match self.options.get(&key) {
                 Some(v) => v.clone(),
-                None => default_option(key).ok_or_else(|| errno(libc::ENOPROTOOPT))?,
+                None => self
+                    .default_option(key)
+                    .ok_or_else(|| errno(libc::ENOPROTOOPT))?,
             },
         };
         let n = value.len().min(buf.len());
@@ -271,7 +273,7 @@ impl Socket {
         self.options
             .get(&key)
             .cloned()
-            .or_else(|| default_option(key))
+            .or_else(|| self.default_option(key))
             .and_then(|v| v.try_into().ok())
             .map_or(0, |v| i32::from_ne_bytes(v).max(0) as usize)
     }
@@ -325,8 +327,25 @@ fn int_of(bytes: &[u8]) -> i32 {
     i32::from_ne_bytes(bytes.try_into().expect("four bytes"))
 }
 
-/// What Linux reports for an option that was never set.
-pub(super) fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
+impl Socket {
+    /// What Linux reports for an option of this socket that was never set:
+    /// TCP has buffer sizes of its own, every other socket starts with
+    /// `net.core.wmem_default` and `rmem_default`.
+    pub(super) fn default_option(&self, key: (i32, i32)) -> Option<Vec<u8>> {
+        const CORE_DEFAULT: i32 = 212_992;
+        let tcp = self.kind == Kind::Stream && !self.is_unix();
+        match key {
+            (libc::SOL_SOCKET, libc::SO_SNDBUF | libc::SO_RCVBUF) if !tcp => {
+                Some(CORE_DEFAULT.to_ne_bytes().to_vec())
+            }
+            _ => default_option(key),
+        }
+    }
+}
+
+/// What Linux reports for an option that was never set, the same for every
+/// socket; see [`Socket::default_option`].
+fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
     let int = |v: i32| Some(v.to_ne_bytes().to_vec());
     match key {
         (libc::SOL_SOCKET, libc::SO_LINGER) => Some(vec![0; 8]),

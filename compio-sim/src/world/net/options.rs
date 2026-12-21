@@ -7,7 +7,6 @@ use std::time::Duration;
 use compio::driver::sim::SimHandle;
 
 use super::arrive::{arrive, stream_mut, wake_writer};
-use super::socket::default_option;
 use super::{Packet, Socket, SocketState, Stream};
 use crate::world::{Event, State, bpf, errno};
 
@@ -89,7 +88,7 @@ impl Socket {
         self.options
             .get(&key)
             .cloned()
-            .or_else(|| default_option(key))
+            .or_else(|| self.default_option(key))
             .and_then(|v| {
                 v.get(..4)
                     .map(|v| i32::from_ne_bytes(v.try_into().expect("four bytes")))

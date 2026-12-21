@@ -390,8 +390,15 @@ conformance! {
     async fn a_connected_stream_and_a_destination() {
         use std::os::linux::net::SocketAddrExt;
         use std::os::unix::net::{UnixListener, UnixStream};
-        // An abstract name: nothing to clean up on the real or the simulated disk.
-        let name = format!("compio-sim-conformance-{}-destination", std::process::id());
+        // An abstract name: nothing to clean up on the real or the simulated
+        // disk. The test thread's name tells this backend's run from the
+        // others, which run at once in this process.
+        let thread = std::thread::current();
+        let name = format!(
+            "compio-sim-conformance-{}-{}",
+            std::process::id(),
+            thread.name().unwrap_or("destination")
+        );
         let addr = std::os::unix::net::SocketAddr::from_abstract_name(name).unwrap();
         let listener = UnixListener::bind_addr(&addr).unwrap();
         let left = UnixStream::connect_addr(&addr).unwrap();

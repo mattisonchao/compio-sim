@@ -92,7 +92,10 @@ fn send_now(
     match &socket.state {
         SocketState::Dgram(_) => {
             let dest = match addr {
-                Some(a) => Addr::from_sock(a)?,
+                Some(a) => {
+                    socket.check_family(a)?;
+                    Addr::from_sock(a)?
+                }
                 None => socket
                     .peer
                     .clone()

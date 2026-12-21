@@ -70,6 +70,15 @@ pub(crate) fn connect(
     h: SimHandle,
     addr: &SockAddr,
 ) -> Poll<io::Result<()>> {
+    let socket = st.socket_mut(h)?;
+    // `AF_UNSPEC` dissolves a datagram socket's association.
+    if addr.family() == libc::AF_UNSPEC as libc::sa_family_t
+        && matches!(socket.state, SocketState::Dgram(_))
+    {
+        socket.peer = None;
+        return Poll::Ready(Ok(()));
+    }
+    socket.check_family(addr)?;
     let dest = Addr::from_sock(addr)?;
     let socket = st.socket_mut(h)?;
     match &mut socket.state {

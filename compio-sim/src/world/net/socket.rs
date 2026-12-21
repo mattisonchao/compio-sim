@@ -71,6 +71,25 @@ impl Socket {
         }
     }
 
+    /// Whether this socket may connect or send to `addr`, as Linux checks
+    /// it: an IPv4 socket cannot reach an IPv6 address (`EAFNOSUPPORT`),
+    /// and an IPv6-only socket has no route to an IPv4-mapped one
+    /// (`ENETUNREACH`).
+    pub(super) fn check_family(&self, addr: &SockAddr) -> io::Result<()> {
+        let mapped = addr
+            .as_socket_ipv6()
+            .is_some_and(|a| a.ip().to_ipv4_mapped().is_some());
+        match self.family {
+            libc::AF_INET if addr.is_ipv6() => Err(errno(libc::EAFNOSUPPORT)),
+            libc::AF_INET6
+                if mapped && self.int_option((libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)) != 0 =>
+            {
+                Err(errno(libc::ENETUNREACH))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Whether this is an IPv6 socket that takes IPv4 traffic too: one with
     /// `IPV6_V6ONLY` off, as Linux leaves it by default.
     pub(super) fn dual_stack(&self) -> bool {

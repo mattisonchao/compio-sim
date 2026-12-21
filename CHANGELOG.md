@@ -25,9 +25,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Changed
 
-- Seeds whose code opens a path with `..` after a symlink can replay
-  differently than in 0.4.3: such a path now names the file Linux would,
-  not the one the old lexical resolution picked (#126).
+- Paths that use `..` after a symlink now resolve as on Linux, so a seed
+  that opened such a path can open a different file, and replay
+  differently, than on 0.4.3 (#126).
 
 ## 0.4.3 (2026-12-21)
 

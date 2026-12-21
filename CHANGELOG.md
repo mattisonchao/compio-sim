@@ -3,6 +3,14 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.4 (unreleased)
+
+### Fixed
+
+- `bind` of a Unix socket that names only the family autobinds an
+  abstract name of five hex digits, as on Linux, instead of leaving the
+  socket unnamed (#119).
+
 ## 0.4.3 (2026-12-21)
 
 ### Fixed

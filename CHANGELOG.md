@@ -3,7 +3,10 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
-## 0.4.2 (unreleased)
+## 0.4.2 (2026-12-21)
+
+0.4.1 was not published; its fixes ship in 0.4.2 and are listed below with
+the new ones.
 
 ### Fixed
 
@@ -55,21 +58,6 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   `ENOSPC` instead of aborting (#81).
 - Writes to files opened with `O_DSYNC` or `O_SYNC` are durable when they
   return (#84).
-
-### Changed
-
-- Seeds replay differently on hosts whose `TMPDIR` is deeper than `/tmp`,
-  as their inode numbers no longer shift with it (#64). With `TMPDIR=/tmp`
-  nothing changes.
-- A TCP connect may pick a different ephemeral port once ports wrap or
-  meet one in TIME_WAIT (#71).
-- A stream `recv` with `MSG_WAITALL` no longer draws a read size, so code
-  that passes it replays differently (#77).
-
-## 0.4.1
-
-### Fixed
-
 - Several operations waiting on one socket (accepts, reads, writes,
   receives) all complete; the earlier one no longer hangs (#38).
 - libc `read`, `write`, `send` and `recv` on a socket with `O_NONBLOCK`
@@ -127,6 +115,13 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Changed
 
+- Seeds replay differently on hosts whose `TMPDIR` is deeper than `/tmp`,
+  as their inode numbers no longer shift with it (#64). With `TMPDIR=/tmp`
+  nothing changes.
+- A TCP connect may pick a different ephemeral port once ports wrap or
+  meet one in TIME_WAIT (#71).
+- A stream `recv` with `MSG_WAITALL` no longer draws a read size, so code
+  that passes it replays differently (#77).
 - Dependencies: compio-sim takes `compio-dst` =0.19.2-dst.4, whose executor
   reports panics that nobody reads (#52).
 - Seeds of a `TestSpec` with no workloads replay differently, as their start

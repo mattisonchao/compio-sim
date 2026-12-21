@@ -7,6 +7,9 @@ use libc::{c_int, c_uint, c_void, mmsghdr, msghdr, size_t, sockaddr, socklen_t, 
 use super::{bytes, count, destination, is_simulated_socket, send_on, slices, unserved};
 use crate::interpose::real;
 
+/// The longest name `sendmsg` reads: a `sockaddr_storage`.
+const NAME_MAX: socklen_t = size_of::<libc::sockaddr_storage>() as socklen_t;
+
 /// `send(2)`. On a simulated socket the world sends; see the module docs.
 ///
 /// # Safety
@@ -75,8 +78,15 @@ pub unsafe extern "C" fn sendmsg(fd: c_int, msg: *const msghdr, flags: c_int) ->
         let bufs = unsafe { slices(m.msg_iov, m.msg_iovlen) };
         // SAFETY: as above.
         let control = unsafe { bytes(m.msg_control, m.msg_controllen) };
-        // SAFETY: its name is null or valid for its length.
-        let to = || unsafe { destination(m.msg_name.cast(), m.msg_namelen) };
+        // As in Linux, a name of length 0 is no name, and a longer one than
+        // any address is read as far as a `sockaddr_storage` goes.
+        let (name, name_len) = match m.msg_namelen {
+            0 => (std::ptr::null(), 0),
+            len => (m.msg_name.cast_const(), len.min(NAME_MAX)),
+        };
+        // SAFETY: its name is null or valid for its length, which the clamp
+        // only shortens.
+        let to = || unsafe { destination(name.cast(), name_len) };
         if let Some(result) = send_on("sendmsg", fd, &bufs, control, to, flags) {
             return count(result);
         }

@@ -3,7 +3,23 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
-## Unreleased
+## 0.4.3 (unreleased)
+
+### Fixed
+
+- A UDP datagram larger than one IP packet carries (65507 bytes over IPv4,
+  65527 over IPv6) fails with `EMSGSIZE` instead of being sent (#98).
+- libc `sendmsg` reads a `msg_namelen` of 0 as no destination and clamps a
+  longer one than a `sockaddr_storage`, and a datagram destination too
+  short for its family fails with `EINVAL`, as on Linux (#99).
+- libc `readv` and `writev` on a simulated socket fail with `EINVAL` for a
+  negative count or one past 1024, instead of reading it as 0 (#100).
+- A send with a destination on a Unix stream fails with `EISCONN` (or
+  `EOPNOTSUPP` when not connected) instead of ignoring it (#101).
+- `setsockopt` checks and normalizes values as Linux does: switches read
+  back as 0 or 1, a socket, TCP or IPv6 option shorter than an int fails
+  with `EINVAL`, `IP_TTL` takes 1 to 255 or -1 for the default, and
+  `SO_LINGER` keeps `l_onoff` as 0 or 1 (#102).
 
 ### Changed
 

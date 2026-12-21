@@ -14,7 +14,7 @@ use super::bind::{autobind, source_ip};
 use super::packet::transmit;
 use super::socket::recv_control;
 use super::waiters;
-use super::{Addr, Packet, SocketState};
+use super::{Addr, Kind, Packet, SocketState};
 use crate::Stream as RandomStream;
 use crate::world::{State, errno};
 
@@ -85,6 +85,16 @@ fn send_now(
 ) -> io::Result<usize> {
     let socket = st.socket(h)?;
     let unix = socket.is_unix();
+    // A Unix stream takes no destination: Linux refuses one before it
+    // looks at the connection.
+    if unix && addr.is_some() && socket.kind == Kind::Stream {
+        let connected = matches!(socket.state, SocketState::Stream(_));
+        return Err(errno(if connected {
+            libc::EISCONN
+        } else {
+            libc::EOPNOTSUPP
+        }));
+    }
     if let Some(code) = unreported_reset(st, h, unix) {
         return Err(errno(code));
     }
@@ -93,6 +103,7 @@ fn send_now(
         SocketState::Dgram(_) => {
             let dest = match addr {
                 Some(a) => {
+                    check_length(unix, a)?;
                     socket.check_family(a)?;
                     Addr::from_sock(a)?
                 }
@@ -102,6 +113,11 @@ fn send_now(
                     .ok_or_else(|| errno(libc::EDESTADDRREQ))?,
             };
             autobind(st, h, Some(&dest))?;
+            if let Addr::Inet(to) = &dest
+                && data.len() > max_datagram(to)
+            {
+                return Err(errno(libc::EMSGSIZE));
+            }
             let socket = st.socket(h)?;
             let tos = socket.send_tos(control);
             let to_host = st.net.route(socket.host, &dest);
@@ -177,6 +193,34 @@ fn send_now(
             Ok(len)
         }
         _ => Err(errno(libc::ENOTCONN)),
+    }
+}
+
+/// Checks the length of a datagram's destination: an IP socket needs a
+/// whole `sockaddr_in` at least, and a Unix socket a family and a name,
+/// else Linux fails the send with `EINVAL`.
+fn check_length(unix: bool, addr: &SockAddr) -> io::Result<()> {
+    let least = if unix {
+        size_of::<libc::sa_family_t>() + 1
+    } else {
+        size_of::<libc::sockaddr_in>()
+    };
+    if (addr.len() as usize) < least {
+        return Err(errno(libc::EINVAL));
+    }
+    Ok(())
+}
+
+/// The largest UDP payload Linux sends to `to` in one datagram: an IP
+/// packet's 65535 bytes less the UDP header and, over IPv4, the IP header
+/// (IPv6's payload length leaves its header out). Larger fails with
+/// `EMSGSIZE`.
+fn max_datagram(to: &SocketAddr) -> usize {
+    const UDP_HEADER: usize = 8;
+    const IPV4_HEADER: usize = 20;
+    match to {
+        SocketAddr::V4(_) => 65_535 - IPV4_HEADER - UDP_HEADER,
+        SocketAddr::V6(_) => 65_535 - UDP_HEADER,
     }
 }
 

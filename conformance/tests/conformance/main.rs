@@ -16,6 +16,7 @@ mod fs_open;
 mod hold;
 mod libc_sockets;
 mod mapped_bind;
+mod net_settings;
 mod socket_edges;
 mod socket_errors;
 mod socket_flags;

@@ -80,4 +80,27 @@ conformance! {
         let err = fs::rename(dir.join("a/f"), dir.join("a")).await.unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::ENOTEMPTY));
     }
+
+    /// Pins: a last `.` or `..` is not a name: rename of one fails with EBUSY, rmdir of `.` with EINVAL, and a last `.` needs a directory before it (ENOENT if missing, ENOTDIR for a file, EISDIR to create).
+    async fn a_last_dot_or_dotdot_is_not_a_name() {
+        let dir = Scratch::new();
+        fs::create_dir(dir.join("d")).await.unwrap();
+        fs::create_dir(dir.join("d/x")).await.unwrap();
+        write(&dir.join("f"), b"x").await;
+        let err = fs::rename(dir.join("d/x/.."), dir.join("b")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EBUSY));
+        let err = fs::rename(dir.join("f"), dir.join("d/.")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EBUSY));
+        let err = fs::remove_dir(dir.join("d/x/.")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+        assert!(fs::metadata(dir.join("d/x")).await.unwrap().is_dir(), "d/x is still there");
+
+        let err = fs::write(dir.join("m/."), b"x".to_vec()).await.0.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOENT));
+        assert_eq!(fs::metadata(dir.join("m")).await.map(drop).unwrap_err().kind(), ErrorKind::NotFound);
+        let err = fs::write(dir.join("d/."), b"x".to_vec()).await.0.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EISDIR));
+        let err = fs::read(dir.join("f/.")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOTDIR));
+    }
 }

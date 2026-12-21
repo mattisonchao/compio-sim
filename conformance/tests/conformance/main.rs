@@ -18,6 +18,7 @@ mod libc_msg;
 mod libc_sockets;
 mod mapped_bind;
 mod socket_buffers;
+mod socket_defaults;
 mod socket_edges;
 mod socket_errors;
 mod socket_flags;

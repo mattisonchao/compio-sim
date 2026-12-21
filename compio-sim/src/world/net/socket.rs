@@ -22,11 +22,17 @@ impl Socket {
             libc::SOCK_DGRAM => Kind::Dgram,
             _ => return Err(errno(libc::ESOCKTNOSUPPORT)),
         };
+        // The protocols Linux has for each type; any other fails with
+        // `EPROTONOSUPPORT`. 0 picks the type's own.
         let protocol = match (protocol, kind, domain) {
             (0, _, libc::AF_UNIX) => 0,
-            (0, Kind::Stream, _) => libc::IPPROTO_TCP,
-            (0, Kind::Dgram, _) => libc::IPPROTO_UDP,
-            (p, ..) => p,
+            (0 | libc::IPPROTO_TCP, Kind::Stream, _) => libc::IPPROTO_TCP,
+            (0 | libc::IPPROTO_UDP, Kind::Dgram, _) => libc::IPPROTO_UDP,
+            (p @ libc::IPPROTO_MPTCP, Kind::Stream, libc::AF_INET | libc::AF_INET6)
+            | (p @ libc::IPPROTO_UDPLITE, Kind::Dgram, libc::AF_INET | libc::AF_INET6)
+            | (p @ libc::IPPROTO_ICMP, Kind::Dgram, libc::AF_INET)
+            | (p @ libc::IPPROTO_ICMPV6, Kind::Dgram, libc::AF_INET6) => p,
+            _ => return Err(errno(libc::EPROTONOSUPPORT)),
         };
         Ok(Self {
             host,

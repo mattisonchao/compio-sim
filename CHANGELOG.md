@@ -34,6 +34,13 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   distribution, or `Latency::fixed`) for every link or for the links
   between two groups. Defaults draw as before, so seeds replay unchanged
   (#91).
+- Network stack settings: `Builder::ephemeral_ports` and
+  `net::set_ephemeral_ports` set the range a machine picks ephemeral
+  ports from (Linux's `32768..=60999` by default), so tests can run it
+  out of ports; `Builder::tcp_buffers` and `Builder::udp_buffers` set the
+  default send and receive buffer sizes of new sockets; and
+  `net::established` counts the established TCP connections of a group
+  of machines. Defaults are unchanged, so seeds replay as before (#96).
 
 ### Changed
 

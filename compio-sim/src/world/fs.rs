@@ -109,6 +109,8 @@ struct Inode {
     lock_waiters: Vec<Waker>,
     // Byte ranges with a latent error: reads fail until they are rewritten.
     bad: Vec<(usize, usize)>,
+    // Open handles: an inode with no name and no handle is freed.
+    opens: u32,
 }
 
 impl Inode {
@@ -127,6 +129,7 @@ impl Inode {
             locks: Vec::new(),
             lock_waiters: Vec::new(),
             bad: Vec::new(),
+            opens: 0,
         }
     }
 

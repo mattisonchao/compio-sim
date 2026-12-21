@@ -74,6 +74,7 @@ impl Fs {
                 ino
             }
         };
+        self.inodes.get_mut(&ino).expect("inode").opens += 1;
         Ok(OpenFile {
             ino,
             path: resolved,
@@ -87,13 +88,19 @@ impl Fs {
         self.inodes[&file.ino].kind == Kind::Dir
     }
 
-    /// A handle closed: drop its lock.
+    /// A handle closed: drop its lock, and free the file if it has no name
+    /// left.
     pub(crate) fn close(&mut self, h: SimHandle, file: OpenFile) {
-        if let Some(inode) = self.inodes.get_mut(&file.ino)
-            && inode.locks.iter().any(|(o, _)| *o == h)
-        {
+        let Some(inode) = self.inodes.get_mut(&file.ino) else {
+            return;
+        };
+        inode.opens = inode.opens.saturating_sub(1);
+        if inode.locks.iter().any(|(o, _)| *o == h) {
             inode.locks.retain(|(o, _)| *o != h);
             inode.wake_lock_waiters();
+        }
+        if inode.opens == 0 {
+            self.collect();
         }
     }
 
@@ -103,7 +110,11 @@ impl Fs {
         offset: u64,
         buf: &mut [u8],
     ) -> io::Result<usize> {
-        let inode = &self.inodes[&file.ino];
+        // An op that outlived its handle finds the file freed.
+        let inode = self
+            .inodes
+            .get(&file.ino)
+            .ok_or_else(|| errno(libc::EBADF))?;
         if inode.kind == Kind::Dir {
             return Err(errno(libc::EISDIR));
         }
@@ -130,7 +141,9 @@ impl Fs {
         if !file.write {
             return Err(errno(libc::EBADF));
         }
-        let inode = self.inodes.get_mut(&file.ino).expect("inode");
+        let Some(inode) = self.inodes.get_mut(&file.ino) else {
+            return Err(errno(libc::EBADF));
+        };
         if inode.kind == Kind::Dir {
             return Err(errno(libc::EISDIR));
         }
@@ -162,7 +175,9 @@ impl Fs {
     /// `fsync` (`datasync == false`) or `fdatasync`. On a directory it makes
     /// the directory's entry changes durable.
     pub(crate) fn sync(&mut self, file: &OpenFile, datasync: bool) {
-        let inode = self.inodes.get_mut(&file.ino).expect("inode");
+        let Some(inode) = self.inodes.get_mut(&file.ino) else {
+            return;
+        };
         if inode.kind == Kind::Dir {
             if !datasync {
                 inode.durable_mode = inode.mode;
@@ -183,7 +198,9 @@ impl Fs {
         if !file.write {
             return Err(errno(libc::EINVAL));
         }
-        let inode = self.inodes.get_mut(&file.ino).expect("inode");
+        let Some(inode) = self.inodes.get_mut(&file.ino) else {
+            return Err(errno(libc::EBADF));
+        };
         inode.set_len(size as usize);
         inode.mtime = now;
         Ok(())

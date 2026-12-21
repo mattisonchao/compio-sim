@@ -160,11 +160,17 @@ impl Fs {
         let mut waiting: Vec<u64> = dir_op.slots().iter().map(|s| s.0).collect();
         waiting.dedup();
         apply_live(&mut self.entries, &op);
+        let adds = matches!(dir_op, DirOp::Add { .. });
         self.pending.push(Change {
             op: dir_op,
             waiting,
             ordered,
         });
+        // An unlink or a rename over another entry may drop an inode's last
+        // name.
+        if !adds {
+            self.collect();
+        }
     }
 
     /// Make the changes of directory inode `dir` durable.
@@ -196,6 +202,32 @@ impl Fs {
             }
         }
         self.pending = rest;
+        self.collect();
+    }
+
+    /// Free every inode that no live name, durable entry, pending change or
+    /// open handle refers to.
+    pub(super) fn collect(&mut self) {
+        loop {
+            let mut used: BTreeSet<u64> = self.entries.values().copied().collect();
+            for children in self.durable.values() {
+                used.extend(children.values().copied());
+            }
+            for change in &self.pending {
+                if let DirOp::Add { ino, .. } | DirOp::Rename { ino, .. } = &change.op {
+                    used.insert(*ino);
+                }
+            }
+            let before = self.inodes.len();
+            self.inodes
+                .retain(|ino, inode| inode.opens > 0 || used.contains(ino));
+            let inodes = &self.inodes;
+            self.durable.retain(|dir, _| inodes.contains_key(dir));
+            // A freed directory may have held the last entry of another.
+            if self.inodes.len() == before {
+                return;
+            }
+        }
     }
 
     /// The durable namespace by path: the entries reachable from `/`.

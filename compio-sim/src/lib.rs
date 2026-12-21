@@ -50,18 +50,30 @@
 //! Linux, a thread that makes its first map inside a simulation gets its
 //! keys from the seed, so its maps iterate in the same order on every run.
 //! A thread that made a map before the simulation was built, or ran another
-//! simulation already, keeps keys and a counter the seed did not decide: two
-//! runs of a seed then iterate their maps differently, and if code iterates
-//! a map on a wake path, tasks wake in a different order and the runs split.
+//! simulation already, keeps keys and a counter this seed did not decide: two
+//! runs of the seed alone then iterate their maps differently, and if code
+//! iterates a map on a wake path, tasks wake in a different order and the
+//! runs split. There are two cases:
+//!
+//! - **Keys from the OS**, made outside any simulation: nothing replays
+//!   them.
+//! - **Keys from an earlier simulation** on the thread, made from its seed:
+//!   the simulations on the thread replay together, in the same order on a
+//!   fresh thread, but a later one does not replay alone from its seed.
+//!
+//! What compio-sim does about them, and what you can do:
 //!
 //! - The [runner] runs every seed on a fresh thread, so tests that use it
 //!   need nothing more.
 //! - A harness that builds simulations itself with [`Builder`] should build
 //!   each on a fresh thread with [`on_fresh_thread`].
-//! - [`Builder::build`] warns once per thread when it finds keys made
-//!   before the simulation. Under [`Builder::check_determinism`], which the
-//!   runner turns on when it checks determinism, the run fails instead with
+//! - [`Builder::build`] warns once per thread when it finds keys from the
+//!   OS. Under [`Builder::check_determinism`], which the runner turns on
+//!   when it checks determinism, the run fails instead with
 //!   [`Error::StaleHashKeys`].
+//! - Keys from an earlier simulation only warn, once per thread, with or
+//!   without the check, so a harness can run several simulations on one
+//!   thread and check each.
 //! - A map that must iterate in the same order whatever thread it is made
 //!   on can use a fixed hasher, such as
 //!   [`BuildHasherDefault`](std::hash::BuildHasherDefault), or a `BTreeMap`.

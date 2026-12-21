@@ -52,6 +52,14 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   131072 for TCP, and 212992 each way for UDP); and
   `net::established` counts the established TCP connections of a group
   of machines. Defaults are unchanged, so seeds replay as before (#96).
+- UDP multicast and broadcast on the simulated network: joining and
+  leaving groups (`IP_ADD_MEMBERSHIP`, `IPV6_ADD_MEMBERSHIP` and their
+  drops), `IP_MULTICAST_TTL`, `IPV6_MULTICAST_HOPS`, `IP_MULTICAST_LOOP`,
+  `IPV6_MULTICAST_LOOP`, `IP_MULTICAST_ALL` and `SO_BROADCAST`, with
+  Linux's errors (`EACCES` for a broadcast without `SO_BROADCAST`). Each
+  datacenter is a subnet that a TTL of 1 and a broadcast stay in. Every
+  copy goes through its own link's faults and shows in the network log.
+  Programs that use neither replay as before (#94).
 
 ### Changed
 

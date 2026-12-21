@@ -285,7 +285,11 @@ async fn execute(spec: TestSpec) {
     // Checks, within the liveness window.
     run.phase.set(Phase::Check);
     let done: Rc<RefCell<Vec<String>>> = Rc::default();
-    let names: Vec<String> = workloads.iter().map(|w| w.name()).collect();
+    let names: Vec<String> = workloads
+        .iter()
+        .chain(fault_workloads.iter())
+        .map(|w| w.name())
+        .collect();
     let checks = workloads
         .iter_mut()
         .chain(fault_workloads.iter_mut())

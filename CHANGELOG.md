@@ -27,6 +27,13 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   reason), delivery and read, with the virtual time, message id,
   protocol, length, machines and addresses. It only reads the network, so
   a run replays the same with it on or off (#93).
+- Configurable network latency: `Builder::net_latency_distribution`
+  draws each message's delay uniformly (the default) or with an exponential
+  long tail (`net::LatencyDistribution`), and `net::set_latency` and
+  `net::set_latency_between` take a `net::Latency` (bounds and
+  distribution, or `Latency::fixed`) for every link or for the links
+  between two groups. Defaults draw as before, so seeds replay unchanged
+  (#91).
 
 ### Changed
 

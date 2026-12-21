@@ -1,0 +1,198 @@
+//! Power loss and the other disk faults: latent errors, failed syncs and the space files use.
+
+use std::path::Path;
+
+use super::{Change, Dirty, Fs, Inode, Kind, OpenFile, apply};
+
+impl Fs {
+    /// Lose power. `draw` is the seeded random stream.
+    pub(crate) fn power_loss(&mut self, mut draw: impl FnMut() -> u64) {
+        let sector = self.sector;
+        // Draw the fate of each file's unsynced changes, then of the pending
+        // directory changes, which survive as a prefix, possibly empty.
+        let mut fates: Vec<Fate> = self
+            .inodes
+            .values()
+            .map(|inode| Fate::draw(inode, sector, &mut draw))
+            .collect();
+        let keep = (draw() % (self.pending.len() as u64 + 1)) as usize;
+        let kept: Vec<Change> = self.pending.drain(..).take(keep).collect();
+        // A lenient rename that survives keeps the changes ordered before it.
+        for change in &kept {
+            if let Some((ino, upto)) = change.ordered
+                && let Some(index) = self.inodes.keys().position(|i| *i == ino)
+            {
+                fates[index].forced = fates[index].forced.max(upto);
+            }
+        }
+        for (inode, fate) in self.inodes.values_mut().zip(fates) {
+            fate.apply(inode, sector);
+            inode.mode = inode.durable_mode;
+            inode.locks.clear();
+            inode.wake_lock_waiters();
+        }
+        for change in &kept {
+            apply(&mut self.durable, &change.op);
+        }
+        // A name whose directory did not reach the disk is lost with it.
+        self.durable = self
+            .reachable(&self.durable)
+            .map(|(path, ino)| (path.clone(), *ino))
+            .collect();
+        self.entries = self.durable.clone();
+    }
+
+    /// Give `len` bytes of `file` from `offset` a latent error: reads that
+    /// touch them fail with `EIO` until they are written again.
+    pub(crate) fn mark_bad(&mut self, ino: u64, offset: u64, len: u64) {
+        if let Some(inode) = self.inodes.get_mut(&ino)
+            && len > 0
+        {
+            let start = offset as usize;
+            inode.bad.push((start, start + len as usize));
+        }
+    }
+
+    /// An fsync that failed: the unsynced writes are dropped as if written,
+    /// so the file reads its durable content again and a later sync has
+    /// nothing to make durable.
+    pub(crate) fn drop_dirty(&mut self, ino: u64) {
+        if let Some(inode) = self.inodes.get_mut(&ino) {
+            inode.data = inode.durable.clone();
+            inode.dirty.clear();
+        }
+    }
+
+    /// The bytes all regular files hold.
+    pub(crate) fn used(&self) -> u64 {
+        self.inodes
+            .values()
+            .filter(|i| i.kind == Kind::File)
+            .map(|i| i.data.len() as u64)
+            .sum()
+    }
+
+    /// How many bytes writing `len` at `offset` of `file` adds to it.
+    pub(crate) fn growth(&self, file: &OpenFile, offset: u64, len: usize) -> u64 {
+        let Some(inode) = self.inodes.get(&file.ino) else {
+            return 0;
+        };
+        let start = if file.append {
+            inode.data.len()
+        } else {
+            offset as usize
+        };
+        (start + len).saturating_sub(inode.data.len()) as u64
+    }
+
+    /// The inode of the live file named `path`, if any.
+    pub(crate) fn ino_of(&self, path: &Path) -> Option<u64> {
+        self.entries.get(path).copied()
+    }
+}
+
+/// What a power loss keeps of one file's unsynced changes.
+struct Fate {
+    // Per dirty change: for a size change whether it is kept, for a write
+    // which of its sectors are.
+    kept: Vec<Vec<bool>>,
+    // Whether a grown size reached the disk where its data did not.
+    grown: bool,
+    // Dirty changes numbered below this are kept whole.
+    forced: u64,
+}
+
+impl Fate {
+    /// Draw what survives of `inode`'s unsynced changes.
+    fn draw(inode: &Inode, sector: usize, draw: &mut impl FnMut() -> u64) -> Self {
+        // The size on disk: writes past it are kept only if the grown size
+        // reached the disk too.
+        let mut size = inode.durable.len();
+        let mut kept = Vec::with_capacity(inode.dirty.len());
+        for (_, dirty) in &inode.dirty {
+            kept.push(match dirty {
+                Dirty::SetLen(len) => {
+                    let keep = draw().is_multiple_of(2);
+                    if keep {
+                        size = *len;
+                    }
+                    vec![keep]
+                }
+                Dirty::Write { offset, data } => {
+                    let first = offset / sector;
+                    let last = (offset + data.len()).div_ceil(sector);
+                    let sectors = last - first;
+                    match draw() % 4 {
+                        0 => vec![false; sectors],
+                        1 => vec![true; sectors],
+                        // Torn: a prefix of the sectors reached the disk.
+                        2 => {
+                            let n = (draw() % (sectors as u64 + 1)) as usize;
+                            (0..sectors).map(|i| i < n).collect()
+                        }
+                        // Torn: any subset of the sectors.
+                        _ => (0..sectors).map(|_| draw().is_multiple_of(2)).collect(),
+                    }
+                }
+            });
+        }
+        let grown = inode.data.len() > size && draw().is_multiple_of(2);
+        Self {
+            kept,
+            grown,
+            forced: 0,
+        }
+    }
+
+    /// Make what survives the durable and the live content of `inode`.
+    fn apply(self, inode: &mut Inode, sector: usize) {
+        let live_len = inode.data.len();
+        let mut data = inode.durable.clone();
+        let mut size = data.len();
+        // The size reads saw after each change.
+        let mut live = data.len();
+        let dirty = std::mem::take(&mut inode.dirty);
+        for ((seq, dirty), kept) in dirty.into_iter().zip(self.kept) {
+            let forced = seq < self.forced;
+            match dirty {
+                Dirty::SetLen(len) => {
+                    live = len;
+                    if forced || kept[0] {
+                        data.resize(len, 0);
+                        size = len;
+                    }
+                }
+                Dirty::Write {
+                    offset,
+                    data: bytes,
+                } => {
+                    let end = offset + bytes.len();
+                    live = live.max(end);
+                    let first = offset / sector;
+                    for (i, kept) in kept.into_iter().enumerate() {
+                        if !(forced || kept) {
+                            continue;
+                        }
+                        let s = ((first + i) * sector).max(offset);
+                        let e = ((first + i + 1) * sector).min(end);
+                        if data.len() < e {
+                            data.resize(e, 0);
+                        }
+                        data[s..e].copy_from_slice(&bytes[s - offset..e - offset]);
+                    }
+                    if forced {
+                        size = live;
+                    }
+                }
+            }
+        }
+        // A grown size reached the disk, or not; where its data did not, the
+        // file reads zeros.
+        if live_len > size && self.grown {
+            size = live_len;
+        }
+        data.resize(size, 0);
+        inode.data = data.clone();
+        inode.durable = data;
+    }
+}

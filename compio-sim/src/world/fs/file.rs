@@ -1,0 +1,200 @@
+//! Open files: opening, reading, writing, syncing, truncating and closing them.
+
+use std::ffi::CStr;
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+use compio::driver::op::{Mode, OFlags};
+use compio::driver::sim::SimHandle;
+
+use super::path::{absolute, cpath};
+use super::{ChangeOp, Dirty, Fs, Kind, OpenFile, UMASK};
+use crate::world::errno;
+
+impl Fs {
+    pub(crate) fn make_socket_node(&mut self, path: &Path, now: Duration) -> io::Result<()> {
+        let path = self.resolve(&absolute(Path::new("/"), path), false)?;
+        if self.lookup(&path).is_some() {
+            return Err(errno(libc::EADDRINUSE));
+        }
+        self.check_parent(&path)?;
+        let ino = self.new_inode(Kind::Socket, 0o755 & !UMASK, now);
+        self.change(ChangeOp::Add { path, ino });
+        Ok(())
+    }
+
+    pub(crate) fn open(
+        &mut self,
+        base: &Path,
+        path: &CStr,
+        flags: OFlags,
+        mode: Mode,
+        now: Duration,
+    ) -> io::Result<OpenFile> {
+        let access = flags & OFlags::RWMODE;
+        let read = access == OFlags::RDONLY || access == OFlags::RDWR;
+        let write = access == OFlags::WRONLY || access == OFlags::RDWR;
+        let path = absolute(base, cpath(path));
+        let resolved = self.resolve(&path, !flags.contains(OFlags::NOFOLLOW))?;
+        let ino = match self.lookup(&resolved) {
+            Some(ino) => {
+                if flags.contains(OFlags::CREATE) && flags.contains(OFlags::EXCL) {
+                    return Err(errno(libc::EEXIST));
+                }
+                let inode = &self.inodes[&ino];
+                match inode.kind {
+                    Kind::Dir if write => return Err(errno(libc::EISDIR)),
+                    Kind::Dir => {}
+                    _ if flags.contains(OFlags::DIRECTORY) => return Err(errno(libc::ENOTDIR)),
+                    Kind::Symlink => return Err(errno(libc::ELOOP)),
+                    Kind::Socket => return Err(errno(libc::ENXIO)),
+                    Kind::File => {}
+                }
+                if (read && inode.mode & 0o400 == 0) || (write && inode.mode & 0o200 == 0) {
+                    return Err(errno(libc::EACCES));
+                }
+                if write && flags.contains(OFlags::TRUNC) {
+                    let inode = self.inodes.get_mut(&ino).expect("inode");
+                    inode.data.clear();
+                    inode.push_dirty(Dirty::SetLen(0));
+                    inode.mtime = now;
+                }
+                ino
+            }
+            None => {
+                if !flags.contains(OFlags::CREATE) {
+                    return Err(errno(libc::ENOENT));
+                }
+                self.check_parent(&resolved)?;
+                let ino = self.new_inode(Kind::File, mode.as_raw_mode() & 0o7777 & !UMASK, now);
+                self.change(ChangeOp::Add {
+                    path: resolved.clone(),
+                    ino,
+                });
+                ino
+            }
+        };
+        Ok(OpenFile {
+            ino,
+            path: resolved,
+            read,
+            write,
+            append: flags.contains(OFlags::APPEND),
+        })
+    }
+
+    pub(crate) fn is_dir(&self, file: &OpenFile) -> bool {
+        self.inodes[&file.ino].kind == Kind::Dir
+    }
+
+    /// A handle closed: drop its lock.
+    pub(crate) fn close(&mut self, h: SimHandle, file: OpenFile) {
+        if let Some(inode) = self.inodes.get_mut(&file.ino)
+            && inode.locks.iter().any(|(o, _)| *o == h)
+        {
+            inode.locks.retain(|(o, _)| *o != h);
+            inode.wake_lock_waiters();
+        }
+    }
+
+    pub(crate) fn read_at(
+        &self,
+        file: &OpenFile,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> io::Result<usize> {
+        let inode = &self.inodes[&file.ino];
+        if inode.kind == Kind::Dir {
+            return Err(errno(libc::EISDIR));
+        }
+        if !file.read {
+            return Err(errno(libc::EBADF));
+        }
+        let data = inode.data.get(offset as usize..).unwrap_or_default();
+        let n = data.len().min(buf.len());
+        let (start, end) = (offset as usize, offset as usize + n);
+        if inode.bad.iter().any(|&(s, e)| s < end && start < e) {
+            return Err(errno(libc::EIO));
+        }
+        buf[..n].copy_from_slice(&data[..n]);
+        Ok(n)
+    }
+
+    pub(crate) fn write_at(
+        &mut self,
+        file: &OpenFile,
+        offset: u64,
+        data: &[u8],
+        now: Duration,
+    ) -> io::Result<usize> {
+        if !file.write {
+            return Err(errno(libc::EBADF));
+        }
+        let inode = self.inodes.get_mut(&file.ino).expect("inode");
+        if inode.kind == Kind::Dir {
+            return Err(errno(libc::EISDIR));
+        }
+        // Linux ignores the offset of a positional write to an O_APPEND file.
+        let start = if file.append {
+            inode.data.len()
+        } else {
+            offset as usize
+        };
+        let end = start + data.len();
+        if inode.data.len() < end {
+            inode.data.resize(end, 0);
+        }
+        inode.data[start..end].copy_from_slice(data);
+        // A rewrite clears a latent error under it.
+        inode.bad = std::mem::take(&mut inode.bad)
+            .into_iter()
+            .flat_map(|(s, e)| [(s, e.min(start)), (s.max(end), e)])
+            .filter(|(s, e)| s < e)
+            .collect();
+        inode.push_dirty(Dirty::Write {
+            offset: start,
+            data: data.to_vec(),
+        });
+        inode.mtime = now;
+        Ok(data.len())
+    }
+
+    /// `fsync` (`datasync == false`) or `fdatasync`. On a directory it makes
+    /// the directory's entry changes durable.
+    pub(crate) fn sync(&mut self, file: &OpenFile, datasync: bool) {
+        let inode = self.inodes.get_mut(&file.ino).expect("inode");
+        if inode.kind == Kind::Dir {
+            if !datasync {
+                inode.durable_mode = inode.mode;
+            }
+            let path = file.path.clone();
+            self.sync_dir(&path);
+            return;
+        }
+        let old = std::mem::replace(&mut inode.durable, inode.data.clone());
+        inode.dirty.clear();
+        if datasync {
+            // fdatasync makes the size durable only when it grew: a shrink
+            // stays pending over the old tail.
+            let len = inode.data.len();
+            if len < old.len() {
+                inode.durable.extend_from_slice(&old[len..]);
+                inode.push_dirty(Dirty::SetLen(len));
+            }
+        } else {
+            inode.durable_mode = inode.mode;
+        }
+    }
+
+    pub(crate) fn truncate(&mut self, file: &OpenFile, size: u64, now: Duration) -> io::Result<()> {
+        if !file.write {
+            return Err(errno(libc::EINVAL));
+        }
+        let inode = self.inodes.get_mut(&file.ino).expect("inode");
+        inode.data.resize(size as usize, 0);
+        inode.push_dirty(Dirty::SetLen(size as usize));
+        inode.mtime = now;
+        Ok(())
+    }
+}

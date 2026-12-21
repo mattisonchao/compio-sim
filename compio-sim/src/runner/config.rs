@@ -36,6 +36,9 @@ pub struct Config {
     /// `None` for all of them; see
     /// [`Config::check_determinism_seeds`](Config#method.check_determinism_seeds).
     pub check_determinism_seeds: Option<u64>,
+    /// Whether seed `u64::MAX` runs too, after `seeds`, which as a half-open
+    /// range can't end after it.
+    pub(super) through_max: bool,
     pub(super) check_coverage: bool,
     pub(super) jobs: usize,
     pub(super) warm_up: bool,
@@ -53,6 +56,7 @@ impl Default for Config {
             seeds: 0..DEFAULT_SEEDS,
             check_determinism: false,
             check_determinism_seeds: None,
+            through_max: false,
             check_coverage: false,
             jobs: DEFAULT_JOBS,
             warm_up: false,
@@ -68,6 +72,7 @@ impl Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Config")
             .field("seeds", &self.seeds)
+            .field("through_max", &self.through_max)
             .field("check_determinism", &self.check_determinism)
             .field("check_determinism_seeds", &self.check_determinism_seeds)
             .field("check_coverage", &self.check_coverage)
@@ -87,6 +92,7 @@ impl PartialEq for Config {
     /// equal only if they are the same closure.
     fn eq(&self, other: &Self) -> bool {
         self.seeds == other.seeds
+            && self.through_max == other.through_max
             && self.check_determinism == other.check_determinism
             && self.check_determinism_seeds == other.check_determinism_seeds
             && self.check_coverage == other.check_coverage
@@ -128,6 +134,9 @@ impl Config {
     /// - `COMPIO_SIM_WARM_UP=1` runs the first seed once before the sweep;
     ///   see [`Config::warm_up`].
     ///
+    /// A variable set to nothing counts as unset. A sweep that reaches the
+    /// last seed, `u64::MAX`, runs it too.
+    ///
     /// # Panics
     ///
     /// Panics if a seed variable is set but is not a number.
@@ -156,23 +165,30 @@ impl Config {
     }
 
     /// Reads the configuration from variables named after `prefix`, taking
-    /// their values from `lookup`.
+    /// their values from `lookup`. A variable set to nothing counts as unset.
     pub(super) fn from_lookup(prefix: &str, lookup: impl Fn(&str) -> Option<String>) -> Self {
         let number = |suffix: &str| {
             let name = env_name(prefix, suffix);
-            lookup(&name).map(|value| parse_u64(&name, &value))
+            lookup(&name)
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| parse_u64(&name, &value))
         };
         let flag = |suffix: &str| lookup(&env_name(prefix, suffix)).is_some_and(|v| is_set(&v));
-        let seeds = match number("SEED") {
-            Some(seed) => seed..seed.saturating_add(1),
-            None => {
-                let first = number("FIRST_SEED").unwrap_or(0);
-                let count = number("SEEDS").unwrap_or(DEFAULT_SEEDS);
-                first..first.saturating_add(count)
-            }
+        let (first, count) = match number("SEED") {
+            Some(seed) => (seed, 1),
+            None => (
+                number("FIRST_SEED").unwrap_or(0),
+                number("SEEDS").unwrap_or(DEFAULT_SEEDS),
+            ),
+        };
+        // A sweep that reaches the last seed runs it too, outside the range.
+        let (seeds, through_max) = match first.checked_add(count) {
+            Some(end) => (first..end, false),
+            None => (first..u64::MAX, true),
         };
         Self {
             seeds,
+            through_max,
             check_determinism: flag("CHECK_DETERMINISM"),
             check_determinism_seeds: number("CHECK_DETERMINISM_SEEDS"),
             check_coverage: flag("COVERAGE"),
@@ -189,10 +205,11 @@ impl Config {
         }
     }
 
-    /// Sets the seeds to run.
+    /// Sets the seeds to run. A sweep of no seeds fails.
     #[must_use]
     pub fn seeds(mut self, seeds: Range<u64>) -> Self {
         self.seeds = seeds;
+        self.through_max = false;
         self
     }
 
@@ -226,8 +243,25 @@ impl Config {
         let Some(sample) = self.check_determinism_seeds else {
             return true;
         };
-        let single = self.seeds.end.saturating_sub(self.seeds.start) == 1;
-        single || seed.saturating_sub(self.seeds.start) < sample
+        let single = self.seed_count() == 1;
+        single || seed.saturating_sub(self.first_seed()) < sample
+    }
+
+    /// The first seed the sweep runs.
+    pub(super) fn first_seed(&self) -> u64 {
+        if self.seeds.is_empty() && self.through_max {
+            u64::MAX
+        } else {
+            self.seeds.start
+        }
+    }
+
+    /// How many seeds the sweep runs, from [`Config::first_seed`] on.
+    pub(super) fn seed_count(&self) -> u64 {
+        let count = self.seeds.end.saturating_sub(self.seeds.start);
+        // `seeds` ends before `u64::MAX`, so it holds fewer than `u64::MAX`
+        // seeds and one more fits.
+        count + u64::from(self.through_max)
     }
 
     /// Sets whether the sweep checks its coverage: after the last seed it

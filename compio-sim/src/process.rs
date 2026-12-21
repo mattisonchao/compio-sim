@@ -533,13 +533,15 @@ fn runtimes_of(shared: &Shared, process: Process) -> Vec<Runtime> {
         }
         state.cores
     };
+    let traced = shared.is_tracing();
     let runtimes: Vec<_> = (0..cores)
-        .map(|_| {
+        .map(|core| {
             let mut builder = RuntimeBuilder::new();
             // One poll per tick, so that the run loop can interleave cores
             // and processes at every await.
             builder.clock(shared.clock.clone()).event_interval(1);
-            if let Some(factory) = shared.scheduling.factory() {
+            let runtime = traced.then_some(Some((process, core)));
+            if let Some(factory) = shared.scheduling.factory(runtime) {
                 builder.scheduler(factory);
             }
             builder

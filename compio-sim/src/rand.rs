@@ -24,16 +24,20 @@
 //! ```
 
 use std::ops::Range;
+use std::panic::Location;
 
-use crate::context;
+use crate::{Stream, context};
 
 /// Returns a uniformly random `u64`.
+#[track_caller]
 #[must_use]
 pub fn u64() -> u64 {
-    context::with(|shared| shared.next_u64())
+    let site = Location::caller();
+    context::with(|shared| shared.draw_at(Stream::User, Some(site)))
 }
 
 /// Returns a uniformly random `u32`.
+#[track_caller]
 #[must_use]
 pub fn u32() -> u32 {
     (u64() >> 32) as u32
@@ -44,8 +48,13 @@ pub fn u32() -> u32 {
 /// # Panics
 ///
 /// Panics if `n` is zero.
+#[track_caller]
+#[must_use]
 pub fn below(n: u64) -> u64 {
-    below_with(n, u64)
+    let site = Location::caller();
+    below_with(n, || {
+        context::with(|shared| shared.draw_at(Stream::User, Some(site)))
+    })
 }
 
 /// A uniform value in `0..n` from the draws of `draw`.
@@ -67,6 +76,7 @@ pub(crate) fn below_with(n: u64, mut draw: impl FnMut() -> u64) -> u64 {
 /// # Panics
 ///
 /// Panics if `range` is empty.
+#[track_caller]
 #[must_use]
 pub fn range(range: Range<u64>) -> u64 {
     assert!(
@@ -77,6 +87,7 @@ pub fn range(range: Range<u64>) -> u64 {
 }
 
 /// Returns a uniformly random `f64` in `[0, 1)`.
+#[track_caller]
 #[must_use]
 pub fn f64() -> f64 {
     // The top 53 bits fill an f64 mantissa exactly.
@@ -87,12 +98,14 @@ pub fn f64() -> f64 {
 ///
 /// Values of `p` at or below 0 never return `true`; at or above 1 always do.
 /// One value is drawn either way, so the trace does not depend on `p`.
+#[track_caller]
 #[must_use]
 pub fn chance(p: f64) -> bool {
     f64() < p
 }
 
 /// Fills `buf` with random bytes.
+#[track_caller]
 pub fn fill(buf: &mut [u8]) {
     for chunk in buf.chunks_mut(8) {
         let bytes = u64().to_le_bytes();
@@ -101,6 +114,7 @@ pub fn fill(buf: &mut [u8]) {
 }
 
 /// Shuffles `items` into a uniformly random order.
+#[track_caller]
 pub fn shuffle<T>(items: &mut [T]) {
     for i in (1..items.len()).rev() {
         let j = below(i as u64 + 1) as usize;
@@ -109,6 +123,7 @@ pub fn shuffle<T>(items: &mut [T]) {
 }
 
 /// Returns a uniformly random element of `items`, or `None` if it is empty.
+#[track_caller]
 pub fn choose<T>(items: &[T]) -> Option<&T> {
     if items.is_empty() {
         None

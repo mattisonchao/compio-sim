@@ -37,6 +37,9 @@ pub const JOBS_ENV: &str = "COMPIO_SIM_JOBS";
 /// A directory where each sweep that passes appends a JSON line with its
 /// seeds and coverage; see [`Config::report_dir`].
 pub const REPORT_ENV: &str = "COMPIO_SIM_REPORT";
+/// Set to `1` to run the first seed once, discarded, before the sweep; see
+/// [`Config::warm_up`].
+pub const WARM_UP_ENV: &str = "COMPIO_SIM_WARM_UP";
 
 /// The prefix of the variables [`Config::from_env`] reads.
 pub const DEFAULT_ENV_PREFIX: &str = "COMPIO_SIM";
@@ -104,6 +107,7 @@ pub struct Config {
     pub check_determinism_seeds: Option<u64>,
     check_coverage: bool,
     jobs: usize,
+    warm_up: bool,
     env_prefix: String,
     replay_hint: Option<ReplayHint>,
     configure: Option<Configure>,
@@ -120,6 +124,7 @@ impl Default for Config {
             check_determinism_seeds: None,
             check_coverage: false,
             jobs: DEFAULT_JOBS,
+            warm_up: false,
             env_prefix: DEFAULT_ENV_PREFIX.to_owned(),
             replay_hint: None,
             configure: None,
@@ -136,6 +141,7 @@ impl Debug for Config {
             .field("check_determinism_seeds", &self.check_determinism_seeds)
             .field("check_coverage", &self.check_coverage)
             .field("jobs", &self.jobs)
+            .field("warm_up", &self.warm_up)
             .field("env_prefix", &self.env_prefix)
             .field("replay_hint", &self.replay_hint.as_ref().map(|_| "custom"))
             .field("configure", &self.configure.as_ref().map(|_| "custom"))
@@ -154,6 +160,7 @@ impl PartialEq for Config {
             && self.check_determinism_seeds == other.check_determinism_seeds
             && self.check_coverage == other.check_coverage
             && self.jobs == other.jobs
+            && self.warm_up == other.warm_up
             && self.env_prefix == other.env_prefix
             && same_closure(&self.replay_hint, &other.replay_hint)
             && self.report_dir == other.report_dir
@@ -187,6 +194,8 @@ impl Config {
     ///   with `0`; see [`Config::jobs`].
     /// - `COMPIO_SIM_REPORT=<dir>` writes each sweep's seeds and coverage to
     ///   `<dir>`; see [`Config::report_dir`].
+    /// - `COMPIO_SIM_WARM_UP=1` runs the first seed once before the sweep;
+    ///   see [`Config::warm_up`].
     ///
     /// # Panics
     ///
@@ -200,7 +209,8 @@ impl Config {
     /// project that names its own. With the prefix `MYAPP_SIM` it reads
     /// `MYAPP_SIM_SEED`, `MYAPP_SIM_SEEDS`, `MYAPP_SIM_FIRST_SEED`,
     /// `MYAPP_SIM_CHECK_DETERMINISM`, `MYAPP_SIM_CHECK_DETERMINISM_SEEDS`,
-    /// `MYAPP_SIM_COVERAGE`, `MYAPP_SIM_JOBS` and `MYAPP_SIM_REPORT`,
+    /// `MYAPP_SIM_COVERAGE`, `MYAPP_SIM_JOBS`, `MYAPP_SIM_REPORT` and
+    /// `MYAPP_SIM_WARM_UP`,
     /// with the meanings [`Config::from_env`] gives the `COMPIO_SIM_` ones, and
     /// a failed seed prints `replay with MYAPP_SIM_SEED=<seed> cargo test <name>`.
     ///
@@ -238,6 +248,7 @@ impl Config {
             jobs: number("JOBS").map_or(DEFAULT_JOBS, |n| {
                 jobs_for(usize::try_from(n).unwrap_or(usize::MAX))
             }),
+            warm_up: flag("WARM_UP"),
             env_prefix: prefix.to_owned(),
             replay_hint: None,
             report_dir: lookup(&env_name(prefix, "REPORT"))
@@ -295,6 +306,23 @@ impl Config {
     #[must_use]
     pub fn check_coverage(mut self, check: bool) -> Self {
         self.check_coverage = check;
+        self
+    }
+
+    /// Sets whether the first seed runs once, its result discarded, before
+    /// the seeds that count. Off by default.
+    ///
+    /// Process-wide state made lazily on first use, such as a library's
+    /// calibration or a registry in a `static`, is made inside the first run
+    /// of a test binary and reused by every later one, so the first run
+    /// differs from its replay and the determinism check fails, but only
+    /// when that test happens to run first. The warm-up run makes that state
+    /// before the sweep. A warm-up run that fails is reported on stderr and
+    /// ignored. To make such state outside any simulation instead, see
+    /// [`outside_simulation`](crate::outside_simulation).
+    #[must_use]
+    pub fn warm_up(mut self, warm_up: bool) -> Self {
+        self.warm_up = warm_up;
         self
     }
 
@@ -423,6 +451,15 @@ impl Config {
             defaults: self.configure.as_deref(),
             test,
         };
+        if self.warm_up && !self.seeds.is_empty() {
+            let seed = self.seeds.start;
+            let note = format!("(the warm-up run of seed {seed}, ignored)");
+            let check = self.checks_determinism_of(seed);
+            if run_seed(name, seed, &test, check, &note).is_err() {
+                eprintln!("compio-sim: the warm-up run of `{name}` failed; running the seeds");
+            }
+            // The warm-up run's coverage does not count.
+        }
         // Seeds end in seed order up to the first failure, which ends the
         // sweep.
         for end in self.sweep(name, &test) {
@@ -478,20 +515,7 @@ impl Config {
     {
         let seed = self.seeds.start;
         let replay = self.replay_line(seed, name, Determinism::Unchecked);
-        let mut spawner = thread::Builder::new();
-        if let Some(thread_name) = thread::current().name() {
-            spawner = spawner.name(thread_name.to_owned());
-        }
-        let outcome = thread::scope(|scope| {
-            spawner
-                .spawn_scoped(scope, || self.run_once_here(name, seed, &replay, body))
-                .expect("compio-sim: failed to start a thread for the seed")
-                .join()
-        });
-        match outcome {
-            Ok(value) => value,
-            Err(payload) => resume_unwind(payload),
-        }
+        crate::on_fresh_thread(|| self.run_once_here(name, seed, &replay, body))
     }
 
     /// Runs `body` once on this thread for [`Config::run_once`].
@@ -736,21 +760,23 @@ impl Config {
     /// Runs `seed`, twice when checking determinism, and says how it ended.
     fn check_seed<T: Test + Sync + ?Sized>(&self, name: &str, seed: u64, test: &T) -> SeedEnd {
         let replay = self.replay_line(seed, name, Determinism::Unchecked);
-        let (first, first_datagrams, report) = match run_seed(name, seed, test, &replay) {
+        // One flag: a seed the sample checks runs twice, and its builder
+        // checks what is known to break replay (`Builder::check_determinism`).
+        let check = self.checks_determinism_of(seed);
+        let (first, first_datagrams, report) = match run_seed(name, seed, test, check, &replay) {
             Ok(run) => run,
             Err(payload) => return SeedEnd::Panicked(payload),
         };
-        if self.checks_determinism_of(seed) {
-            let (second, second_datagrams, _) = match run_seed(name, seed, test, &replay) {
+        if check {
+            let (second, second_datagrams, _) = match run_seed(name, seed, test, check, &replay) {
                 Ok(run) => run,
                 Err(payload) => return SeedEnd::Panicked(payload),
             };
             let replay = self.replay_line(seed, name, Determinism::Failed);
-            if let Some(divergence) = first.first_divergence(&second) {
-                let names = first.names_in(&divergence);
+            if let Some(report) = first.divergence_report(&second) {
                 return SeedEnd::Diverged(format!(
                     "compio-sim: `{name}` is not deterministic with seed {seed}, \
-                     {divergence}{names}\n{replay}"
+                     {report}\n{replay}"
                 ));
             }
             if first_datagrams != second_datagrams {
@@ -770,23 +796,15 @@ impl Config {
 /// keys of `std`'s hash maps and `rand`'s thread generator. On a new thread
 /// it is made inside the simulation, from the seed, so two runs of a seed
 /// iterate their hash maps in the same order.
+/// See [`on_fresh_thread`](crate::on_fresh_thread).
 fn run_seed<T: Test + Sync + ?Sized>(
     name: &str,
     seed: u64,
     test: &T,
+    check: bool,
     replay: &str,
 ) -> thread::Result<(Trace, u64, coverage::Report)> {
-    let current = thread::current();
-    let mut builder = thread::Builder::new();
-    if let Some(thread_name) = current.name() {
-        builder = builder.name(thread_name.to_owned());
-    }
-    thread::scope(|scope| {
-        builder
-            .spawn_scoped(scope, || run_seed_here(name, seed, test, replay))
-            .expect("compio-sim: failed to start a thread for the seed")
-            .join()
-    })
+    crate::fresh_thread::on_fresh_thread_caught(|| run_seed_here(name, seed, test, check, replay))
 }
 
 /// Runs one seed on this thread. Returns its trace, the digest of the UDP
@@ -796,6 +814,7 @@ fn run_seed_here<T: Test + ?Sized>(
     name: &str,
     seed: u64,
     test: &T,
+    check: bool,
     replay: &str,
 ) -> (Trace, u64, coverage::Report) {
     // Catch the panic to report the seed that failed, then re-raise it.
@@ -805,6 +824,9 @@ fn run_seed_here<T: Test + ?Sized>(
         builder.seed(seed);
         test.configure(&mut builder);
         builder.seed(seed);
+        if check {
+            builder.check_determinism(true);
+        }
         let mut sim = builder
             .build()
             .expect("compio-sim: failed to build the runtime");

@@ -26,12 +26,15 @@
     reason = "libc hooks run on any thread and must not unwind into C"
 )]
 
+mod advise;
+mod lock;
+mod sockopt;
+
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use compio::driver::sim::SimWorld;
-use libc::{c_int, c_ulong, c_void, iovec, off_t, off64_t, size_t, sockaddr, socklen_t, ssize_t};
+use libc::{c_int, c_void, iovec, off_t, off64_t, size_t, sockaddr, socklen_t, ssize_t};
 
 use crate::interpose::escape::{Verdict, check, deny};
 use crate::interpose::{real, set_errno};
@@ -274,143 +277,6 @@ pub unsafe extern "C" fn writev(fd: c_int, iov: *const iovec, count: c_int) -> s
     unsafe { real(fd, iov, count) }
 }
 
-/// `flock(2)`.
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn flock(fd: c_int, op: c_int) -> c_int {
-    if check("lock", || format!("flock on fd {fd}")) == Verdict::Deny {
-        return deny();
-    }
-    let real = real!(c"flock" as unsafe extern "C" fn(c_int, c_int) -> c_int);
-    // SAFETY: forwarded unchanged.
-    unsafe { real(fd, op) }
-}
-
-// `fcntl` is variadic in C, and its third argument is an int or a pointer.
-// On the Linux targets compio-sim supports, either travels in the same
-// register as a fixed `unsigned long`, which is forwarded unchanged.
-
-/// Whether `cmd` takes or tests a file lock.
-fn is_lock(cmd: c_int) -> bool {
-    matches!(
-        cmd,
-        libc::F_GETLK
-            | libc::F_SETLK
-            | libc::F_SETLKW
-            | libc::F_OFD_GETLK
-            | libc::F_OFD_SETLK
-            | libc::F_OFD_SETLKW
-    )
-}
-
-/// `fcntl(2)`. Only lock commands can escape. `F_DUPFD` and
-/// `F_DUPFD_CLOEXEC` of a simulated socket's fd make another fd of the same
-/// socket; see [`dup`](super::dup).
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: c_ulong) -> c_int {
-    if is_lock(cmd) && check("lock", || format!("fcntl on fd {fd}")) == Verdict::Deny {
-        return deny();
-    }
-    let real = real!(c"fcntl" as unsafe extern "C" fn(c_int, c_int, ...) -> c_int);
-    // SAFETY: forwarded unchanged.
-    let result = unsafe { real(fd, cmd, arg) };
-    if super::dup::is_dup(cmd) {
-        super::dup::duplicated(fd, result);
-    }
-    result
-}
-
-/// `fcntl64(2)`, which glibc's headers call for `fcntl` with 64-bit offsets.
-/// Only lock commands can escape; duplicates are made as [`fcntl`] makes
-/// them.
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fcntl64(fd: c_int, cmd: c_int, arg: c_ulong) -> c_int {
-    if is_lock(cmd) && check("lock", || format!("fcntl on fd {fd}")) == Verdict::Deny {
-        return deny();
-    }
-    let real = real!(c"fcntl64" as unsafe extern "C" fn(c_int, c_int, ...) -> c_int);
-    // SAFETY: forwarded unchanged.
-    let result = unsafe { real(fd, cmd, arg) };
-    if super::dup::is_dup(cmd) {
-        super::dup::duplicated(fd, result);
-    }
-    result
-}
-
-/// Answers `posix_fadvise` on a file of the simulation: it changes nothing,
-/// and the disk counts and traces it. `None` for any other fd, or outside a
-/// simulation.
-fn simulated_advise(fd: c_int, offset: i64, len: i64, advice: c_int) -> Option<c_int> {
-    if super::is_internal() || std::thread::panicking() {
-        return None;
-    }
-    // Never unwind into C: a call made while the thread is torn down goes
-    // to libc instead.
-    std::panic::catch_unwind(|| {
-        let world = crate::context::current()?.try_world()?;
-        let handle = compio::driver::sim::handle_of(fd).ok()?;
-        Some(world.advise(handle, offset, len, advice))
-    })
-    .ok()
-    .flatten()
-}
-
-/// `posix_fadvise(3)`. On a simulated file the advice is recorded in the
-/// disk's trace ([`DiskOp::Advise`](crate::fs::DiskOp::Advise)).
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn posix_fadvise(
-    fd: c_int,
-    offset: off_t,
-    len: off_t,
-    advice: c_int,
-) -> c_int {
-    // `off_t` is 32 bits wide on some targets.
-    #[allow(clippy::useless_conversion)]
-    let (offset64, len64) = (offset.into(), len.into());
-    if let Some(result) = simulated_advise(fd, offset64, len64, advice) {
-        return result;
-    }
-    let real = real!(c"posix_fadvise" as unsafe extern "C" fn(c_int, off_t, off_t, c_int) -> c_int);
-    // SAFETY: forwarded unchanged.
-    unsafe { real(fd, offset, len, advice) }
-}
-
-/// `posix_fadvise64(3)`. As [`posix_fadvise`].
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn posix_fadvise64(
-    fd: c_int,
-    offset: off64_t,
-    len: off64_t,
-    advice: c_int,
-) -> c_int {
-    if let Some(result) = simulated_advise(fd, offset, len, advice) {
-        return result;
-    }
-    let real =
-        real!(c"posix_fadvise64" as unsafe extern "C" fn(c_int, off64_t, off64_t, c_int) -> c_int);
-    // SAFETY: forwarded unchanged.
-    unsafe { real(fd, offset, len, advice) }
-}
-
 /// Runs `f` on the socket of the simulation behind `fd`, with its world.
 /// `None` for any other fd, or outside a simulation.
 ///
@@ -449,126 +315,6 @@ pub(super) fn c_result(result: std::io::Result<()>) -> c_int {
     }
 }
 
-/// `setsockopt(2)`. On a simulated socket the option goes to the world, as
-/// compio-net's own option setters do, so code that sets options through
-/// `socket2` on compio's fd works in a simulation.
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn setsockopt(
-    fd: c_int,
-    level: c_int,
-    name: c_int,
-    value: *const c_void,
-    len: socklen_t,
-) -> c_int {
-    let simulated = simulated_socket(fd, |world, h| {
-        if (level, name) == (libc::SOL_SOCKET, libc::SO_ATTACH_REUSEPORT_CBPF) {
-            // SAFETY: the caller passes `len` readable bytes at `value`.
-            let insns = unsafe { read_program(value, len) }?;
-            return world.attach_reuseport_program(h, insns);
-        }
-        let value = if value.is_null() || len == 0 {
-            &[][..]
-        } else {
-            // SAFETY: the caller passes `len` readable bytes at `value`.
-            unsafe { std::slice::from_raw_parts(value.cast::<u8>(), len as usize) }
-        };
-        world.setsockopt(h, level, name, value)
-    });
-    if let Some(result) = simulated {
-        return c_result(result);
-    }
-    let real = real!(
-        c"setsockopt"
-            as unsafe extern "C" fn(c_int, c_int, c_int, *const c_void, socklen_t) -> c_int
-    );
-    // SAFETY: forwarded unchanged.
-    unsafe { real(fd, level, name, value, len) }
-}
-
-/// The instructions of the `struct sock_fprog` at `value`, as
-/// `SO_ATTACH_REUSEPORT_CBPF` takes it.
-///
-/// # Safety
-///
-/// `value` must be valid for `len` bytes of reads, and the program's filter
-/// pointer for its length of instructions, as for the kernel.
-unsafe fn read_program(
-    value: *const c_void,
-    len: socklen_t,
-) -> std::io::Result<Vec<crate::world::bpf::Insn>> {
-    let fault = || std::io::Error::from_raw_os_error(libc::EFAULT);
-    if (len as usize) < size_of::<libc::sock_fprog>() {
-        return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
-    }
-    if value.is_null() {
-        return Err(fault());
-    }
-    // SAFETY: `value` holds a `sock_fprog`, which may be unaligned.
-    let program = unsafe { value.cast::<libc::sock_fprog>().read_unaligned() };
-    let count = usize::from(program.len);
-    if count > 0 && program.filter.is_null() {
-        return Err(fault());
-    }
-    Ok((0..count)
-        .map(|i| {
-            // SAFETY: the filter holds `count` instructions.
-            let f = unsafe { program.filter.add(i).read_unaligned() };
-            crate::world::bpf::Insn {
-                code: f.code,
-                jt: f.jt,
-                jf: f.jf,
-                k: f.k,
-            }
-        })
-        .collect())
-}
-
-/// `getsockopt(2)`. On a simulated socket the world answers; see
-/// [`setsockopt`].
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn getsockopt(
-    fd: c_int,
-    level: c_int,
-    name: c_int,
-    value: *mut c_void,
-    len: *mut socklen_t,
-) -> c_int {
-    let simulated = simulated_socket(fd, |world, h| {
-        if len.is_null() {
-            return Err(std::io::Error::from_raw_os_error(libc::EFAULT));
-        }
-        // SAFETY: the caller passes a valid `len`.
-        let room = unsafe { *len } as usize;
-        let buf = if value.is_null() || room == 0 {
-            &mut [][..]
-        } else {
-            // SAFETY: the caller passes `*len` writable bytes at `value`.
-            unsafe { std::slice::from_raw_parts_mut(value.cast::<u8>(), room) }
-        };
-        let n = world.getsockopt(h, level, name, buf)?;
-        // SAFETY: as above.
-        unsafe { *len = n as socklen_t };
-        Ok(())
-    });
-    if let Some(result) = simulated {
-        return c_result(result);
-    }
-    let real = real!(
-        c"getsockopt"
-            as unsafe extern "C" fn(c_int, c_int, c_int, *mut c_void, *mut socklen_t) -> c_int
-    );
-    // SAFETY: forwarded unchanged.
-    unsafe { real(fd, level, name, value, len) }
-}
-
 /// Writes `addr` to a C `sockaddr` buffer of `*len` bytes, truncated to fit,
 /// and sets `*len` to its full length, as the kernel does.
 ///
@@ -592,50 +338,4 @@ pub(super) unsafe fn write_sockaddr(
         *len = addr.len();
     }
     Ok(())
-}
-
-/// `getsockname(2)`. On a simulated socket the world answers with its local
-/// address; see [`setsockopt`].
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn getsockname(fd: c_int, addr: *mut sockaddr, len: *mut socklen_t) -> c_int {
-    let simulated = simulated_socket(fd, |world, h| {
-        let local = world.local_addr(h)?;
-        // SAFETY: the caller passes valid `addr` and `len`.
-        unsafe { write_sockaddr(&local, addr, len) }
-    });
-    if let Some(result) = simulated {
-        return c_result(result);
-    }
-    let real = real!(
-        c"getsockname" as unsafe extern "C" fn(c_int, *mut sockaddr, *mut socklen_t) -> c_int
-    );
-    // SAFETY: forwarded unchanged.
-    unsafe { real(fd, addr, len) }
-}
-
-/// `getpeername(2)`. On a simulated socket the world answers with its peer's
-/// address, or `ENOTCONN`; see [`setsockopt`].
-///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn getpeername(fd: c_int, addr: *mut sockaddr, len: *mut socklen_t) -> c_int {
-    let simulated = simulated_socket(fd, |world, h| {
-        let peer = world.peer_addr(h)?;
-        // SAFETY: the caller passes valid `addr` and `len`.
-        unsafe { write_sockaddr(&peer, addr, len) }
-    });
-    if let Some(result) = simulated {
-        return c_result(result);
-    }
-    let real = real!(
-        c"getpeername" as unsafe extern "C" fn(c_int, *mut sockaddr, *mut socklen_t) -> c_int
-    );
-    // SAFETY: forwarded unchanged.
-    unsafe { real(fd, addr, len) }
 }

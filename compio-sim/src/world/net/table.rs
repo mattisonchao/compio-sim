@@ -1,0 +1,261 @@
+//! The network's tables: machine addresses, host names, bound ports and
+//! `SO_REUSEPORT` groups.
+
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
+
+use compio::driver::sim::SimHandle;
+
+use super::{Addr, EPHEMERAL_PORTS, HOST_V4, HOST_V6, Kind, Net};
+use crate::world::{Host, errno};
+
+impl Net {
+    /// Gives `host` its addresses: packets to them reach its sockets, and its
+    /// sockets send from them.
+    pub(crate) fn add_machine(&mut self, host: Host, v4: Ipv4Addr, v6: Ipv6Addr) {
+        self.addrs.insert(host, (v4, v6));
+        self.machines.insert(IpAddr::V4(v4), host);
+        self.machines.insert(IpAddr::V6(v6), host);
+    }
+
+    /// Every machine host.
+    pub(crate) fn machine_hosts(&self) -> impl Iterator<Item = Host> + '_ {
+        self.addrs.keys().copied()
+    }
+
+    /// The address `host` sends from to other machines.
+    pub(super) fn host_ip(&self, host: Host, v4: bool) -> IpAddr {
+        match (self.addrs.get(&host), v4) {
+            (Some((ip, _)), true) => IpAddr::V4(*ip),
+            (Some((_, ip)), false) => IpAddr::V6(*ip),
+            (None, true) => IpAddr::V4(HOST_V4),
+            (None, false) => IpAddr::V6(HOST_V6),
+        }
+    }
+
+    /// The host that receives what `from` sends to `addr`: `from` itself for
+    /// loopback and Unix addresses, the machine with that address, or the
+    /// root host for any other address.
+    pub(super) fn route(&self, from: Host, addr: &Addr) -> Host {
+        match addr {
+            Addr::Inet(a) if !a.ip().is_loopback() && !a.ip().is_unspecified() => {
+                self.machines.get(&a.ip()).copied().unwrap_or(Host::ROOT)
+            }
+            _ => from,
+        }
+    }
+
+    /// A hash of the payload of every UDP datagram sent so far, in order,
+    /// lost ones included.
+    pub(crate) fn datagram_digest(&self) -> u64 {
+        self.datagram_digest
+    }
+
+    pub(super) fn digest_datagram(&mut self, data: &[u8]) {
+        // FNV-1a over the bytes, then the length, so that a split payload
+        // hashes differently.
+        let mut h = self.datagram_digest ^ 0xcbf2_9ce4_8422_2325;
+        for &b in data {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h = (h ^ data.len() as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        self.datagram_digest = h;
+    }
+
+    pub(crate) fn add_host(&mut self, name: &str, ip: IpAddr) {
+        self.hosts
+            .entry(name.to_ascii_lowercase())
+            .or_default()
+            .push(ip);
+    }
+
+    pub(crate) fn remove_host(&mut self, name: &str) {
+        self.hosts.remove(&name.to_ascii_lowercase());
+    }
+
+    pub(crate) fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        let host = host.to_ascii_lowercase();
+        if host == "localhost" && !self.hosts.contains_key(&host) {
+            return Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))]);
+        }
+        match self.hosts.get(&host) {
+            Some(ips) => Ok(ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect()),
+            None => Err(io::Error::other(format!(
+                "failed to lookup address information: {host}: Name or service not known"
+            ))),
+        }
+    }
+
+    pub(super) fn ephemeral_port(
+        &mut self,
+        kind: Kind,
+        host: Host,
+        ip: IpAddr,
+        dual: bool,
+    ) -> io::Result<u16> {
+        let span = EPHEMERAL_PORTS.end() - EPHEMERAL_PORTS.start() + 1;
+        for _ in 0..span {
+            let next = self.next_port.entry(host).or_default();
+            let port = EPHEMERAL_PORTS.start() + *next % span;
+            *next = next.wrapping_add(1);
+            let addr = SocketAddr::new(ip, port);
+            if !self.in_use(kind, host, &Addr::Inet(addr), dual)
+                && !(kind == Kind::Stream && self.in_time_wait(host, addr, dual))
+            {
+                return Ok(port);
+            }
+        }
+        Err(errno(libc::EADDRINUSE))
+    }
+
+    /// Whether `addr` clashes with a bound address: the same, or a wildcard
+    /// and a specific address on the same port. A dual-stack `[::]` (`dual`,
+    /// for `addr`) clashes with every IPv4 address on its port too.
+    pub(super) fn in_use(&self, kind: Kind, host: Host, addr: &Addr, dual: bool) -> bool {
+        match addr {
+            Addr::Inet(a) => self.bound.iter().any(|((k, o, b), h)| {
+                let Addr::Inet(b) = b else { return false };
+                *k == kind && *o == host && overlaps(*a, dual, *b, self.dual_stack.contains(h))
+            }),
+            Addr::Unix(_) => self.bound.contains_key(&(kind, host, addr.clone())),
+        }
+    }
+
+    /// Whether a TCP connection of `host` in TIME_WAIT holds an address that
+    /// clashes with `addr`.
+    fn in_time_wait(&self, host: Host, addr: SocketAddr, dual: bool) -> bool {
+        self.time_wait
+            .iter()
+            .any(|t| t.host == host && overlaps(addr, dual, t.addr, t.dual))
+    }
+
+    /// Drops the TIME_WAIT entries that ended by `now`.
+    pub(super) fn expire_time_wait(&mut self, now: Duration) {
+        self.time_wait.retain(|t| t.until > now);
+    }
+
+    /// The host of `conn`, a socket closed first whose connection still
+    /// holds its address, so that the peer's packets to it cross the same
+    /// links as before.
+    pub(super) fn closing_host(&self, conn: SimHandle) -> Option<Host> {
+        self.time_wait
+            .iter()
+            .find(|t| t.conn == conn)
+            .map(|t| t.host)
+    }
+
+    /// `host` lost power: its connections in TIME_WAIT are gone.
+    pub(crate) fn forget_time_wait(&mut self, host: Host) {
+        self.time_wait.retain(|t| t.host != host);
+    }
+
+    /// The socket of `kind` bound to receive at `addr`.
+    pub(super) fn lookup(&self, kind: Kind, host: Host, addr: &Addr) -> Option<SimHandle> {
+        if let Some(h) = self.bound.get(&(kind, host, addr.clone())) {
+            return Some(*h);
+        }
+        let Addr::Inet(a) = addr else { return None };
+        let any = if a.is_ipv4() {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+        };
+        let v6_any = Addr::Inet(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), a.port()));
+        self.bound
+            .get(&(kind, host, Addr::Inet(SocketAddr::new(any, a.port()))))
+            .copied()
+            // A dual-stack `[::]` takes IPv4 traffic its port has no IPv4
+            // socket for.
+            .or_else(|| {
+                self.bound
+                    .get(&(kind, host, v6_any))
+                    .copied()
+                    .filter(|h| a.is_ipv4() && self.dual_stack.contains(h))
+            })
+    }
+
+    pub(super) fn unbind(&mut self, kind: Kind, host: Host, addr: &Addr, h: SimHandle) {
+        self.dual_stack.remove(&h);
+        self.picked_port.remove(&h);
+        let key = (kind, host, addr.clone());
+        let listener = (host, addr.clone());
+        if let Some(primary) = self.primary_of(&key, h) {
+            let mut group = self.group(primary);
+            self.reuse.remove(&primary);
+            let program = self.programs.remove(&primary);
+            // As in Linux, the group's last socket takes the leaving one's
+            // place, so the program's indexes of the others stay.
+            let at = group.iter().position(|m| *m == h).expect("in its group");
+            group.swap_remove(at);
+            match group.first().copied() {
+                Some(next) => {
+                    self.bound.insert(key, next);
+                    if group.len() > 1 {
+                        self.reuse.insert(next, group[1..].to_vec());
+                    }
+                    if let Some(program) = program {
+                        self.programs.insert(next, program);
+                    }
+                    if self.listeners.get(&listener) == Some(&h) {
+                        self.listeners.insert(listener.clone(), next);
+                    }
+                }
+                None => {
+                    self.bound.remove(&key);
+                }
+            }
+        }
+        if self.listeners.get(&listener) == Some(&h) {
+            self.listeners.remove(&listener);
+        }
+    }
+
+    /// The bound socket of the group `h` belongs to at `key`: `h` itself, or
+    /// the socket whose address it shares.
+    pub(super) fn primary_of(&self, key: &(Kind, Host, Addr), h: SimHandle) -> Option<SimHandle> {
+        let primary = *self.bound.get(key)?;
+        (primary == h || self.reuse.get(&primary).is_some_and(|m| m.contains(&h)))
+            .then_some(primary)
+    }
+
+    /// The socket a datagram or connection for the group of `primary` goes
+    /// to, by its program run on `packet`: `None` without a program or when
+    /// it returns an index past the end of `candidates`.
+    pub(super) fn steer(
+        &self,
+        primary: SimHandle,
+        candidates: &[SimHandle],
+        packet: &[u8],
+    ) -> Option<SimHandle> {
+        let index = self.programs.get(&primary)?.run(packet);
+        candidates.get(usize::try_from(index).ok()?).copied()
+    }
+
+    /// Whether `h` shares the address of another socket.
+    pub(super) fn is_member(&self, h: SimHandle) -> bool {
+        self.reuse.values().any(|members| members.contains(&h))
+    }
+
+    /// `primary` and the sockets that share its address.
+    pub(super) fn group(&self, primary: SimHandle) -> Vec<SimHandle> {
+        let mut group = vec![primary];
+        group.extend(self.reuse.get(&primary).into_iter().flatten().copied());
+        group
+    }
+}
+
+/// Whether addresses `a` and `b` clash on one host: the same port, and the
+/// same address or a wildcard and a specific address of its family. A
+/// dual-stack `[::]` (`a_dual`, `b_dual`) clashes with every IPv4 address on
+/// its port too.
+pub(super) fn overlaps(a: SocketAddr, a_dual: bool, b: SocketAddr, b_dual: bool) -> bool {
+    let clash = if b.is_ipv4() == a.is_ipv4() {
+        b.ip() == a.ip() || b.ip().is_unspecified() || a.ip().is_unspecified()
+    } else if a.is_ipv4() {
+        b_dual
+    } else {
+        a_dual
+    };
+    b.port() == a.port() && clash
+}

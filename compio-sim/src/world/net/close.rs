@@ -1,0 +1,207 @@
+//! Shutting down and closing sockets, and the TIME_WAIT that follows.
+
+use std::io;
+use std::net::Shutdown;
+
+use compio::driver::sim::SimHandle;
+
+use super::connect::clear_connect_timeout;
+use super::options::clear_keepalive;
+use super::packet::{transmit, transmit_from};
+use super::{Addr, FIN_WAIT_TIMEOUT, Kind, Packet, Socket, SocketState, TimeWait};
+use crate::world::{Host, Object, State, errno};
+
+pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Result<()> {
+    let socket = st.socket_mut(h)?;
+    let SocketState::Stream(stream) = &mut socket.state else {
+        return Err(errno(libc::ENOTCONN));
+    };
+    if matches!(how, Shutdown::Read | Shutdown::Both) {
+        stream.read_shut = true;
+        if let Some(w) = stream.reader.take() {
+            w.wake();
+        }
+    }
+    if matches!(how, Shutdown::Write | Shutdown::Both) && !stream.write_shut {
+        stream.write_shut = true;
+        stream.fin_first = !stream.eof;
+        if let Some(peer) = stream.peer {
+            transmit(
+                st,
+                h,
+                Packet::Fin {
+                    to: peer,
+                    closed: false,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Drop a socket without telling anyone, as on a power loss: its address is
+/// free again and its peers keep a half-open connection until they time out.
+/// Connections waiting to be accepted vanish too.
+pub(crate) fn forget(st: &mut State, h: SimHandle, socket: Socket) {
+    clear_connect_timeout(st, h);
+    clear_keepalive(st, h);
+    if let Some(local) = &socket.local {
+        st.net.unbind(socket.kind, socket.host, local, h);
+    }
+    st.net.programs.remove(&h);
+    if let SocketState::Listening { queue, .. } = socket.state {
+        for (conn, _) in queue {
+            st.remove_object(conn);
+        }
+    }
+}
+
+pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
+    clear_connect_timeout(st, h);
+    clear_keepalive(st, h);
+    let unix = socket.is_unix();
+    // `SO_LINGER` with a zero timeout aborts: a RST, and no TIME_WAIT.
+    let abort = socket.lingers_zero();
+    let mut socket = socket;
+    release_local(st, h, &mut socket);
+    st.net.programs.remove(&h);
+    match socket.state {
+        SocketState::Listening { queue, .. } => {
+            // Connections nobody accepted are reset.
+            for (conn, _) in queue {
+                if let Some(Object::Socket(s)) = st.remove_object(conn) {
+                    close_stream(st, socket.host, unix, s.state, true);
+                }
+            }
+        }
+        state @ SocketState::Stream(_) => close_stream(st, socket.host, unix, state, abort),
+        _ => {}
+    }
+}
+
+/// Socket `h` is closing: its address goes, or stays held in TIME_WAIT,
+/// as Linux decides at `close(2)`. Done once: the socket keeps no local
+/// address after.
+fn release_local(st: &mut State, h: SimHandle, socket: &mut Socket) {
+    if socket.local.is_none() {
+        return;
+    }
+    // `SO_LINGER` with a zero timeout aborts: no TIME_WAIT.
+    if !socket.lingers_zero() {
+        enter_time_wait(st, h, socket);
+    }
+    if let Some(local) = socket.local.take() {
+        st.net.unbind(socket.kind, socket.host, &local, h);
+    }
+}
+
+/// The program closed the last fd of socket `h`: release its address now,
+/// before `close(2)` returns, as Linux does. The world's close, which the
+/// driver reports when it next runs, does the rest: FIN or RST, and the
+/// connections waiting to be accepted.
+pub(crate) fn release_on_close(st: &mut State, h: SimHandle) {
+    if !matches!(st.objects.get(&h), Some(Object::Socket(_))) {
+        return;
+    }
+    let Some(Object::Socket(mut socket)) = st.objects.remove(&h) else {
+        return;
+    };
+    release_local(st, h, &mut socket);
+    st.objects.insert(h, Object::Socket(socket));
+}
+
+/// Socket `h` is closing: when it closes a TCP connection first, with a FIN
+/// rather than a RST, its address stays held: in FIN_WAIT until the peer's
+/// FIN arrives ([`peer_fin_after_close`]), then in TIME_WAIT for the
+/// configured time. A FIN that arrived before the close starts TIME_WAIT
+/// now.
+fn enter_time_wait(st: &mut State, h: SimHandle, socket: &Socket) {
+    let Some(duration) = st.config.time_wait else {
+        return;
+    };
+    let (Some(Addr::Inet(addr)), SocketState::Stream(stream)) = (&socket.local, &socket.state)
+    else {
+        return;
+    };
+    let first = if stream.write_shut {
+        stream.fin_first
+    } else {
+        !stream.eof
+    };
+    // Unread data turns the close into a RST.
+    let fin = stream.inbox.is_empty() && !stream.reset && !stream.timed_out;
+    if socket.kind != Kind::Stream || stream.peer.is_none() || !first || !fin {
+        return;
+    }
+    st.net.expire_time_wait(st.now);
+    st.net.time_wait.push(TimeWait {
+        host: socket.host,
+        addr: *addr,
+        dual: st.net.dual_stack.contains(&h),
+        reuse_addr: socket.reuse_addr(),
+        reuse_port: socket.reuse_port(),
+        conn: h,
+        fin_received: stream.eof,
+        until: st.now
+            + if stream.eof {
+                duration
+            } else {
+                FIN_WAIT_TIMEOUT
+            },
+    });
+}
+
+/// The peer's FIN reached `conn`, a socket that closed first: its
+/// connection leaves FIN_WAIT for TIME_WAIT, which starts now.
+pub(super) fn peer_fin_after_close(st: &mut State, conn: SimHandle) {
+    let (now, duration) = (st.now, st.config.time_wait);
+    if let Some(t) = st
+        .net
+        .time_wait
+        .iter_mut()
+        .find(|t| t.conn == conn && !t.fin_received && t.until > now)
+        && let Some(duration) = duration
+    {
+        t.fin_received = true;
+        t.until = now + duration;
+    }
+}
+
+/// What reached a socket after it closed first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Late {
+    Reset,
+    Data,
+}
+
+/// A RST or data reached `conn`, a socket that closed first. As in Linux,
+/// a RST ends its connection in FIN_WAIT or TIME_WAIT (`tcp_rfc1337` is off
+/// by default), and data ends it in FIN_WAIT, where nothing more can be
+/// read: its address is free.
+pub(super) fn abort_after_close(st: &mut State, conn: SimHandle, late: Late) {
+    st.net
+        .time_wait
+        .retain(|t| t.conn != conn || (t.fin_received && late == Late::Data));
+}
+
+fn close_stream(st: &mut State, src: Host, unix: bool, state: SocketState, force_reset: bool) {
+    let SocketState::Stream(stream) = state else {
+        return;
+    };
+    let Some(peer) = stream.peer else { return };
+    // Closing with unread data resets the connection, as Linux does.
+    if force_reset || !stream.inbox.is_empty() {
+        transmit_from(st, src, unix, stream.last_arrival, Packet::Rst { to: peer });
+    } else {
+        transmit_from(
+            st,
+            src,
+            unix,
+            stream.last_arrival,
+            Packet::Fin {
+                to: peer,
+                closed: true,
+            },
+        );
+    }
+}

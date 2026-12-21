@@ -83,7 +83,7 @@ style_lints := "-D clippy::undocumented_unsafe_blocks -D clippy::wildcard_import
 # ...and on library code only, where tests may unwrap.
 style_lib_lints := "-D clippy::unwrap_used -D clippy::missing_panics_doc -D clippy::must_use_candidate -D clippy::return_self_not_must_use"
 
-# Check the style rules tools can check: clippy's style lints on both backends, style/audit.sh, and the nightly rustfmt options when a nightly toolchain is installed.
+# Check the style rules tools can check: clippy's style lints on both backends, style/audit.sh, style/file-size.sh, and the nightly rustfmt options when a nightly toolchain is installed.
 style:
     CLIPPY_CONF_DIR=style cargo clippy --workspace --all-targets -- {{style_lints}}
     CLIPPY_CONF_DIR=style cargo clippy --workspace --lib -- {{style_lints}} {{style_lib_lints}}
@@ -93,6 +93,7 @@ style:
         RUSTFLAGS="--cfg compio_sim" CLIPPY_CONF_DIR=style cargo clippy --workspace --lib -- {{style_lints}} {{style_lib_lints}}; \
     fi
     style/audit.sh
+    style/file-size.sh
     @if command -v rustup >/dev/null && rustup toolchain list | grep -q nightly; then \
         cargo +nightly fmt --all --check -- --config-path style/rustfmt.toml; \
     else echo "style: install a nightly toolchain with rustup to check the nightly-only rustfmt options"; fi

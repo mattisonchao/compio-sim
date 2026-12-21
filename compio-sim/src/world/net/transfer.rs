@@ -1,0 +1,260 @@
+//! Sending and receiving on a socket.
+
+use std::io::{self, IoSlice};
+use std::net::SocketAddr;
+use std::task::Poll;
+use std::time::Duration;
+
+use compio::driver::op::{RecvFlags, ReturnFlags};
+use compio::driver::sim::{OpCx, RecvMeta, SimHandle};
+use socket2::SockAddr;
+
+use super::arrive::{named_by, read_by_peer, stream_mut};
+use super::bind::{autobind, source_ip};
+use super::packet::transmit;
+use super::socket::recv_control;
+use super::{Addr, Packet, SocketState};
+use crate::Stream as RandomStream;
+use crate::world::{State, errno};
+
+pub(crate) fn send(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+    bufs: &[IoSlice<'_>],
+    control: &[u8],
+    addr: Option<&SockAddr>,
+) -> Poll<io::Result<usize>> {
+    let mut limit = usize::MAX;
+    let len: usize = bufs.iter().map(|b| b.len()).sum();
+    let socket = st.socket(h)?;
+    if let SocketState::Stream(stream) = &socket.state
+        && !(stream.write_shut || stream.reset || (socket.is_unix() && stream.peer_closed))
+        && let Some(peer) = stream.peer
+        && len > 0
+    {
+        // The bytes fit while this socket's send buffer and the peer's
+        // receive buffer have room. Like TCP, a write does not trickle into
+        // a nearly full pair: it waits until the peer has read enough to
+        // free half of it, or all the write needs.
+        let rcvbuf = st.socket(peer).map_or_else(
+            |_| socket.buffer(libc::SO_RCVBUF),
+            |p| p.buffer(libc::SO_RCVBUF),
+        );
+        let capacity = socket.buffer(libc::SO_SNDBUF) + rcvbuf;
+        let room = capacity.saturating_sub(stream.unread);
+        if room < len.min(capacity / 2).max(1) {
+            if let Some(s) = stream_mut(st, h) {
+                s.writer = Some(cx.waker().clone());
+            }
+            return Poll::Pending;
+        }
+        limit = room;
+    }
+    // Copy only what is sent: a large write may be offered many times.
+    let mut data = Vec::with_capacity(len.min(limit));
+    for buf in bufs {
+        let take = buf.len().min(limit - data.len());
+        data.extend_from_slice(&buf[..take]);
+    }
+    Poll::Ready(send_now(st, h, data, control, addr))
+}
+
+fn send_now(
+    st: &mut State,
+    h: SimHandle,
+    data: Vec<u8>,
+    control: &[u8],
+    addr: Option<&SockAddr>,
+) -> io::Result<usize> {
+    let socket = st.socket(h)?;
+    let unix = socket.is_unix();
+    match &socket.state {
+        SocketState::Dgram(_) => {
+            let dest = match addr {
+                Some(a) => Addr::from_sock(a)?,
+                None => socket
+                    .peer
+                    .clone()
+                    .ok_or_else(|| errno(libc::EDESTADDRREQ))?,
+            };
+            autobind(st, h, Some(&dest))?;
+            let socket = st.socket(h)?;
+            let tos = socket.send_tos(control);
+            let to_host = st.net.route(socket.host, &dest);
+            let from = match (&socket.local, &dest) {
+                (local, Addr::Inet(d)) => {
+                    let port = match local {
+                        Some(Addr::Inet(l)) => l.port(),
+                        _ => 0,
+                    };
+                    let ip = source_ip(&st.net, socket.host, local.as_ref(), d);
+                    Addr::Inet(SocketAddr::new(ip, port))
+                }
+                (local, Addr::Unix(_)) => local.clone().unwrap_or(Addr::Unix(None)),
+            };
+            // A rebound NAT sends what leaves the machine from its own address.
+            let from = match from {
+                Addr::Inet(a) if to_host != socket.host => {
+                    Addr::Inet(st.net.nat_out.get(&(socket.host, a)).copied().unwrap_or(a))
+                }
+                other => other,
+            };
+            let len = data.len();
+            transmit(
+                st,
+                h,
+                Packet::Datagram {
+                    sender: h,
+                    from,
+                    to: dest,
+                    to_host,
+                    data,
+                    tos,
+                },
+            );
+            Ok(len)
+        }
+        SocketState::Stream(stream) => {
+            if stream.write_shut || stream.reset || (unix && stream.peer_closed) {
+                return Err(errno(libc::EPIPE));
+            }
+            let Some(peer) = stream.peer else {
+                return Err(errno(libc::ENOTCONN));
+            };
+            let len = data.len();
+            let before = match stream_mut(st, h) {
+                Some(s) => {
+                    s.unread += len;
+                    s.last_arrival
+                }
+                None => Duration::ZERO,
+            };
+            // TCP accepts the first write after the peer closed; the closed
+            // peer answers it with a RST, which fails the writes after.
+            transmit(
+                st,
+                h,
+                Packet::Data {
+                    from: h,
+                    to: peer,
+                    data,
+                },
+            );
+            // The packet's one-way trip, and its ACK's back, if it is on its way:
+            // a packet held by a partition leaves the arrival time as it was.
+            let now = st.now;
+            if let Some(s) = stream_mut(st, h) {
+                let moving = s.last_arrival != before && s.last_arrival > now;
+                let rtt = moving.then(|| (s.last_arrival - now) * 2);
+                s.counters.sent(len, rtt);
+            }
+            Ok(len)
+        }
+        _ => Err(errno(libc::ENOTCONN)),
+    }
+}
+
+pub(crate) fn recv(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+    bufs: &mut [&mut [u8]],
+    control: &mut [u8],
+    flags: RecvFlags,
+) -> Poll<io::Result<RecvMeta>> {
+    // A stream read returns some of what has arrived, as segments come in:
+    // how much is drawn from the seed.
+    let ready = match &st.socket(h)?.state {
+        SocketState::Stream(stream) => {
+            let room: usize = bufs.iter().map(|b| b.len()).sum();
+            stream
+                .inbox
+                .len()
+                .min(room)
+                .min(st.config.max_read_chunk.max(1))
+        }
+        _ => 0,
+    };
+    let limit = match ready {
+        0 | 1 => ready,
+        n => 1 + st.shared.below(RandomStream::Net, n as u64) as usize,
+    };
+    let socket = st.socket_mut(h)?;
+    let family = socket.family;
+    let peek = flags.contains(RecvFlags::PEEK);
+    let options = &socket.options;
+    match &mut socket.state {
+        SocketState::Stream(stream) => {
+            if !stream.inbox.is_empty() {
+                let mut n = 0;
+                'fill: for buf in bufs.iter_mut() {
+                    for b in buf.iter_mut() {
+                        if n == limit {
+                            break 'fill;
+                        }
+                        *b = stream.inbox[n];
+                        n += 1;
+                    }
+                }
+                if !peek {
+                    stream.inbox.drain(..n);
+                    let peer = stream.peer;
+                    read_by_peer(st, peer, n);
+                }
+                return Poll::Ready(Ok(RecvMeta::new(n)));
+            }
+            if stream.reset && !stream.reset_reported {
+                stream.reset_reported = true;
+                let code = if stream.timed_out {
+                    libc::ETIMEDOUT
+                } else {
+                    libc::ECONNRESET
+                };
+                return Poll::Ready(Err(errno(code)));
+            }
+            if stream.eof || stream.read_shut || stream.reset {
+                return Poll::Ready(Ok(RecvMeta::new(0)));
+            }
+            stream.reader = Some(cx.waker().clone());
+            Poll::Pending
+        }
+        SocketState::Dgram(dgram) => {
+            if let Some(e) = dgram.error.take() {
+                return Poll::Ready(Err(errno(e)));
+            }
+            let Some(received) = (if peek {
+                dgram.inbox.front().cloned()
+            } else {
+                dgram.inbox.pop_front()
+            }) else {
+                dgram.reader = Some(cx.waker().clone());
+                return Poll::Pending;
+            };
+            let data = &received.data;
+            let mut n = 0;
+            for buf in bufs.iter_mut() {
+                let take = (data.len() - n).min(buf.len());
+                buf[..take].copy_from_slice(&data[n..n + take]);
+                n += take;
+            }
+            let mut flags = ReturnFlags::empty();
+            if n < data.len() {
+                flags |= ReturnFlags::TRUNC;
+            }
+            let (control_len, truncated) = recv_control(options, &received, control);
+            if truncated {
+                flags |= ReturnFlags::CTRUNC;
+            }
+            Poll::Ready(Ok(RecvMeta {
+                len: n,
+                addr: Some(named_by(family, &received.from)),
+                control_len,
+                flags,
+            }))
+        }
+        SocketState::Connecting { .. } | SocketState::Idle | SocketState::Listening { .. } => {
+            Poll::Ready(Err(errno(libc::ENOTCONN)))
+        }
+    }
+}

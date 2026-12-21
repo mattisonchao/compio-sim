@@ -1,0 +1,348 @@
+//! Delivering a packet that arrives at its destination.
+
+use std::net::{IpAddr, SocketAddr};
+use std::task::Waker;
+use std::time::Duration;
+
+use compio::driver::sim::{OpId, SimHandle};
+use socket2::SockAddr;
+
+use super::close::{Late, abort_after_close, peer_fin_after_close};
+use super::connect::clear_connect_timeout;
+use super::options::{arm_keepalive, clear_keepalive, heard};
+use super::packet::{flow_hash, is_unix, transmit_from};
+use super::{Addr, Kind, Packet, Received, Socket, SocketState, Stream};
+use crate::Stream as RandomStream;
+use crate::world::tcp_info::Counters;
+use crate::world::{Object, State, errno};
+
+/// The receiver of `sender`'s bytes read (or dropped) `n` of them: they
+/// leave the sender's buffers, and a write waiting for room may go on.
+pub(super) fn read_by_peer(st: &mut State, sender: Option<SimHandle>, n: usize) {
+    if let Some(s) = sender.and_then(|h| stream_mut(st, h)) {
+        s.unread = s.unread.saturating_sub(n);
+        wake_writer(s);
+    }
+}
+
+pub(super) fn wake_writer(s: &mut Stream) {
+    if let Some(w) = s.writer.take() {
+        w.wake();
+    }
+}
+
+pub(super) fn stream_mut(st: &mut State, h: SimHandle) -> Option<&mut Stream> {
+    match st.objects.get_mut(&h) {
+        Some(Object::Socket(Socket {
+            state: SocketState::Stream(s),
+            ..
+        })) => Some(s),
+        _ => None,
+    }
+}
+
+/// A packet reaches its destination.
+pub(crate) fn arrive(st: &mut State, packet: Packet) {
+    match packet {
+        Packet::Syn {
+            client,
+            from,
+            to,
+            to_host,
+        } => {
+            let listener = st
+                .net
+                .listeners
+                .get(&(to_host, to.clone()))
+                .copied()
+                .or_else(|| match &to {
+                    Addr::Inet(_) => st.net.lookup(Kind::Stream, to_host, &to),
+                    Addr::Unix(_) => None,
+                });
+            // A `SO_REUSEPORT` group spreads connections over its listening
+            // sockets: by its program, run on the SYN's (empty) payload, or
+            // at random.
+            let listener = listener.and_then(|l| {
+                let ready: Vec<_> = st
+                    .net
+                    .group(l)
+                    .into_iter()
+                    .filter(|c| {
+                        matches!(
+                            st.socket(*c),
+                            Ok(Socket {
+                                state: SocketState::Listening { .. },
+                                ..
+                            })
+                        )
+                    })
+                    .collect();
+                if let Some(steered) = st.net.steer(l, &ready, &[]) {
+                    return Some(steered);
+                }
+                match ready.len() {
+                    0 => None,
+                    1 => Some(ready[0]),
+                    n => Some(ready[st.shared.below(RandomStream::Net, n as u64) as usize]),
+                }
+            });
+            let result = match listener {
+                Some(l) => {
+                    let local = match (&to, st.socket(l).ok().and_then(|s| s.local.clone())) {
+                        (Addr::Inet(dialed), _) => Addr::Inet(*dialed),
+                        (Addr::Unix(_), local) => local.unwrap_or(Addr::Unix(None)),
+                    };
+                    let server = Socket {
+                        host: to_host,
+                        family: st.socket(l).map(|s| s.family).unwrap_or(libc::AF_INET),
+                        kind: Kind::Stream,
+                        protocol: st.socket(l).map(|s| s.protocol).unwrap_or(0),
+                        local: Some(local),
+                        peer: Some(from.clone()),
+                        // An accepted socket takes the listener's options,
+                        // buffer sizes included.
+                        options: st.socket(l).map(|s| s.options.clone()).unwrap_or_default(),
+                        state: SocketState::Stream(Stream {
+                            peer: Some(client),
+                            last_arrival: st.now,
+                            last_heard: st.now,
+                            counters: Counters::new(st.now),
+                            ..Default::default()
+                        }),
+                    };
+                    let conn = st.new_handle(Object::Socket(server));
+                    st.inherit_owner(conn, l);
+                    arm_keepalive(st, conn);
+                    if let Ok(Socket {
+                        state: SocketState::Listening { queue, waker, .. },
+                        ..
+                    }) = st.socket_mut(l)
+                    {
+                        queue.push_back((conn, from));
+                        if let Some(w) = waker.take() {
+                            w.wake();
+                        }
+                    }
+                    Ok(conn)
+                }
+                None => Err(errno(libc::ECONNREFUSED)),
+            };
+            let server = result.as_ref().ok().copied();
+            let unix = matches!(to, Addr::Unix(_));
+            let at = transmit_from(
+                st,
+                to_host,
+                unix,
+                Duration::ZERO,
+                Packet::SynAck { client, result },
+            );
+            // What the server sends goes out after its SYN-ACK.
+            if let Some(server) = server
+                && let Some(s) = stream_mut(st, server)
+            {
+                s.last_arrival = at;
+            }
+        }
+        Packet::SynAck { client, result } => match st.socket_mut(client) {
+            Ok(
+                socket @ Socket {
+                    state: SocketState::Connecting { result: None, .. },
+                    ..
+                },
+            ) => {
+                let SocketState::Connecting { waker, .. } = std::mem::replace(
+                    &mut socket.state,
+                    SocketState::Connecting {
+                        op: OpId::new(0),
+                        waker: Waker::noop().clone(),
+                        result: None,
+                    },
+                ) else {
+                    unreachable!()
+                };
+                match result {
+                    Ok(server) => {
+                        socket.state = SocketState::Stream(Stream {
+                            peer: Some(server),
+                            connect_pending: true,
+                            ..Default::default()
+                        });
+                    }
+                    Err(e) => {
+                        socket.state = SocketState::Connecting {
+                            op: OpId::new(0),
+                            waker: Waker::noop().clone(),
+                            result: Some(e),
+                        };
+                    }
+                }
+                waker.wake();
+                clear_connect_timeout(st, client);
+                heard(st, client);
+                // Established now, when the SYN-ACK arrives.
+                let now = st.now;
+                if let Some(s) = stream_mut(st, client) {
+                    s.counters = Counters::new(now);
+                }
+                arm_keepalive(st, client);
+            }
+            _ => {
+                // The client gave up or closed: reset the server side.
+                if let Ok(server) = result {
+                    let unix = is_unix(st, server);
+                    let host = st.socket(server).map_or(st.host, |s| s.host);
+                    transmit_from(st, host, unix, Duration::ZERO, Packet::Rst { to: server });
+                }
+            }
+        },
+        Packet::Data { from, to, data } => {
+            match st.objects.get_mut(&to) {
+                Some(Object::Socket(Socket {
+                    state: SocketState::Stream(s),
+                    ..
+                })) => {
+                    if s.reset {
+                        return;
+                    }
+                    let len = data.len();
+                    s.counters.received(len);
+                    s.inbox.extend(data);
+                    if let Some(w) = s.reader.take() {
+                        w.wake();
+                    }
+                    // The receiver hears its peer, and its ACK tells the sender
+                    // it is alive.
+                    heard(st, to);
+                    heard(st, from);
+                    if let Some(sender) = stream_mut(st, from) {
+                        sender.counters.acked(len);
+                    }
+                }
+                Some(Object::Socket(Socket {
+                    state: SocketState::Connecting { .. },
+                    ..
+                })) => {
+                    // Data that overtook the handshake is lost; its bytes
+                    // leave the sender's buffers.
+                    read_by_peer(st, Some(from), data.len());
+                }
+                _ => {
+                    // The receiver is gone: answer with a RST.
+                    abort_after_close(st, to, Late::Data);
+                    let unix = is_unix(st, from);
+                    let host = st.socket(from).map_or(st.host, |s| s.host);
+                    transmit_from(st, host, unix, Duration::ZERO, Packet::Rst { to: from });
+                }
+            }
+        }
+        Packet::Fin { to, closed } => {
+            if let Some(s) = stream_mut(st, to) {
+                s.eof = true;
+                s.peer_closed |= closed;
+                if let Some(w) = s.reader.take() {
+                    w.wake();
+                }
+            } else {
+                peer_fin_after_close(st, to);
+            }
+            heard(st, to);
+            // After the peer's FIN, keep-alive has nothing left to watch.
+            clear_keepalive(st, to);
+        }
+        Packet::Rst { to } => {
+            if let Some(s) = stream_mut(st, to) {
+                s.reset = true;
+                s.peer_closed = true;
+                if let Some(w) = s.reader.take() {
+                    w.wake();
+                }
+                wake_writer(s);
+            } else {
+                abort_after_close(st, to, Late::Reset);
+            }
+            clear_keepalive(st, to);
+        }
+        Packet::Datagram {
+            sender,
+            from,
+            to,
+            to_host,
+            data,
+            tos,
+        } => {
+            // A NAT that was rebound passes datagrams to its address on to
+            // the socket behind it, and none to the addresses it left or,
+            // from other hosts, to the socket's own.
+            let (to_host, to) = match &to {
+                Addr::Inet(a) => {
+                    if let Some((host, inner)) = st.net.nat_in.get(a).copied() {
+                        (host, Addr::Inet(inner))
+                    } else if st.net.nat_gone.contains(a)
+                        || (st.net.nat_out.contains_key(&(to_host, *a))
+                            && st.socket(sender).map(|s| s.host).ok() != Some(to_host))
+                    {
+                        return;
+                    } else {
+                        (to_host, to)
+                    }
+                }
+                Addr::Unix(_) => (to_host, to),
+            };
+            let Some(receiver) = st.net.lookup(Kind::Dgram, to_host, &to) else {
+                // Port unreachable: only a connected sender hears about it.
+                if let Ok(Socket {
+                    peer: Some(peer),
+                    state: SocketState::Dgram(d),
+                    ..
+                }) = st.socket_mut(sender)
+                    && *peer == to
+                {
+                    d.error = Some(libc::ECONNREFUSED);
+                    if let Some(w) = d.reader.take() {
+                        w.wake();
+                    }
+                }
+                return;
+            };
+            // A `SO_REUSEPORT` group sends a datagram where its program,
+            // run on the payload, says, or else keeps each sender on one
+            // socket, as Linux hashes the flow.
+            let group = st.net.group(receiver);
+            let receiver = st
+                .net
+                .steer(receiver, &group, &data)
+                .unwrap_or_else(|| group[(flow_hash(&from) % group.len() as u64) as usize]);
+            if let Ok(Socket {
+                peer,
+                state: SocketState::Dgram(d),
+                ..
+            }) = st.socket_mut(receiver)
+            {
+                // A connected socket only takes datagrams from its peer.
+                if peer.as_ref().is_some_and(|p| *p != from) {
+                    return;
+                }
+                d.inbox.push_back(Received {
+                    data,
+                    from,
+                    to,
+                    tos,
+                });
+                if let Some(w) = d.reader.take() {
+                    w.wake();
+                }
+            }
+        }
+    }
+}
+
+/// `addr` as a socket of `family` names it: an IPv6 socket names an IPv4
+/// address by its IPv4-mapped IPv6 address, as a dual-stack socket does.
+pub(super) fn named_by(family: i32, addr: &Addr) -> SockAddr {
+    match addr {
+        Addr::Inet(SocketAddr::V4(a)) if family == libc::AF_INET6 => SockAddr::from(
+            SocketAddr::new(IpAddr::V6(a.ip().to_ipv6_mapped()), a.port()),
+        ),
+        _ => addr.to_sock(),
+    }
+}

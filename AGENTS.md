@@ -30,7 +30,7 @@ Prefer the recipes to raw cargo commands, so that local runs and CI use the same
 
 ## Style
 
-We follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) on top of rustfmt and clippy, with the API conventions in [style/api.md](style/api.md). `just style` checks what tools can check: clippy's style lints on both backends, the accessor names and module files (`style/audit.sh`) and, with a nightly toolchain, the import granularity in `style/rustfmt.toml`. It runs as part of `just check`.
+We follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) on top of rustfmt and clippy, with the API conventions in [style/api.md](style/api.md). `just style` checks what tools can check: clippy's style lints on both backends, the accessor names and module files (`style/audit.sh`), file sizes and test placement (`style/file-size.sh`) and, with a nightly toolchain, the import granularity in `style/rustfmt.toml`. It runs as part of `just check`.
 
 The rules in brief:
 - **Imports:** one module per `use` line, with no `::` inside `{}`. No glob imports, except `use super::*` in a test module and `use Enum::*` inside a function about that enum.
@@ -39,6 +39,11 @@ The rules in brief:
 - **APIs:** borrow (`&str`, `&[T]`, `Option<&T>`) rather than clone to please the borrow checker. Use an enum instead of a `bool` parameter whose meaning is unclear at the call site. Implement standard traits (`Default`, `From`, `FromStr`, `Display`) instead of methods that look like them. Mark error types and results that must be used `#[must_use]`, and public enums and options structs that may grow `#[non_exhaustive]`.
 - **Names:** `new`, `try_new` and `from_*` constructors; `foo`, `foo_mut`, `set_foo`, `take_foo` and `with_foo` accessors, never `get_foo`; extension traits end in `Ext`; no abbreviations a newcomer wouldn't know. [style/api.md](style/api.md) has the full rules for getters, setters, builders and fields.
 - **Module files:** `lib.rs` and `mod.rs` hold declarations only: docs, `mod` and `pub use` lines, public trait definitions and type aliases. Code lives in files named after the type or the part of the module it implements ([style/api.md](style/api.md#module-files)).
+- **File size:** `style/file-size.sh` checks these rules in every crate's `src/` and `tests/`:
+  - A code file has at most 500 lines and a test file at most 800, counted with `wc -l`, docs and comments included. A test file is a `tests.rs` or any file under a `tests/` directory.
+  - A module over the limit is split into one submodule per responsibility (`world/net/bind.rs`, `world/net/connect.rs`), never into numbered parts.
+  - The unit tests of `bar.rs` live in `bar/tests.rs`, declared with `#[cfg(test)] mod tests;`. A code file has no inline test module and no `#[test]`.
+  - A split keeps each item as private as it can be (`pub(super)` or `pub(in crate::...)` before `pub(crate)`) and keeps public paths with `pub use`.
 - **Code:** write out the type for `.into()`, `.parse()` and long iterator chains. Prefer `if let` and `let else` to a check followed by `unwrap`. No `Iterator::for_each`. Write a macro only when a function can't do the job.
 
 compio-sim's exceptions, where the simulator needs them:

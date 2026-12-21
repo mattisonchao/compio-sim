@@ -1,0 +1,98 @@
+//! Paths: making them absolute and resolving their symlinks.
+
+use std::ffi::{CStr, OsStr};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+
+use super::{Fs, Kind, MAX_SYMLINKS};
+use crate::world::errno;
+
+pub(super) fn cpath(path: &CStr) -> &Path {
+    Path::new(OsStr::from_bytes(path.to_bytes()))
+}
+
+/// Join `path` to `base` and resolve `.` and `..` lexically.
+pub(super) fn absolute(base: &Path, path: &Path) -> PathBuf {
+    let mut out = PathBuf::from("/");
+    for c in base.join(path).components() {
+        match c {
+            Component::RootDir | Component::Prefix(_) | Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(n) => out.push(n),
+        }
+    }
+    out
+}
+
+pub(super) fn parent(path: &Path) -> PathBuf {
+    path.parent().unwrap_or(Path::new("/")).to_path_buf()
+}
+
+impl Fs {
+    /// Resolve symlinks in every component but the last, and in the last too
+    /// when `follow`. Returns the path of the entry, which may not exist.
+    pub(super) fn resolve(&self, path: &Path, follow: bool) -> io::Result<PathBuf> {
+        let mut pending: Vec<PathBuf> = vec![path.to_path_buf()];
+        let mut hops = 0;
+        'restart: while let Some(path) = pending.pop() {
+            let mut cur = PathBuf::from("/");
+            let comps: Vec<_> = path.components().skip(1).collect();
+            for (i, c) in comps.iter().enumerate() {
+                let last = i + 1 == comps.len();
+                cur.push(c);
+                let Some(ino) = self.entries.get(&cur) else {
+                    if last {
+                        return Ok(cur);
+                    }
+                    return Err(errno(libc::ENOENT));
+                };
+                let inode = &self.inodes[ino];
+                match inode.kind {
+                    Kind::Symlink if !last || follow => {
+                        hops += 1;
+                        if hops > MAX_SYMLINKS {
+                            return Err(errno(libc::ELOOP));
+                        }
+                        let mut next = absolute(&parent(&cur), &inode.target);
+                        for rest in &comps[i + 1..] {
+                            next.push(rest);
+                        }
+                        pending.push(next);
+                        continue 'restart;
+                    }
+                    Kind::Dir | Kind::Symlink => {}
+                    _ if last => {}
+                    _ => return Err(errno(libc::ENOTDIR)),
+                }
+            }
+            return Ok(cur);
+        }
+        unreachable!("resolve always returns from inside the loop")
+    }
+
+    pub(super) fn lookup(&self, path: &Path) -> Option<u64> {
+        self.entries.get(path).copied()
+    }
+
+    /// The parent of a resolved path must be an existing directory.
+    pub(super) fn check_parent(&self, path: &Path) -> io::Result<()> {
+        match self.lookup(&parent(path)).map(|ino| self.inodes[&ino].kind) {
+            Some(Kind::Dir) => Ok(()),
+            Some(_) => Err(errno(libc::ENOTDIR)),
+            None => Err(errno(libc::ENOENT)),
+        }
+    }
+
+    /// The absolute path an op names, for the op trace and filters.
+    pub(crate) fn op_path(base: &Path, path: &CStr) -> PathBuf {
+        absolute(base, cpath(path))
+    }
+
+    pub(crate) fn exists(&self, path: &Path) -> bool {
+        self.resolve(&absolute(Path::new("/"), path), true)
+            .is_ok_and(|p| self.lookup(&p).is_some())
+    }
+}

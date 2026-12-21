@@ -10,6 +10,7 @@ use socket2::SockAddr;
 use super::close::{Late, abort_after_close, peer_fin_after_close};
 use super::connect::clear_connect_timeout;
 use super::log::{self, Reason};
+use super::multicast::{deliver, is_many};
 use super::options::{arm_keepalive, clear_keepalive, heard};
 use super::packet::{flow_hash, is_unix, transmit_from};
 use super::{Addr, Kind, Packet, Received, Socket, SocketState, Stream};
@@ -267,6 +268,14 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             data,
             tos,
         } => {
+            // A multicast group or a broadcast address: every socket on the
+            // host that takes it gets a copy.
+            if let Addr::Inet(a) = &to
+                && is_many(a.ip())
+            {
+                deliver(st, to_host, &from, *a, &data, tos);
+                return;
+            }
             // A NAT that was rebound passes datagrams to its address on to
             // the socket behind it, and none to the addresses it left or,
             // from other hosts, to the socket's own.

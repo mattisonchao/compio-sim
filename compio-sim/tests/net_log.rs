@@ -76,6 +76,64 @@ async fn exchange() {
     net::heal_all();
 }
 
+/// A datagram to a multicast group with two members on machines `a` and
+/// `b`, and one to a port of the group no socket is bound to.
+async fn multicast() {
+    let group = std::net::Ipv4Addr::new(239, 1, 2, 3);
+    let dc = machine::add_datacenter();
+    for name in ["a", "b"] {
+        let m = machine::add(name, dc);
+        process::spawn_on(m, "member", move || async move {
+            let udp = UdpSocket::bind("0.0.0.0:5000").await.unwrap();
+            socket2::SockRef::from(&udp)
+                .join_multicast_v4(&group, &std::net::Ipv4Addr::UNSPECIFIED)
+                .unwrap();
+            let BufResult(res, _) = udp.recv_from(Vec::with_capacity(8)).await;
+            res.unwrap();
+        });
+    }
+    sleep(Duration::from_millis(1)).await;
+    let udp = UdpSocket::bind("0.0.0.0:5000").await.unwrap();
+    socket2::SockRef::from(&udp)
+        .join_multicast_v4(&group, &std::net::Ipv4Addr::UNSPECIFIED)
+        .unwrap();
+    // Every member machine, the sender's too, gets a copy of what goes to
+    // port 5001, and finds no socket bound there.
+    udp.send_to(b"all".to_vec(), (group, 5000)).await.unwrap();
+    udp.send_to(b"none".to_vec(), (group, 5001)).await.unwrap();
+    sleep(Duration::from_millis(100)).await;
+}
+
+/// The log shows each copy of a multicast datagram, to each member's
+/// machine, and the copies nobody takes.
+#[test]
+fn the_log_shows_each_multicast_copy() {
+    let out = run_child(&[(CHILD, "multicast"), ("COMPIO_SIM_NET_LOG", "1")]);
+    assert!(out.status.success(), "the child failed: {out:?}");
+    let lines = log_lines(&out);
+    let count = |needles: &[&str]| {
+        lines
+            .iter()
+            .filter(|l| needles.iter().all(|n| l.contains(n)))
+            .count()
+    };
+    for to in ["-> a ", "-> b "] {
+        assert_eq!(
+            count(&[" send ", "239.1.2.3:5000", to]),
+            1,
+            "{}",
+            lines.join("\n")
+        );
+        assert_eq!(count(&[" deliver ", "239.1.2.3:5000", to]), 1);
+    }
+    assert_eq!(
+        count(&["239.1.2.3:5001", "(no receiver)"]),
+        3,
+        "{}",
+        lines.join("\n")
+    );
+}
+
 /// What a child run does, as [`CHILD`] says: print the digest of a run, or
 /// run a test that fails after the exchange.
 #[test]
@@ -85,6 +143,10 @@ fn child() {
             let mut sim = Builder::new().seed(3).build().unwrap();
             sim.block_on(exchange()).unwrap();
             println!("digest {:x} {:?}", sim.trace().digest(), sim.elapsed());
+        }
+        Ok("multicast") => {
+            let mut sim = Builder::new().seed(3).build().unwrap();
+            sim.block_on(multicast()).unwrap();
         }
         Ok("fail") => compio_sim::runner::run("net_log_failing", || async {
             exchange().await;

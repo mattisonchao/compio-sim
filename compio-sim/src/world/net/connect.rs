@@ -9,6 +9,7 @@ use compio::driver::sim::{OpCx, OpId, SimHandle};
 use socket2::SockAddr;
 
 use super::bind::{autobind, bind_to_route};
+use super::multicast::is_broadcast;
 use super::packet::transmit;
 use super::waiters::{self, Waiters};
 use super::{Addr, Kind, Packet, Socket, SocketState};
@@ -80,10 +81,19 @@ pub(crate) fn connect(
     }
     socket.check_family(addr)?;
     let dest = Addr::from_sock(addr)?;
+    let broadcast_denied = matches!(&dest, Addr::Inet(d) if is_broadcast(d.ip()))
+        && st
+            .socket(h)?
+            .int_option((libc::SOL_SOCKET, libc::SO_BROADCAST))
+            == 0;
     let socket = st.socket_mut(h)?;
     match &mut socket.state {
         SocketState::Dgram(_) => {
-            // A datagram connect only sets the default peer.
+            // A datagram connect only sets the default peer. As on Linux, a
+            // broadcast peer needs `SO_BROADCAST`.
+            if broadcast_denied {
+                return Poll::Ready(Err(errno(libc::EACCES)));
+            }
             autobind(st, h, Some(&dest))?;
             bind_to_route(st, h, &dest)?;
             st.socket_mut(h)?.peer = Some(dest);

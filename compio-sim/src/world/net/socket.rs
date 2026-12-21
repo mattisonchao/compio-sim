@@ -261,6 +261,9 @@ impl Socket {
                 ttl @ 1..=255 => ttl.to_ne_bytes().to_vec(),
                 _ => return Err(errno(libc::EINVAL)),
             },
+            (libc::IPPROTO_IP | libc::IPPROTO_IPV6, _) if is_multicast_option(level, name) => {
+                multicast_option(level, name, value)?.to_ne_bytes().to_vec()
+            }
             _ => value.to_vec(),
         };
         self.options.insert((level, name), value);
@@ -360,6 +363,8 @@ fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
         (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL) => int(1),
         (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP) => int(1),
         (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP) => int(1),
+        (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS) => int(1),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_ALL) => int(1),
         (
             libc::SOL_SOCKET,
             libc::SO_REUSEADDR | libc::SO_REUSEPORT | libc::SO_KEEPALIVE | libc::SO_BROADCAST,
@@ -457,4 +462,36 @@ pub(super) fn recv_control(
         }
     }
     cmsg::write(control, &messages)
+}
+
+/// Whether `name` at `level` is a multicast TTL (hop limit) or loop option
+/// that [`is_switch`] does not cover.
+fn is_multicast_option(level: i32, name: i32) -> bool {
+    matches!(
+        (level, name),
+        (
+            libc::IPPROTO_IP,
+            libc::IP_MULTICAST_TTL | libc::IP_MULTICAST_ALL
+        ) | (
+            libc::IPPROTO_IPV6,
+            libc::IPV6_MULTICAST_HOPS | libc::IPV6_MULTICAST_LOOP
+        )
+    )
+}
+
+/// The value Linux keeps for a multicast TTL (hop limit) or loop option: a
+/// TTL of -1 is the default, 1, and one past 255 is `EINVAL`, as is an
+/// IPv6 loop other than 0 or 1.
+fn multicast_option(level: i32, name: i32, value: &[u8]) -> io::Result<i32> {
+    let v = option_int(level, value)?;
+    match (level, name) {
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL)
+        | (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS) => match v {
+            -1 => Ok(1),
+            0..=255 => Ok(v),
+            _ => Err(errno(libc::EINVAL)),
+        },
+        (libc::IPPROTO_IPV6, _) if !(0..=1).contains(&v) => Err(errno(libc::EINVAL)),
+        _ => Ok(i32::from(v != 0)),
+    }
 }

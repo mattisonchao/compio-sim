@@ -41,6 +41,7 @@ impl Socket {
             protocol,
             local: None,
             stale_name: None,
+            routed: false,
             addr_locked: false,
             peer: None,
             options: BTreeMap::new(),
@@ -93,10 +94,15 @@ impl Socket {
         let mapped = addr
             .as_socket_ipv6()
             .is_some_and(|a| a.ip().to_ipv4_mapped().is_some());
+        // Bound to an IPv6 address of its own, an IPv6 socket has no IPv4 side.
+        let v6_bound = !self.routed
+            && matches!(&self.local, Some(Addr::Inet(SocketAddr::V6(a))) if !a.ip().is_unspecified());
         match self.family {
             libc::AF_INET if addr.is_ipv6() => Err(errno(libc::EAFNOSUPPORT)),
             libc::AF_INET6
-                if mapped && self.int_option((libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)) != 0 =>
+                if (mapped || addr.is_ipv4())
+                    && (v6_bound
+                        || self.int_option((libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)) != 0) =>
             {
                 Err(errno(libc::ENETUNREACH))
             }
@@ -121,6 +127,7 @@ impl Socket {
         buf: &mut [u8],
         now: Duration,
     ) -> io::Result<usize> {
+        self.check_level(level, libc::EOPNOTSUPP)?;
         let int = |v: i32| v.to_ne_bytes().to_vec();
         let value = match (level, name) {
             (libc::IPPROTO_TCP, libc::TCP_INFO) => self.tcp_info(now)?,
@@ -220,6 +227,7 @@ impl Socket {
     }
 
     pub(crate) fn setsockopt(&mut self, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
+        self.check_level(level, libc::ENOPROTOOPT)?;
         if (level, name) == (libc::SOL_UDP, libc::UDP_GRO)
             || (level, name) == (libc::SOL_UDP, libc::UDP_SEGMENT)
         {

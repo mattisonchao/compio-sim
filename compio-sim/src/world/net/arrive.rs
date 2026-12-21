@@ -100,6 +100,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         protocol: st.socket(l).map(|s| s.protocol).unwrap_or(0),
                         local: Some(local),
                         stale_name: None,
+                        routed: false,
                         addr_locked: false,
                         peer: Some(from.clone()),
                         // An accepted socket takes the listener's options,

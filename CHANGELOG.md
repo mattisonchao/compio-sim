@@ -16,6 +16,10 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   `getsockname` still reports them; a reset connection fails `getpeername`
   and `shutdown` with `ENOTCONN`; a shut-down listener keeps a port the
   program chose (#147).
+- `bind` and `connect` check an address's family and length, an IPv6
+  socket's reach to IPv4 and back, and a stream's state before the
+  address, in Linux's order; a failed UDP connect leaves the port bound,
+  and IPv6 options on an IPv4 socket fail (#148).
 
 ### Changed
 

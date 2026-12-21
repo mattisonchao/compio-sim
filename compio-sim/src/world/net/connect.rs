@@ -90,11 +90,51 @@ pub(crate) fn connect(
         socket.peer = None;
         return Poll::Ready(Ok(()));
     }
-    socket.check_family(addr)?;
+    // Linux binds a datagram socket's port before it looks at the address,
+    // so a connect that fails leaves it bound.
+    if matches!(socket.state, SocketState::Dgram(_)) {
+        autobind(st, h, None)?;
+    }
+    let socket = st.socket_mut(h)?;
+    // A stream that listens, connects or is connected answers from its state
+    // before Linux looks at the address; the state arms below don't use it.
+    let busy = socket.kind == Kind::Stream && !matches!(socket.state, SocketState::Idle);
+    if !busy {
+        // To a `sockaddr_in`, an IPv6 stream finds it too short (`EINVAL`),
+        // and an IPv6 datagram socket without an IPv4 side refuses the family.
+        if socket.family == libc::AF_INET6 && addr.is_ipv4() {
+            if socket.kind == Kind::Stream {
+                return Poll::Ready(Err(errno(libc::EINVAL)));
+            }
+            if socket.check_family(addr).is_err() {
+                return Poll::Ready(Err(errno(libc::EAFNOSUPPORT)));
+            }
+        }
+        // An IPv6 socket on an IPv4 address of its own has no IPv6 side.
+        let mapped = addr
+            .as_socket_ipv6()
+            .is_some_and(|a| a.ip().to_ipv4_mapped().is_some());
+        if socket.family == libc::AF_INET6
+            && addr.is_ipv6()
+            && !mapped
+            && !addr
+                .as_socket_ipv6()
+                .is_some_and(|a| a.ip().is_unspecified())
+            && matches!(&socket.local, Some(Addr::Inet(SocketAddr::V4(a))) if !a.ip().is_unspecified())
+        {
+            return Poll::Ready(Err(errno(libc::EAFNOSUPPORT)));
+        }
+        socket.check_family(addr)?;
+    }
     // A socket on an IPv4 address of its own takes `::` as IPv4 loopback.
     let v4_local = matches!(&socket.local, Some(Addr::Inet(SocketAddr::V4(_))));
+    let named = if busy {
+        Addr::from_sock(addr).unwrap_or(Addr::Unix(None))
+    } else {
+        Addr::from_sock(addr)?
+    };
     // As on Linux, the unspecified address means this host, over loopback.
-    let dest = match Addr::from_sock(addr)? {
+    let dest = match named {
         Addr::Inet(a) if a.ip().is_unspecified() => {
             let ip = match a {
                 SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),

@@ -63,8 +63,9 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
     let mapped = addr
         .as_socket_ipv6()
         .is_some_and(|a| a.ip().to_ipv4_mapped().is_some());
-    let addr = Addr::from_sock(addr)?;
     let socket = st.socket(h)?;
+    check_bind_family(socket.family, addr)?;
+    let addr = Addr::from_sock(addr)?;
     if socket.local.is_some() {
         return Err(errno(libc::EINVAL));
     }
@@ -211,6 +212,7 @@ pub(super) fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io:
         // keeps the first.
         st.net.connect_bound.insert(h, (host, local));
         st.net.bound.entry((kind, host, addr.clone())).or_insert(h);
+        st.socket_mut(h)?.routed = true;
     } else {
         st.net.bound.insert((kind, host, addr.clone()), h);
     }
@@ -250,6 +252,7 @@ pub(super) fn bind_to_route(st: &mut State, h: SimHandle, dest: &Addr) -> io::Re
     st.net.dual_stack.remove(&h);
     st.socket_mut(h)?.local = Some(new.2.clone());
     st.net.bound.insert(new, h);
+    st.socket_mut(h)?.routed = true;
     Ok(())
 }
 
@@ -278,6 +281,7 @@ pub(super) fn forget_route(st: &mut State, h: SimHandle) {
         if let Ok(socket) = st.socket_mut(h) {
             socket.local = None;
             socket.stale_name = Some(name);
+            socket.routed = false;
         }
         return;
     }
@@ -289,6 +293,28 @@ pub(super) fn forget_route(st: &mut State, h: SimHandle) {
     st.net.bound.insert(new.clone(), h);
     if let Ok(socket) = st.socket_mut(h) {
         socket.local = Some(new.2);
+        socket.routed = false;
+    }
+}
+
+/// Whether a socket of `family` may bind `addr`, as Linux checks it: a
+/// socket address of its own family and of at least its size, `EINVAL` for
+/// one too short, and `EAFNOSUPPORT` for another IP family.
+fn check_bind_family(family: i32, addr: &SockAddr) -> io::Result<()> {
+    let (len, other) = (addr.len() as usize, i32::from(addr.family()) != family);
+    let least = match family {
+        libc::AF_INET => size_of::<libc::sockaddr_in>(),
+        libc::AF_INET6 => size_of::<libc::sockaddr_in6>(),
+        // A Unix socket names its family before its length.
+        _ if other => return Err(errno(libc::EINVAL)),
+        _ => return Ok(()),
+    };
+    if len < least {
+        Err(errno(libc::EINVAL))
+    } else if other {
+        Err(errno(libc::EAFNOSUPPORT))
+    } else {
+        Ok(())
     }
 }
 
@@ -311,6 +337,7 @@ pub(super) fn release_port(st: &mut State, h: SimHandle) {
     if let Ok(socket) = st.socket_mut(h) {
         socket.local = None;
         socket.stale_name = Some(old);
+        socket.routed = false;
     }
 }
 

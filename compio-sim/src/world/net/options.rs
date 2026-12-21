@@ -85,6 +85,16 @@ pub(crate) fn set_option(
 }
 
 impl Socket {
+    /// Whether this socket has the option level `level`: an IPv4 socket has
+    /// no IPv6 level, and Linux fails its options with `code` (`ENOPROTOOPT`
+    /// to set them, `EOPNOTSUPP` to get them).
+    pub(super) fn check_level(&self, level: i32, code: i32) -> io::Result<()> {
+        if level == libc::IPPROTO_IPV6 && self.family == libc::AF_INET {
+            return Err(errno(code));
+        }
+        Ok(())
+    }
+
     pub(super) fn int_option(&self, key: (i32, i32)) -> i32 {
         self.options
             .get(&key)

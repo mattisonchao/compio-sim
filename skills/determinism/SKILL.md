@@ -11,6 +11,8 @@ A seed must produce the same run every time. `COMPIO_SIM_CHECK_DETERMINISM=1` ru
 compio-sim: `my_test` is not deterministic with seed 3, at step 41: first run: hand out 48 bytes of entropy; second run: advance time to 12ms
 ```
 
+The check doubles the cost of a sweep. A divergence usually shows on any seed, so a long CI sweep can check a sample: `COMPIO_SIM_CHECK_DETERMINISM_SEEDS=8` (or `Config::check_determinism_seeds(8)`) checks the first 8 seeds and runs the rest once. Replaying one seed with `COMPIO_SIM_SEED` always checks it.
+
 ## What compio-sim controls for you
 
 With `RUSTFLAGS="--cfg compio_sim"` on Linux, compio-sim replaces libc's clock and random functions while a simulation runs on the thread. Outside a simulation they forward to the real libc.

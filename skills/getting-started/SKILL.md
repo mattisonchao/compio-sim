@@ -75,7 +75,9 @@ Every time jump and every random draw is recorded in the run's trace.
 | `COMPIO_SIM_FIRST_SEED=<n>` | Start the seeds at `n` (default 0) |
 | `COMPIO_SIM_SEED=<n>` | Run seed `n` alone |
 | `COMPIO_SIM_CHECK_DETERMINISM=1` | Run each seed twice and fail at the first event where the traces differ |
+| `COMPIO_SIM_CHECK_DETERMINISM_SEEDS=<n>` | With the check on, check only the first `n` seeds and run the rest once (a single `SEED` is always checked) |
 | `COMPIO_SIM_JOBS=<n>` | Run up to `n` seeds of a test at once, `0` for one per CPU (default 1) |
+| `COMPIO_SIM_REPORT=<dir>` | Append each passing sweep's seeds and coverage as a JSON line to `<dir>/<test binary>.jsonl` |
 
 By default a test runs its seeds one after another, so on a machine with few CPUs a long sweep ends with one long test running alone. `COMPIO_SIM_JOBS=0` runs a test's seeds on several threads at once instead; seeds still replay exactly, and a failing sweep still reports the lowest seed that failed. The seeds of all the tests running at once share the limit. Seeds then run in any order and at the same time, so a test that reaches real files or ports by a fixed name (see [escapes](../escapes/SKILL.md)) must name them per seed first.
 
@@ -100,6 +102,18 @@ let config = Config::from_env_with_prefix("MYAPP_SIM");
 let config = config.replay_hint(|seed, test| format!("replay with just sim-replay {seed} {test}"));
 config.run("leader_moves", || async { /* ... */ });
 ```
+
+The fields `config.seeds`, `config.check_determinism` and `config.check_determinism_seeds` show what the environment selected. `Config::run_once(name, body)` runs a body once, under the first of those seeds, and returns its value; a failure prints the same replay line as a sweep.
+
+Settings every test of a project shares go in `Config::configure`, which adjusts each seed's `Builder` before the test's own `Test::configure`, so a test can still override them:
+
+```rust
+let config = Config::from_env_with_prefix("MYAPP_SIM").configure(|builder| {
+    builder.time_limit(Duration::from_secs(600));
+});
+```
+
+`Config::run` and `Config::run_test` return a `Sweep`: the seeds that ran and the coverage report they added up to (each `sometimes!`, `always!` and `buggify!` failpoint, with how often it was reached and true or fired). For a CI summary, `COMPIO_SIM_REPORT=<dir>` (or `Config::report_dir`) appends one JSON line per passing sweep to a file in `<dir>`, without printing anything or turning on the coverage check.
 
 In this repository, `just sim-test 1000` runs 1000 seeds with the determinism check, and `just sim-replay 17 gives_up` replays one seed.
 

@@ -36,10 +36,14 @@ impl Fs {
         let read = access == OFlags::RDONLY || access == OFlags::RDWR;
         let write = access == OFlags::WRONLY || access == OFlags::RDWR;
         let path = absolute(base, cpath(path));
-        let resolved = self.resolve(&path, !flags.contains(OFlags::NOFOLLOW))?;
+        let exclusive = flags.contains(OFlags::CREATE) && flags.contains(OFlags::EXCL);
+        // With O_EXCL, Linux never follows a final symlink: the link itself
+        // is there, dangling or not.
+        let follow = !flags.contains(OFlags::NOFOLLOW) && !exclusive;
+        let resolved = self.resolve(&path, follow)?;
         let ino = match self.lookup(&resolved) {
             Some(ino) => {
-                if flags.contains(OFlags::CREATE) && flags.contains(OFlags::EXCL) {
+                if exclusive {
                     return Err(errno(libc::EEXIST));
                 }
                 let inode = &self.inodes[&ino];

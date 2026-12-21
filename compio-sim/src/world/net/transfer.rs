@@ -85,6 +85,10 @@ fn send_now(
 ) -> io::Result<usize> {
     let socket = st.socket(h)?;
     let unix = socket.is_unix();
+    if let Some(code) = unreported_reset(st, h, unix) {
+        return Err(errno(code));
+    }
+    let socket = st.socket(h)?;
     match &socket.state {
         SocketState::Dgram(_) => {
             let dest = match addr {
@@ -169,6 +173,24 @@ fn send_now(
         }
         _ => Err(errno(libc::ENOTCONN)),
     }
+}
+
+/// The error a reset left on stream `h` that no call has reported yet, which
+/// the next write returns, as the next read would: `ECONNRESET`, or
+/// `ETIMEDOUT` when keep-alive gave up. Writes after it fail with `EPIPE`.
+/// A reset after the peer's FIN (CLOSE_WAIT) leaves `EPIPE` too, as on
+/// Linux, and a Unix stream whose peer is gone always gives `EPIPE`.
+fn unreported_reset(st: &mut State, h: SimHandle, unix: bool) -> Option<i32> {
+    let s = stream_mut(st, h)?;
+    if unix || !s.reset || s.reset_reported || s.eof || s.write_shut {
+        return None;
+    }
+    s.reset_reported = true;
+    Some(if s.timed_out {
+        libc::ETIMEDOUT
+    } else {
+        libc::ECONNRESET
+    })
 }
 
 pub(crate) fn recv(

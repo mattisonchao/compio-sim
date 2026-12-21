@@ -167,8 +167,7 @@ impl Fs {
             if !datasync {
                 inode.durable_mode = inode.mode;
             }
-            let path = file.path.clone();
-            self.sync_dir(&path);
+            self.sync_dir(file.ino);
             return;
         }
         // fdatasync makes the size durable both ways, as reading the data

@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use super::{Change, Dirty, Fs, Inode, Kind, OpenFile, apply};
+use super::namespace::tree_of;
+use super::{Change, Dirty, Fs, Inode, Kind, OpenFile};
 
 impl Fs {
     /// Lose power. `draw` is the seeded random stream.
@@ -32,14 +33,11 @@ impl Fs {
             inode.wake_lock_waiters();
         }
         for change in &kept {
-            apply(&mut self.durable, &change.op);
+            change.op.apply(&mut self.durable);
         }
         // A name whose directory did not reach the disk is lost with it.
-        self.durable = self
-            .reachable(&self.durable)
-            .map(|(path, ino)| (path.clone(), *ino))
-            .collect();
-        self.entries = self.durable.clone();
+        self.entries = self.durable_paths();
+        self.durable = tree_of(&self.entries);
     }
 
     /// Give `len` bytes of `file` from `offset` a latent error: reads that

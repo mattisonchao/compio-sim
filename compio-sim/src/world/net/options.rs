@@ -1,0 +1,244 @@
+//! Socket options that act on the network: BPF programs, `setsockopt` and
+//! TCP keep-alive.
+
+use std::io;
+use std::time::Duration;
+
+use compio::driver::sim::SimHandle;
+
+use super::arrive::{arrive, stream_mut, wake_writer};
+use super::socket::default_option;
+use super::{Packet, Socket, SocketState, Stream};
+use crate::world::{Event, State, bpf, errno};
+
+/// Attaches a classic BPF program to the `SO_REUSEPORT` group of socket `h`
+/// (`SO_ATTACH_REUSEPORT_CBPF`), in place of any it had. It picks the
+/// group's socket for each datagram, run on its payload, and for each
+/// connection, run on the SYN's payload, which is empty: it returns the
+/// socket's index in the group (in bind order, the last socket taking the
+/// place of one that leaves; for TCP, among the listening sockets). An index
+/// past the end falls back to the usual hash. On a socket not yet bound, the
+/// program waits for the bind. `EINVAL` for a program Linux would refuse.
+pub(crate) fn attach_program(
+    st: &mut State,
+    h: SimHandle,
+    insns: Vec<bpf::Insn>,
+) -> io::Result<()> {
+    let program = bpf::Program::new(insns).map_err(|_| errno(libc::EINVAL))?;
+    let owner = group_owner(st, h)?;
+    st.net.programs.insert(owner, program);
+    Ok(())
+}
+
+/// The socket that holds the program of `h`'s group: its bound socket, or
+/// `h` itself before it binds.
+fn group_owner(st: &State, h: SimHandle) -> io::Result<SimHandle> {
+    let socket = st.socket(h)?;
+    if socket.is_unix() {
+        return Err(errno(libc::EINVAL));
+    }
+    Ok(match &socket.local {
+        Some(local) => {
+            let key = (socket.kind, socket.host, local.clone());
+            st.net.primary_of(&key, h).unwrap_or(h)
+        }
+        None => h,
+    })
+}
+
+/// Set an option of socket `h`. A keep-alive option takes effect at once.
+/// `SO_DETACH_REUSEPORT_BPF` removes the group's program (`ENOENT` without
+/// one). A program attaches only through libc's `setsockopt`, whose
+/// argument holds a pointer; see [`attach_program`].
+pub(crate) fn set_option(
+    st: &mut State,
+    h: SimHandle,
+    level: i32,
+    name: i32,
+    value: &[u8],
+) -> io::Result<()> {
+    match (level, name) {
+        (libc::SOL_SOCKET, libc::SO_DETACH_REUSEPORT_BPF) => {
+            let owner = group_owner(st, h)?;
+            return match st.net.programs.remove(&owner) {
+                Some(_) => Ok(()),
+                None => Err(errno(libc::ENOENT)),
+            };
+        }
+        (libc::SOL_SOCKET, libc::SO_ATTACH_REUSEPORT_CBPF | libc::SO_ATTACH_REUSEPORT_EBPF) => {
+            return Err(errno(libc::EINVAL));
+        }
+        _ => {}
+    }
+    st.socket_mut(h)?.setsockopt(level, name, value)?;
+    if matches!(
+        (level, name),
+        (libc::SOL_SOCKET, libc::SO_KEEPALIVE)
+            | (
+                libc::IPPROTO_TCP,
+                libc::TCP_KEEPIDLE | libc::TCP_KEEPINTVL | libc::TCP_KEEPCNT
+            )
+    ) {
+        arm_keepalive(st, h);
+    }
+    Ok(())
+}
+
+impl Socket {
+    pub(super) fn int_option(&self, key: (i32, i32)) -> i32 {
+        self.options
+            .get(&key)
+            .cloned()
+            .or_else(|| default_option(key))
+            .and_then(|v| {
+                v.get(..4)
+                    .map(|v| i32::from_ne_bytes(v.try_into().expect("four bytes")))
+            })
+            .unwrap_or(0)
+    }
+
+    /// The idle time, probe interval and probe count of keep-alive, if it is
+    /// on.
+    fn keepalive(&self) -> Option<(Duration, Duration, u32)> {
+        if self.is_unix() || self.int_option((libc::SOL_SOCKET, libc::SO_KEEPALIVE)) == 0 {
+            return None;
+        }
+        let secs = |name| Duration::from_secs(self.int_option((libc::IPPROTO_TCP, name)) as u64);
+        Some((
+            secs(libc::TCP_KEEPIDLE),
+            secs(libc::TCP_KEEPINTVL),
+            self.int_option((libc::IPPROTO_TCP, libc::TCP_KEEPCNT)) as u32,
+        ))
+    }
+
+    /// The keep-alive settings of a connection that may still probe its peer.
+    fn probing(&self) -> Option<(Duration, Duration, u32)> {
+        match &self.state {
+            SocketState::Stream(s) if s.peer.is_some() && !s.reset && !s.eof => self.keepalive(),
+            _ => None,
+        }
+    }
+}
+
+/// (Re)schedule the keep-alive of socket `h`: its next probe is due once the
+/// peer has been silent for the idle time, or one interval after an
+/// unanswered probe. Without keep-alive, nothing is scheduled.
+pub(super) fn arm_keepalive(st: &mut State, h: SimHandle) {
+    clear_keepalive(st, h);
+    let Ok(socket) = st.socket(h) else { return };
+    let Some((idle, interval, _)) = socket.probing() else {
+        return;
+    };
+    let SocketState::Stream(s) = &socket.state else {
+        return;
+    };
+    let at = if s.probes == 0 {
+        s.last_heard + idle
+    } else {
+        st.now + interval
+    };
+    let key = st.schedule(at, Event::KeepAlive(h));
+    st.net.keepalives.insert(h, key);
+}
+
+pub(super) fn clear_keepalive(st: &mut State, h: SimHandle) {
+    if let Some(key) = st.net.keepalives.remove(&h) {
+        st.events.remove(&key);
+    }
+}
+
+/// The peer of `h` was heard from: keep-alive starts counting again.
+pub(super) fn heard(st: &mut State, h: SimHandle) {
+    let now = st.now;
+    if let Some(s) = stream_mut(st, h) {
+        s.last_heard = now;
+        s.probes = 0;
+    }
+}
+
+/// What became of a keep-alive probe.
+enum Probe {
+    /// The peer acknowledged it.
+    Answered,
+    /// The peer's machine has no such connection and reset it.
+    Reset,
+    /// It went unanswered: the link is cut or the peer's machine is off.
+    Lost,
+}
+
+/// Send a keep-alive probe from `h` to its peer. Probes carry no data, so a
+/// lost one is not retransmitted: the next probe follows an interval later.
+fn probe(st: &State, h: SimHandle) -> Probe {
+    let Ok(socket) = st.socket(h) else {
+        return Probe::Lost;
+    };
+    let SocketState::Stream(Stream {
+        peer: Some(peer), ..
+    }) = &socket.state
+    else {
+        return Probe::Lost;
+    };
+    let src = socket.host;
+    let dst = match (st.socket(*peer), &socket.peer) {
+        (Ok(p), _) => p.host,
+        (Err(_), Some(addr)) => st.net.route(src, addr),
+        (Err(_), None) => src,
+    };
+    let faults = &st.net.faults;
+    if src != dst
+        && (faults.blocked.contains(&(src, dst))
+            || faults.blocked.contains(&(dst, src))
+            || st.net.down.contains(&dst))
+    {
+        return Probe::Lost;
+    }
+    match st.socket(*peer) {
+        Ok(Socket {
+            state: SocketState::Stream(Stream {
+                peer: Some(back), ..
+            }),
+            ..
+        }) if *back == h => Probe::Answered,
+        _ => Probe::Reset,
+    }
+}
+
+/// The keep-alive event of socket `h` is due: probe the peer if it has been
+/// silent long enough, and give up on it after the configured number of
+/// unanswered probes, failing the connection with `ETIMEDOUT`.
+pub(crate) fn keepalive_due(st: &mut State, h: SimHandle) {
+    st.net.keepalives.remove(&h);
+    let Some((idle, _, count)) = st.socket(h).ok().and_then(Socket::probing) else {
+        return;
+    };
+    let now = st.now;
+    let Some(s) = stream_mut(st, h) else { return };
+    if s.probes == 0 && now < s.last_heard + idle {
+        // Heard from the peer since this was scheduled.
+        arm_keepalive(st, h);
+        return;
+    }
+    if s.probes >= count {
+        s.reset = true;
+        s.timed_out = true;
+        s.peer_closed = true;
+        if let Some(w) = s.reader.take() {
+            w.wake();
+        }
+        wake_writer(s);
+        return;
+    }
+    match probe(st, h) {
+        Probe::Answered => heard(st, h),
+        Probe::Reset => {
+            arrive(st, Packet::Rst { to: h });
+            return;
+        }
+        Probe::Lost => {
+            if let Some(s) = stream_mut(st, h) {
+                s.probes += 1;
+            }
+        }
+    }
+    arm_keepalive(st, h);
+}

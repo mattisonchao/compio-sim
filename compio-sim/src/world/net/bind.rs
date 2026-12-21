@@ -1,0 +1,165 @@
+//! Binding a socket to an address, chosen or picked by the system.
+
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use compio::driver::sim::SimHandle;
+use socket2::SockAddr;
+
+use super::table::overlaps;
+use super::{Addr, Kind, Net, Socket, SocketState};
+use crate::world::{Host, Object, State, errno};
+
+/// Whether a connection holds the TCP address `addr` of `host` against
+/// socket `h`: an open connection (accepted, or connected), or one in
+/// TIME_WAIT. As in Linux, `SO_REUSEADDR` on both sockets lets `h` bind over
+/// it, and so does `SO_REUSEPORT` on both. Listeners and other bound
+/// sockets are [`Net::in_use`]'s.
+fn held(st: &State, h: SimHandle, host: Host, addr: SocketAddr, dual: bool) -> io::Result<bool> {
+    let socket = st.socket(h)?;
+    let (reuse_addr, reuse_port) = (socket.reuse_addr(), socket.reuse_port());
+    let shares = |holder_addr: bool, holder_port: bool| {
+        (reuse_addr && holder_addr) || (reuse_port && holder_port)
+    };
+    let open = st.objects.iter().any(|(other, object)| {
+        let Object::Socket(s) = object else {
+            return false;
+        };
+        let (Some(Addr::Inet(local)), SocketState::Stream(stream)) = (&s.local, &s.state) else {
+            return false;
+        };
+        // A reset or timed-out connection has let its port go.
+        *other != h
+            && s.host == host
+            && s.kind == Kind::Stream
+            && !stream.reset
+            && !stream.timed_out
+            && overlaps(addr, dual, *local, st.net.dual_stack.contains(other))
+            && !shares(s.reuse_addr(), s.reuse_port())
+    });
+    Ok(open
+        || st.net.time_wait.iter().any(|t| {
+            t.host == host
+                && t.until > st.now
+                && overlaps(addr, dual, t.addr, t.dual)
+                && !shares(t.reuse_addr, t.reuse_port)
+        }))
+}
+
+/// The source address peers see for a socket of `host` bound to `local` (or
+/// not bound) sending to `dest`.
+pub(super) fn source_ip(net: &Net, host: Host, local: Option<&Addr>, dest: &SocketAddr) -> IpAddr {
+    match local {
+        Some(Addr::Inet(a)) if !a.ip().is_unspecified() => a.ip(),
+        _ => match (dest.ip().is_loopback(), dest.is_ipv4()) {
+            (true, true) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            (true, false) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            (false, v4) => net.host_ip(host, v4),
+        },
+    }
+}
+
+pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
+    let mapped = addr
+        .as_socket_ipv6()
+        .is_some_and(|a| a.ip().to_ipv4_mapped().is_some());
+    let addr = Addr::from_sock(addr)?;
+    let socket = st.socket(h)?;
+    if socket.local.is_some() {
+        return Err(errno(libc::EINVAL));
+    }
+    // An IPv6-only socket has no IPv4 side to bind an IPv4-mapped address
+    // to.
+    if mapped
+        && socket.family == libc::AF_INET6
+        && socket.int_option((libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)) != 0
+    {
+        return Err(errno(libc::EINVAL));
+    }
+    let (kind, host) = (socket.kind, socket.host);
+    let addr = match addr {
+        Addr::Inet(mut a) => {
+            // A machine binds only its own addresses; the root host is lenient.
+            if host != Host::ROOT && st.net.route(host, &Addr::Inet(a)) != host {
+                return Err(errno(libc::EADDRNOTAVAIL));
+            }
+            let dual = a.ip().is_unspecified() && a.is_ipv6() && st.socket(h)?.dual_stack();
+            st.net.expire_time_wait(st.now);
+            if kind == Kind::Stream && a.port() != 0 && held(st, h, host, a, dual)? {
+                return Err(errno(libc::EADDRINUSE));
+            }
+            if a.port() == 0 {
+                a.set_port(st.net.ephemeral_port(kind, host, a.ip(), dual)?);
+                st.net.picked_port.insert(h);
+            } else if st.net.in_use(kind, host, &Addr::Inet(a), dual) {
+                // With `SO_REUSEPORT` on both, the address is shared.
+                let primary = st.net.bound.get(&(kind, host, Addr::Inet(a))).copied();
+                match primary {
+                    Some(p)
+                        if st.socket(h)?.reuse_port()
+                            && st.socket(p).is_ok_and(Socket::reuse_port) =>
+                    {
+                        st.net.reuse.entry(p).or_default().push(h);
+                        // A program attached before the bind becomes the
+                        // group's, as one attached after it would.
+                        if let Some(program) = st.net.programs.remove(&h) {
+                            st.net.programs.insert(p, program);
+                        }
+                        if dual {
+                            st.net.dual_stack.insert(h);
+                        }
+                        st.socket_mut(h)?.local = Some(Addr::Inet(a));
+                        return Ok(());
+                    }
+                    _ => return Err(errno(libc::EADDRINUSE)),
+                }
+            }
+            if dual {
+                st.net.dual_stack.insert(h);
+            }
+            Addr::Inet(a)
+        }
+        Addr::Unix(Some(path)) => {
+            // A Unix socket lives in the file system; an existing path, even
+            // a stale socket file, is in use.
+            let now = st.now;
+            st.fs().make_socket_node(&path, now)?;
+            Addr::Unix(Some(path))
+        }
+        Addr::Unix(None) => Addr::Unix(None),
+    };
+    st.net.bound.insert((kind, host, addr.clone()), h);
+    st.socket_mut(h)?.local = Some(addr);
+    Ok(())
+}
+
+pub(super) fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io::Result<()> {
+    let socket = st.socket(h)?;
+    if socket.local.is_some() {
+        return Ok(());
+    }
+    if socket.is_unix() {
+        st.socket_mut(h)?.local = Some(Addr::Unix(None));
+        return Ok(());
+    }
+    let (kind, host) = (socket.kind, socket.host);
+    let ip = match dest {
+        // A connected stream reports the address its peers see.
+        Some(Addr::Inet(d)) if kind == Kind::Stream => source_ip(&st.net, host, None, d),
+        _ => match socket.family {
+            libc::AF_INET6 => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            _ => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        },
+    };
+    let dual = ip.is_unspecified() && ip.is_ipv6() && socket.dual_stack();
+    st.net.expire_time_wait(st.now);
+    let port = st.net.ephemeral_port(kind, host, ip, dual)?;
+    st.net.picked_port.insert(h);
+    if dual {
+        st.net.dual_stack.insert(h);
+    }
+    let addr = Addr::Inet(SocketAddr::new(ip, port));
+    st.net.bound.insert((kind, host, addr.clone()), h);
+    st.socket_mut(h)?.local = Some(addr);
+    Ok(())
+}

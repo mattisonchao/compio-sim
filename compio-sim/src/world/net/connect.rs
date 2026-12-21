@@ -1,0 +1,257 @@
+//! Listening, accepting and connecting, and cancelling a waiting accept or
+//! connect.
+
+use std::collections::VecDeque;
+use std::io;
+use std::task::{Poll, Waker};
+
+use compio::driver::sim::{OpCx, OpId, SimHandle};
+use socket2::SockAddr;
+
+use super::bind::autobind;
+use super::packet::transmit;
+use super::{Addr, Kind, Packet, Socket, SocketState};
+use crate::Stream as RandomStream;
+use crate::world::{Event, Object, State, errno};
+
+pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
+    let socket = st.socket(h)?;
+    if socket.kind != Kind::Stream {
+        return Err(errno(libc::EOPNOTSUPP));
+    }
+    if matches!(socket.state, SocketState::Listening { .. }) {
+        return Ok(());
+    }
+    autobind(st, h, None)?;
+    let socket = st.socket_mut(h)?;
+    let local = socket.local.clone().expect("bound");
+    let host = socket.host;
+    socket.state = SocketState::Listening {
+        queue: VecDeque::new(),
+        waker: None,
+        accept: None,
+    };
+    if !st.net.is_member(h) {
+        st.net.listeners.insert((host, local), h);
+    }
+    Ok(())
+}
+
+pub(crate) fn accept(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+) -> Poll<io::Result<(SimHandle, SockAddr)>> {
+    let socket = st.socket_mut(h)?;
+    let SocketState::Listening {
+        queue,
+        waker,
+        accept,
+    } = &mut socket.state
+    else {
+        return Poll::Ready(Err(errno(libc::EINVAL)));
+    };
+    match queue.pop_front() {
+        Some((conn, from)) => {
+            *accept = None;
+            let name = st.socket(h)?.name(&from);
+            Poll::Ready(Ok((conn, name)))
+        }
+        None => {
+            *waker = Some(cx.waker().clone());
+            *accept = Some(cx.id());
+            Poll::Pending
+        }
+    }
+}
+
+pub(crate) fn connect(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+    addr: &SockAddr,
+) -> Poll<io::Result<()>> {
+    let dest = Addr::from_sock(addr)?;
+    let socket = st.socket_mut(h)?;
+    match &mut socket.state {
+        SocketState::Dgram(_) => {
+            // A datagram connect only sets the default peer.
+            autobind(st, h, Some(&dest))?;
+            st.socket_mut(h)?.peer = Some(dest);
+            Poll::Ready(Ok(()))
+        }
+        SocketState::Connecting { op, waker, result } => match result.take() {
+            // Only a failure is left here; success turns the socket into a stream.
+            Some(err) => {
+                socket.state = SocketState::Idle;
+                Poll::Ready(Err(err))
+            }
+            None => {
+                *op = cx.id();
+                *waker = cx.waker().clone();
+                Poll::Pending
+            }
+        },
+        SocketState::Stream(stream) if stream.connect_pending => {
+            stream.connect_pending = false;
+            Poll::Ready(Ok(()))
+        }
+        SocketState::Stream(_) => Poll::Ready(Err(errno(libc::EISCONN))),
+        SocketState::Listening { .. } => Poll::Ready(Err(errno(libc::EINVAL))),
+        SocketState::Idle => {
+            if socket.is_unix() {
+                let Addr::Unix(Some(path)) = &dest else {
+                    return Poll::Ready(Err(errno(libc::EINVAL)));
+                };
+                // Missing path: ENOENT now, as the kernel resolves it at once.
+                if !st.fs().exists(path) {
+                    return Poll::Ready(Err(errno(libc::ENOENT)));
+                }
+            }
+            autobind(st, h, Some(&dest))?;
+            let socket = st.socket_mut(h)?;
+            socket.peer = Some(dest.clone());
+            let from = socket.local.clone().expect("bound");
+            let host = socket.host;
+            let to_host = st.net.route(host, &dest);
+            let socket = st.socket_mut(h)?;
+            socket.state = SocketState::Connecting {
+                op: cx.id(),
+                waker: cx.waker().clone(),
+                result: None,
+            };
+            transmit(
+                st,
+                h,
+                Packet::Syn {
+                    client: h,
+                    from,
+                    to: dest,
+                    to_host,
+                },
+            );
+            if let Some(timeout) = st.config.connect_timeout
+                && !st.socket(h)?.is_unix()
+            {
+                let key = st.schedule(st.now + timeout, Event::ConnectTimeout(h));
+                st.net.connect_timeouts.insert(h, key);
+            }
+            // A Unix connect completes at once.
+            let socket = st.socket_mut(h)?;
+            match &mut socket.state {
+                SocketState::Stream(s) if s.connect_pending => {
+                    s.connect_pending = false;
+                    Poll::Ready(Ok(()))
+                }
+                SocketState::Connecting { result, .. } if result.is_some() => {
+                    let err = result.take().expect("checked");
+                    socket.state = SocketState::Idle;
+                    Poll::Ready(Err(err))
+                }
+                _ => Poll::Pending,
+            }
+        }
+    }
+}
+
+/// The connect timeout of socket `h` expired while its connect waited for
+/// the handshake: the connect fails with `ETIMEDOUT`. A SYN-ACK that arrives
+/// later is answered with a RST.
+pub(crate) fn connect_timed_out(st: &mut State, h: SimHandle) {
+    // A handshake that ended removed its timeout from the queue.
+    st.net.connect_timeouts.remove(&h);
+    if let Ok(Socket {
+        state: SocketState::Connecting { waker, result, .. },
+        ..
+    }) = st.socket_mut(h)
+        && result.is_none()
+    {
+        *result = Some(errno(libc::ETIMEDOUT));
+        waker.wake_by_ref();
+    }
+}
+
+pub(crate) fn cancel(st: &mut State, op: OpId) {
+    // A cancelled connect aborts the attempt; the socket is unusable after.
+    let aborted = st.objects.iter().find_map(|(h, o)| match o {
+        Object::Socket(Socket {
+            state: SocketState::Connecting { op: o, .. },
+            ..
+        }) if *o == op => Some(*h),
+        _ => None,
+    });
+    if let Some(h) = aborted
+        && let Ok(socket) = st.socket_mut(h)
+    {
+        socket.state = SocketState::Connecting {
+            op,
+            waker: Waker::noop().clone(),
+            result: Some(errno(libc::ECONNABORTED)),
+        };
+        clear_connect_timeout(st, h);
+    }
+    cancel_accept(st, op);
+}
+
+/// A cancelled accept may still take a connection, as on io_uring when one
+/// arrives just as the op is cancelled: the driver then closes it, and the
+/// client sees it close. With the probability of
+/// [`Builder::cancelled_accept_lands`](crate::Builder::cancelled_accept_lands),
+/// the head of the queue is taken and closed. Draws only when the queue
+/// holds a connection and the fault is on.
+fn cancel_accept(st: &mut State, op: OpId) {
+    let listener = st.objects.iter_mut().find_map(|(h, o)| match o {
+        Object::Socket(Socket {
+            state:
+                SocketState::Listening {
+                    queue,
+                    waker,
+                    accept,
+                },
+            ..
+        }) if *accept == Some(op) => {
+            *accept = None;
+            *waker = None;
+            Some((*h, !queue.is_empty()))
+        }
+        _ => None,
+    });
+    let Some((h, queued)) = listener else {
+        return;
+    };
+    let p = st
+        .net
+        .faults
+        .cancelled_accept_lands
+        .unwrap_or(st.config.cancelled_accept_lands);
+    if !queued || !st.chance(RandomStream::Net, p) {
+        return;
+    }
+    let taken = match st.socket_mut(h) {
+        Ok(Socket {
+            state: SocketState::Listening { queue, .. },
+            ..
+        }) => queue.pop_front(),
+        _ => None,
+    };
+    if let Some((conn, _)) = taken {
+        st.close_object(conn, true);
+    }
+}
+
+/// A connect of `h` that was abandoned leaves the socket idle, as a failed
+/// connect does, so that it can try again.
+pub(crate) fn reset_aborted(st: &mut State, h: SimHandle) {
+    if let Ok(socket) = st.socket_mut(h)
+        && matches!(socket.state, SocketState::Connecting { .. })
+    {
+        socket.state = SocketState::Idle;
+    }
+}
+
+/// The connect of `h` no longer waits for its handshake: drop its timeout.
+pub(super) fn clear_connect_timeout(st: &mut State, h: SimHandle) {
+    if let Some(key) = st.net.connect_timeouts.remove(&h) {
+        st.events.remove(&key);
+    }
+}

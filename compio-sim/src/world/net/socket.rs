@@ -1,0 +1,341 @@
+//! A socket's own state: its names, options and control messages.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
+
+use socket2::SockAddr;
+
+use super::arrive::named_by;
+use super::{Addr, Dgram, Kind, Received, Socket, SocketState};
+use crate::world::tcp_info::{self, TcpState};
+use crate::world::{Host, cmsg, errno};
+
+impl Socket {
+    pub(crate) fn new(host: Host, domain: i32, ty: i32, protocol: i32) -> io::Result<Self> {
+        if ![libc::AF_INET, libc::AF_INET6, libc::AF_UNIX].contains(&domain) {
+            return Err(errno(libc::EAFNOSUPPORT));
+        }
+        let kind = match ty & !(libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) {
+            libc::SOCK_STREAM => Kind::Stream,
+            libc::SOCK_DGRAM => Kind::Dgram,
+            _ => return Err(errno(libc::ESOCKTNOSUPPORT)),
+        };
+        let protocol = match (protocol, kind, domain) {
+            (0, _, libc::AF_UNIX) => 0,
+            (0, Kind::Stream, _) => libc::IPPROTO_TCP,
+            (0, Kind::Dgram, _) => libc::IPPROTO_UDP,
+            (p, ..) => p,
+        };
+        Ok(Self {
+            host,
+            family: domain,
+            kind,
+            protocol,
+            local: None,
+            peer: None,
+            options: BTreeMap::new(),
+            state: match kind {
+                Kind::Stream => SocketState::Idle,
+                Kind::Dgram => SocketState::Dgram(Dgram::default()),
+            },
+        })
+    }
+
+    pub(super) fn is_unix(&self) -> bool {
+        self.family == libc::AF_UNIX
+    }
+
+    fn unspecified(&self) -> Addr {
+        match self.family {
+            libc::AF_INET6 => Addr::Inet(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))),
+            libc::AF_UNIX => Addr::Unix(None),
+            _ => Addr::Inet(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))),
+        }
+    }
+
+    /// `addr` as this socket names it; see [`named_by`].
+    pub(super) fn name(&self, addr: &Addr) -> SockAddr {
+        named_by(self.family, addr)
+    }
+
+    pub(crate) fn local_addr(&self) -> SockAddr {
+        self.name(&self.local.clone().unwrap_or_else(|| self.unspecified()))
+    }
+
+    pub(crate) fn peer_addr(&self) -> io::Result<SockAddr> {
+        match (&self.peer, &self.state) {
+            (Some(peer), SocketState::Stream(_) | SocketState::Dgram(_)) => Ok(self.name(peer)),
+            _ => Err(errno(libc::ENOTCONN)),
+        }
+    }
+
+    /// Whether this is an IPv6 socket that takes IPv4 traffic too: one with
+    /// `IPV6_V6ONLY` off, as Linux leaves it by default.
+    pub(super) fn dual_stack(&self) -> bool {
+        self.family == libc::AF_INET6
+            && self.int_option((libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)) == 0
+    }
+
+    /// Reads the option `name` at `level` into `buf`, as much as fits, at
+    /// time `now`, and returns its full length.
+    pub(crate) fn getsockopt(
+        &self,
+        level: i32,
+        name: i32,
+        buf: &mut [u8],
+        now: Duration,
+    ) -> io::Result<usize> {
+        let int = |v: i32| v.to_ne_bytes().to_vec();
+        let value = match (level, name) {
+            (libc::IPPROTO_TCP, libc::TCP_INFO) => self.tcp_info(now)?,
+            (libc::SOL_SOCKET, libc::SO_TYPE) => int(match self.kind {
+                Kind::Stream => libc::SOCK_STREAM,
+                Kind::Dgram => libc::SOCK_DGRAM,
+            }),
+            (libc::SOL_SOCKET, libc::SO_PROTOCOL) => int(self.protocol),
+            (libc::SOL_SOCKET, libc::SO_DOMAIN) => int(self.family),
+            (libc::SOL_SOCKET, libc::SO_ERROR) => match &self.state {
+                SocketState::Dgram(d) => int(d.error.unwrap_or(0)),
+                _ => int(0),
+            },
+            // compio-net reads a successful get as GSO support: one datagram
+            // per send instead.
+            (libc::SOL_UDP, libc::UDP_SEGMENT | libc::UDP_GRO) => {
+                return Err(errno(libc::ENOPROTOOPT));
+            }
+            key => match self.options.get(&key) {
+                Some(v) => v.clone(),
+                None => default_option(key).ok_or_else(|| errno(libc::ENOPROTOOPT))?,
+            },
+        };
+        let n = value.len().min(buf.len());
+        buf[..n].copy_from_slice(&value[..n]);
+        Ok(n)
+    }
+
+    /// The `struct tcp_info` of a TCP socket at time `now`. Like Linux,
+    /// other sockets fail with `EOPNOTSUPP`.
+    fn tcp_info(&self, now: Duration) -> io::Result<Vec<u8>> {
+        if self.kind != Kind::Stream || self.is_unix() {
+            return Err(errno(libc::EOPNOTSUPP));
+        }
+        let (state, counters) = match &self.state {
+            SocketState::Idle | SocketState::Dgram(_) => (TcpState::Close, None),
+            SocketState::Listening { .. } => (TcpState::Listen, None),
+            SocketState::Connecting { result: None, .. } => (TcpState::SynSent, None),
+            SocketState::Connecting {
+                result: Some(_), ..
+            } => (TcpState::Close, None),
+            SocketState::Stream(s) => (s.tcp_state(), Some(&s.counters)),
+        };
+        Ok(tcp_info::encode(state, counters, now))
+    }
+
+    /// Whether `SO_REUSEPORT` is set: the socket may share its address with
+    /// others that set it too.
+    pub(super) fn reuse_port(&self) -> bool {
+        self.options
+            .get(&(libc::SOL_SOCKET, libc::SO_REUSEPORT))
+            .is_some_and(|v| v.iter().any(|b| *b != 0))
+    }
+
+    /// Whether `SO_REUSEADDR` is set: a TCP socket may bind over connections
+    /// that hold its address, if they set it too.
+    pub(super) fn reuse_addr(&self) -> bool {
+        self.options
+            .get(&(libc::SOL_SOCKET, libc::SO_REUSEADDR))
+            .is_some_and(|v| v.iter().any(|b| *b != 0))
+    }
+
+    /// Whether `SO_LINGER` is on with a zero timeout: close aborts the
+    /// connection with a RST.
+    pub(super) fn lingers_zero(&self) -> bool {
+        let int = |v: &[u8]| i32::from_ne_bytes(v.try_into().expect("four bytes"));
+        self.options
+            .get(&(libc::SOL_SOCKET, libc::SO_LINGER))
+            .is_some_and(|v| v.len() >= 8 && int(&v[..4]) != 0 && int(&v[4..8]) == 0)
+    }
+
+    pub(crate) fn setsockopt(&mut self, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
+        if (level, name) == (libc::SOL_UDP, libc::UDP_GRO)
+            || (level, name) == (libc::SOL_UDP, libc::UDP_SEGMENT)
+        {
+            return Err(errno(libc::ENOPROTOOPT));
+        }
+        let value = match (level, name) {
+            (libc::SOL_SOCKET, libc::SO_SNDBUF | libc::SO_RCVBUF) => {
+                buffer_size(name, value)?.to_ne_bytes().to_vec()
+            }
+            (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE | libc::TCP_KEEPINTVL | libc::TCP_KEEPCNT) => {
+                // The limits Linux enforces.
+                let max = if name == libc::TCP_KEEPCNT {
+                    127
+                } else {
+                    32767
+                };
+                match value
+                    .get(..4)
+                    .map(|v| i32::from_ne_bytes(v.try_into().expect("four bytes")))
+                {
+                    Some(v) if (1..=max).contains(&v) => v.to_ne_bytes().to_vec(),
+                    _ => return Err(errno(libc::EINVAL)),
+                }
+            }
+            // Linux fixes the families of a socket when it binds.
+            (libc::IPPROTO_IPV6, libc::IPV6_V6ONLY) if self.local.is_some() => {
+                return Err(errno(libc::EINVAL));
+            }
+            // `struct linger`: `l_onoff`, then `l_linger`.
+            (libc::SOL_SOCKET, libc::SO_LINGER) => match value.get(..8) {
+                Some(linger) => linger.to_vec(),
+                None => return Err(errno(libc::EINVAL)),
+            },
+            _ => value.to_vec(),
+        };
+        self.options.insert((level, name), value);
+        Ok(())
+    }
+
+    /// The size of the send (`SO_SNDBUF`) or receive (`SO_RCVBUF`) buffer.
+    pub(super) fn buffer(&self, name: i32) -> usize {
+        let key = (libc::SOL_SOCKET, name);
+        self.options
+            .get(&key)
+            .cloned()
+            .or_else(|| default_option(key))
+            .and_then(|v| v.try_into().ok())
+            .map_or(0, |v| i32::from_ne_bytes(v).max(0) as usize)
+    }
+}
+
+/// The buffer size Linux keeps for a `SO_SNDBUF` or `SO_RCVBUF` request: the
+/// request capped at the system maximum, doubled for bookkeeping overhead,
+/// and no smaller than the minimum. `getsockopt` reports it.
+fn buffer_size(name: i32, value: &[u8]) -> io::Result<i32> {
+    // The defaults of `net.core.wmem_max`/`rmem_max` and the kernel's
+    // minimums.
+    const MAX: i32 = 212_992;
+    let min = if name == libc::SO_SNDBUF { 4608 } else { 2304 };
+    let requested = match value.len() {
+        4.. => i32::from_ne_bytes(value[..4].try_into().expect("four bytes")),
+        _ => return Err(errno(libc::EINVAL)),
+    };
+    Ok((requested.clamp(0, MAX) * 2).max(min))
+}
+
+/// What Linux reports for an option that was never set.
+pub(super) fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
+    let int = |v: i32| Some(v.to_ne_bytes().to_vec());
+    match key {
+        (libc::SOL_SOCKET, libc::SO_LINGER) => Some(vec![0; 8]),
+        (libc::SOL_SOCKET, libc::SO_SNDBUF) => int(16384),
+        (libc::SOL_SOCKET, libc::SO_RCVBUF) => int(131072),
+        (libc::SOL_SOCKET, libc::SO_BINDTODEVICE) => Some(Vec::new()),
+        // Linux's `net.ipv4.tcp_keepalive_time`, `_intvl` and `_probes`.
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE) => int(7200),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL) => int(75),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPCNT) => int(9),
+        (libc::IPPROTO_IP, libc::IP_TTL) => int(64),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL) => int(1),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP) => int(1),
+        (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP) => int(1),
+        (
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR | libc::SO_REUSEPORT | libc::SO_KEEPALIVE | libc::SO_BROADCAST,
+        )
+        | (libc::IPPROTO_TCP, libc::TCP_NODELAY | libc::TCP_QUICKACK)
+        | (libc::IPPROTO_IP, libc::IP_TOS)
+        | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS | libc::IPV6_V6ONLY) => int(0),
+        _ => None,
+    }
+}
+
+impl Socket {
+    /// The traffic class (TOS) byte of a datagram sent with `control`: an
+    /// `IP_TOS` or `IPV6_TCLASS` control message, else the socket option.
+    pub(super) fn send_tos(&self, control: &[u8]) -> u8 {
+        let tos_key = match self.family {
+            libc::AF_INET6 => (libc::IPPROTO_IPV6, libc::IPV6_TCLASS),
+            _ => (libc::IPPROTO_IP, libc::IP_TOS),
+        };
+        let from_cmsg = cmsg::parse(control)
+            .into_iter()
+            .find_map(|(level, ty, data)| {
+                matches!(
+                    (level, ty),
+                    (libc::IPPROTO_IP, libc::IP_TOS) | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
+                )
+                .then(|| int_or_byte(data))
+                .flatten()
+            });
+        from_cmsg
+            .or_else(|| self.options.get(&tos_key).and_then(|v| int_or_byte(v)))
+            .unwrap_or(0)
+    }
+}
+
+/// The low byte of an `int` or a single byte, as Linux accepts TOS values.
+fn int_or_byte(data: &[u8]) -> Option<u8> {
+    match data.len() {
+        1 => Some(data[0]),
+        4 => Some(i32::from_ne_bytes(data.try_into().expect("4 bytes")) as u8),
+        _ => None,
+    }
+}
+
+/// Writes the control messages Linux delivers with `received` on a socket
+/// with `options`: the destination (`IP_PKTINFO`, `IPV6_RECVPKTINFO`) and
+/// the traffic class (`IP_RECVTOS`, `IPV6_RECVTCLASS`). Returns the bytes
+/// written and whether some did not fit.
+pub(super) fn recv_control(
+    options: &BTreeMap<(i32, i32), Vec<u8>>,
+    received: &Received,
+    control: &mut [u8],
+) -> (usize, bool) {
+    let Addr::Inet(to) = &received.to else {
+        return (0, false);
+    };
+    let enabled = |level, name| {
+        options
+            .get(&(level, name))
+            .is_some_and(|v| v.iter().any(|&b| b != 0))
+    };
+    // Loopback is interface 1; everything else arrives on one other interface.
+    let ifindex: i32 = if to.ip().is_loopback() { 1 } else { 2 };
+    let mut pktinfo = Vec::new();
+    let mut tclass = Vec::new();
+    let mut messages: Vec<(i32, i32, &[u8])> = Vec::new();
+    match to.ip() {
+        IpAddr::V4(ip) => {
+            if enabled(libc::IPPROTO_IP, libc::IP_PKTINFO) {
+                // struct in_pktinfo: interface, local address, header destination.
+                pktinfo.extend_from_slice(&ifindex.to_ne_bytes());
+                pktinfo.extend_from_slice(&ip.octets());
+                pktinfo.extend_from_slice(&ip.octets());
+                messages.push((libc::IPPROTO_IP, libc::IP_PKTINFO, &pktinfo));
+            }
+            if enabled(libc::IPPROTO_IP, libc::IP_RECVTOS) {
+                messages.push((
+                    libc::IPPROTO_IP,
+                    libc::IP_TOS,
+                    std::slice::from_ref(&received.tos),
+                ));
+            }
+        }
+        IpAddr::V6(ip) => {
+            if enabled(libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO) {
+                // struct in6_pktinfo: address, interface.
+                pktinfo.extend_from_slice(&ip.octets());
+                pktinfo.extend_from_slice(&(ifindex as u32).to_ne_bytes());
+                messages.push((libc::IPPROTO_IPV6, libc::IPV6_PKTINFO, &pktinfo));
+            }
+            if enabled(libc::IPPROTO_IPV6, libc::IPV6_RECVTCLASS) {
+                tclass.extend_from_slice(&i32::from(received.tos).to_ne_bytes());
+                messages.push((libc::IPPROTO_IPV6, libc::IPV6_TCLASS, &tclass));
+            }
+        }
+    }
+    cmsg::write(control, &messages)
+}

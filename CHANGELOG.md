@@ -31,6 +31,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Changed
 
+- Seeds that make large Unix-stream writes can replay differently than in
+  0.4.2: the larger default buffers let more bytes be in flight (#108).
 - Tooling: `just sim-test`, and so `just release-check`, runs each test's
   seeds in parallel, one per CPU, with the simulated I/O backend
   (`COMPIO_SIM_JOBS=0`; a `COMPIO_SIM_JOBS` already set wins). It builds

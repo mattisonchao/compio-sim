@@ -95,6 +95,29 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   its last fd. `dup2` or `dup3` onto a simulated socket's fd closes that
   socket first, as close(2) does (#33).
 
+### Tests
+
+- Conformance cases on io_uring, polling and the simulator for `dup`,
+  `dup2`, `dup3` and `F_DUPFD` of a socket's fd (#33), `TCP_INFO` (#34),
+  std `accept` on a listener made through libc (#27), and binding the
+  IPv4-mapped loopback on IPv6 sockets through every way of making one,
+  with `IPV6_V6ONLY` off, unset or on (#17).
+- Hash-map keys made before a simulation: the warning, `Error::StaleHashKeys`
+  under the determinism check, and `on_fresh_thread` (#32).
+- Determinism: two runs that wake tasks in another order fail at the first
+  differing wake, the divergence report names the tasks and call sites, and
+  `warm_up` keeps lazily made process-wide state out of the first test's
+  check (#19).
+- `buggify!` sites that are off until forced draw nothing from the seed, and
+  `unforce` undoes a force (#23).
+- Names of machines and processes in the trace and in a seed's replay report
+  (#22).
+- Runner unit tests for the sweep: the seeds read back from each form, the
+  determinism sample, `run_once`, `configure` defaults, the returned `Sweep`
+  and the `report_dir` JSON lines (#20, #21, #25, #26).
+- Reaping only after a reported close (#35) runs under the existing reap and
+  close-release tests, now against compio-dst 0.19.2-dst.3.
+
 ## 0.3.2
 
 ### Fixed

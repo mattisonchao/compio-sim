@@ -51,6 +51,10 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - A `buggify!` site with `p = 0` no longer draws from the seed or records an
   enablement in the trace, so seeds that reach one may run differently from
   0.3 (#23).
+- compio-sim takes `compio-dst` =0.19.2-dst.3, whose driver looks for closed
+  placeholder fds only after the interposed `close` reports one, instead of
+  checking every placeholder with `fstat` on every poll (7 to 15% of run time,
+  more with hundreds of sockets). Runs replay as before (#35).
 
 ### Fixed
 

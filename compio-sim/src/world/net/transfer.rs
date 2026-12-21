@@ -222,22 +222,34 @@ fn poll_recv(
     flags: RecvFlags,
 ) -> Poll<io::Result<RecvMeta>> {
     // A stream read returns some of what has arrived, as segments come in:
-    // how much is drawn from the seed.
+    // how much is drawn from the seed. With `MSG_WAITALL` it waits until the
+    // buffers can be filled, or no more can come, and returns all of it.
+    let wait_all = flags.contains(RecvFlags::WAITALL);
     let ready = match &st.socket(h)?.state {
         SocketState::Stream(stream) => {
             let room: usize = bufs.iter().map(|b| b.len()).sum();
-            stream
-                .inbox
-                .len()
-                .min(room)
-                .min(st.config.max_read_chunk.max(1))
+            let ended = stream.eof || stream.read_shut || stream.reset;
+            if wait_all && !ended && stream.inbox.len() < room {
+                if let Some(s) = stream_mut(st, h) {
+                    s.readers.wait(cx);
+                }
+                return Poll::Pending;
+            }
+            let ready = stream.inbox.len().min(room);
+            if wait_all {
+                ready
+            } else {
+                ready.min(st.config.max_read_chunk.max(1))
+            }
         }
         _ => 0,
     };
     let limit = match ready {
         0 | 1 => ready,
+        n if wait_all => n,
         n => 1 + st.shared.below(RandomStream::Net, n as u64) as usize,
     };
+    let trunc = flags.contains(RecvFlags::TRUNC);
     let socket = st.socket_mut(h)?;
     let family = socket.family;
     let peek = flags.contains(RecvFlags::PEEK);
@@ -300,12 +312,14 @@ fn poll_recv(
             if n < data.len() {
                 flags |= ReturnFlags::TRUNC;
             }
+            // With `MSG_TRUNC`, the datagram's whole length, as on Linux.
+            let len = if trunc { data.len() } else { n };
             let (control_len, truncated) = recv_control(options, &received, control);
             if truncated {
                 flags |= ReturnFlags::CTRUNC;
             }
             Poll::Ready(Ok(RecvMeta {
-                len: n,
+                len,
                 addr: Some(named_by(family, &received.from)),
                 control_len,
                 flags,

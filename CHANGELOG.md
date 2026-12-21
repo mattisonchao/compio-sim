@@ -20,6 +20,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   link points, and `..` after a regular file fails with `ENOTDIR`, as on
   Linux; the simulation resolved `..` before the symlinks and could open
   a different file (#126).
+- `Disk::latent_error` takes a range past the largest offset instead of
+  panicking on overflow (#127).
 
 ## 0.4.3 (2026-12-21)
 

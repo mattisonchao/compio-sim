@@ -304,6 +304,19 @@ pub(super) fn simulated_socket<T>(
     .flatten()
 }
 
+/// Lets the current world release the address of socket `handle`, as a close
+/// of its last fd does, without ever unwinding into C.
+pub(super) fn release_on_close(handle: compio::driver::sim::SimHandle) {
+    if super::is_internal() || std::thread::panicking() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Some(world) = crate::context::current().and_then(|cx| cx.try_world()) {
+            world.release_on_close(handle);
+        }
+    }));
+}
+
 /// The C result of a simulated call: 0, or -1 with `errno` set.
 pub(super) fn c_result(result: std::io::Result<()>) -> c_int {
     match result {

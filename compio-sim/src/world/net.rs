@@ -266,6 +266,8 @@ pub(crate) struct Net {
     nat_gone: BTreeSet<SocketAddr>,
     // The number of NAT addresses handed out so far.
     nat_addresses: u32,
+    // The next abstract name a Unix autobind tries, per machine.
+    next_unix_name: BTreeMap<Host, u32>,
     // The IPv6 sockets bound to `[::]` that take IPv4 traffic too.
     dual_stack: BTreeSet<SimHandle>,
     // The bound sockets whose port the system picked: clients, which a NAT

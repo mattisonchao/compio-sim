@@ -12,6 +12,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   socket unnamed (#119).
 - `listen` on a Unix stream socket that was never bound fails with
   `EINVAL` instead of making a listener nobody can reach (#120).
+- `connect` on a listening TCP socket fails with `EISCONN`, not `EINVAL`
+  (#121).
 
 ## 0.4.3 (2026-12-21)
 

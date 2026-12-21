@@ -110,7 +110,8 @@ pub(crate) fn connect(
             Poll::Ready(Ok(()))
         }
         SocketState::Stream(_) => Poll::Ready(Err(errno(libc::EISCONN))),
-        SocketState::Listening { .. } => Poll::Ready(Err(errno(libc::EINVAL))),
+        // A listener counts as connected, as on Linux.
+        SocketState::Listening { .. } => Poll::Ready(Err(errno(libc::EISCONN))),
         SocketState::Idle => {
             if socket.is_unix() {
                 match &dest {

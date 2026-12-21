@@ -41,4 +41,14 @@ conformance! {
         let err = socket.listen(4).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
+
+    /// Pins: connect on a TCP listener fails with EISCONN.
+    async fn connect_on_a_listener_is_already_connected() {
+        let listener = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        listener.bind(&std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)).into()).unwrap();
+        listener.listen(4).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let err = listener.connect(&addr).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EISCONN));
+    }
 }

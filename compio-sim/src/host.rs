@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::future::{Future, poll_fn};
 use std::rc::Rc;
 use std::task::Poll;
+use std::time::Duration;
 
 use crate::process::Process;
 use crate::{Builder, Error, Sim, context, process};
@@ -87,18 +88,57 @@ impl Sim {
     /// As [`block_on`](Self::block_on): a deadlock while a client is still
     /// running, or the time limit.
     pub fn run(&mut self) -> Result<(), Error> {
-        self.block_on(poll_fn(|cx| {
-            context::with(|shared| {
-                let mut clients = shared.clients.borrow_mut();
-                if clients.pending == 0 {
-                    Poll::Ready(())
-                } else {
-                    clients.waker = Some(cx.waker().clone());
-                    Poll::Pending
-                }
-            })
-        }))
+        self.block_on(clients_done())
     }
+
+    /// Runs the simulation for `duration` of virtual time, or until every
+    /// [client](Self::client) has finished, and returns whether they have.
+    ///
+    /// The step runs everything due up to `duration` from now and, while a
+    /// client is still running, leaves the clock there. Between steps a
+    /// test can look at the simulation, through [`enter`](Self::enter) for
+    /// example. Steps alone don't change the run: a seed stepped to its end
+    /// has the same [`trace`](Self::trace) as [`run`](Self::run) gives it.
+    /// With no client running, it returns `true` at once.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// let mut sim = compio_sim::Sim::new();
+    /// sim.client("client", async {
+    ///     compio::time::sleep(Duration::from_secs(5)).await;
+    /// });
+    /// assert!(!sim.step(Duration::from_secs(2)).unwrap());
+    /// assert_eq!(sim.elapsed(), Duration::from_secs(2));
+    /// assert!(!sim.step(Duration::from_secs(2)).unwrap());
+    /// assert!(sim.step(Duration::from_secs(2)).unwrap());
+    /// assert_eq!(sim.elapsed(), Duration::from_secs(5));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run): a deadlock while a client is still running,
+    /// or the time limit.
+    pub fn step(&mut self, duration: Duration) -> Result<bool, Error> {
+        let deadline = self.elapsed().saturating_add(duration);
+        let done = self.block_on_until(clients_done(), Some(deadline))?;
+        Ok(done.is_some())
+    }
+}
+
+/// Finishes when no [client](Sim::client) is running.
+fn clients_done() -> impl Future<Output = ()> {
+    poll_fn(|cx| {
+        context::with(|shared| {
+            let mut clients = shared.clients.borrow_mut();
+            if clients.pending == 0 {
+                Poll::Ready(())
+            } else {
+                clients.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        })
+    })
 }
 
 impl Default for Sim {

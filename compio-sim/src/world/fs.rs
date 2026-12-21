@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use compio::driver::sim::{LockKind, SimHandle};
 
+use self::image::STANDARD_DIRS;
 use self::namespace::{Change, ChangeOp, Tree};
 use self::path::{absolute, parent};
 use super::errno;
@@ -43,6 +44,8 @@ const UID: u32 = 1000;
 const GID: u32 = 1000;
 const UMASK: u32 = 0o022;
 const MAX_SYMLINKS: usize = 40;
+/// The largest offset Linux takes: `loff_t` is signed.
+const MAX_OFFSET: u64 = i64::MAX.unsigned_abs();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -182,6 +185,18 @@ pub(crate) struct OpenFile {
     read: bool,
     write: bool,
     append: bool,
+    sync: WriteSync,
+}
+
+/// What a write makes durable before it returns, from `O_DSYNC` or `O_SYNC`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteSync {
+    /// Nothing: the write waits for a sync.
+    Off,
+    /// As `fdatasync` after it: the data and the size.
+    Data,
+    /// As `fsync` after it: the metadata too.
+    All,
 }
 
 impl OpenFile {
@@ -229,11 +244,14 @@ impl Fs {
         image
             .entries
             .insert(PathBuf::from("/"), ImageEntry::Dir { mode: 0o755 });
-        for dir in ["/tmp", "/var", "/var/tmp"] {
+        for dir in STANDARD_DIRS {
             image
                 .entries
                 .insert(PathBuf::from(dir), ImageEntry::Dir { mode: 0o1777 });
         }
+        // The host's temporary directory exists too, for code that makes its
+        // files there. Its directories take inode numbers of their own (see
+        // `boot`), so every other number is the same on every host.
         let mut cur = PathBuf::from("/");
         for c in std::env::temp_dir().components().skip(1) {
             cur.push(c);

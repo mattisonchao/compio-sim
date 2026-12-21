@@ -245,3 +245,36 @@ fn land_cancelled_at_lands_exactly_the_chosen_write() {
         assert_eq!(read(&file).await.unwrap(), b"x\0\0bbb");
     });
 }
+
+#[test]
+fn a_write_cancelled_after_a_crash_does_not_land() {
+    use compio_sim::fs::{CrashPoint, DiskOp, OpFilter};
+
+    run(0, async |disk| {
+        let mut file = durable_file(disk).await;
+        disk.land_cancelled_at(1, OpFilter::any().under("/data/f").kinds([DiskOp::Write]));
+        disk.crash_at(1, CrashPoint::Before, OpFilter::any().under("/data/g"));
+        {
+            let mut write = Box::pin(file.write_all_at(b"new".to_vec(), 0));
+            let started = compio::time::timeout(Duration::from_nanos(1), write.as_mut()).await;
+            assert!(started.is_err(), "the write finished first");
+            // Another op loses power while the write is in flight.
+            let err = open_rw_result("/data/g").await.unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EIO));
+            assert!(disk.is_crashed());
+            // The write is cancelled only after the power is gone.
+        }
+        disk.restart();
+        let file = File::open("/data/f").await.unwrap();
+        assert_eq!(read(&file).await.unwrap(), b"old");
+    });
+}
+
+async fn open_rw_result(path: &str) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(path)
+        .await
+}

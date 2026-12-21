@@ -101,19 +101,42 @@ fn probe() -> Result<(), String> {
 /// aws-lc built with CPU jitter entropy seeds its generators from timing,
 /// which no simulation can replay, so any run that uses TLS would differ from
 /// its replay. Such a build has the jitter collector in its symbol table.
+///
+/// On x86_64, aws-lc also mixes the CPU's `RDRAND` instruction into its
+/// draws. No hook can answer an instruction, so a run that uses aws-lc there
+/// may not replay; that gets a warning, as the code may never draw.
 fn probe_aws_lc() -> Result<(), String> {
     const JITTER: &[u8] = b"_jent_entropy_collector_alloc";
-    match elf::symbols_contain(std::path::Path::new("/proc/self/exe"), JITTER) {
-        Ok(Some(true)) => Err(
+    let exe = std::path::Path::new("/proc/self/exe");
+    if let Ok(Some(true)) = elf::symbols_contain(exe, JITTER) {
+        return Err(
             "aws-lc in this binary seeds itself from CPU timing jitter, which no simulation \
              can replay. Build it to seed from `getrandom` instead: set \
              AWS_LC_SYS_NO_JITTER_ENTROPY=1, for example under `[env]` in \
              `.cargo/config.toml`, and rebuild."
                 .to_owned(),
-        ),
-        // Not linked, built without jitter, or the binary is stripped.
-        _ => Ok(()),
+        );
     }
+    // Otherwise aws-lc is not linked, built without jitter, or the binary is
+    // stripped.
+    if cpu_has_rdrand() && matches!(elf::symbols_contain(exe, b"aws_lc_"), Ok(Some(true))) {
+        eprintln!(
+            "compio-sim: warning: this binary links aws-lc, which on this x86_64 CPU mixes \
+             the RDRAND instruction into its random draws. A simulation can't seed an \
+             instruction, so code that draws through aws-lc (rustls or quinn with the \
+             aws-lc-rs provider, rcgen's aws-lc backend) won't replay. Use ring, which \
+             draws through `getrandom`, for crypto in simulations."
+        );
+    }
+    Ok(())
+}
+
+/// Whether the CPU has the `RDRAND` instruction.
+fn cpu_has_rdrand() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("rdrand");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
 }
 
 #[allow(

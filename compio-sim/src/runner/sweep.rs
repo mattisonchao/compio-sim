@@ -40,15 +40,21 @@ impl Config {
     /// or (when checking coverage) if a `sometimes!` was never true.
     /// A panic of the test is printed by the panic hook as usual, followed by
     /// the seed and how to replay it, and is then resumed. Also panics if
-    /// the sweep cannot be written to [`Config::report_dir`].
+    /// the sweep cannot be written to [`Config::report_dir`],
+    /// or if there are no seeds to run.
     pub fn run_test<T: Test + Sync + ?Sized>(&self, name: &str, test: &T) -> Sweep {
         let mut report = coverage::Report::default();
         let test = WithDefaults {
             defaults: self.configure.as_deref(),
             test,
         };
-        if self.warm_up && !self.seeds.is_empty() {
-            let seed = self.seeds.start;
+        assert!(
+            self.seed_count() > 0,
+            "compio-sim: `{name}` has no seeds to run: {:?} is empty",
+            self.seeds
+        );
+        if self.warm_up {
+            let seed = self.first_seed();
             let note = format!("(the warm-up run of seed {seed}, ignored)");
             let check = self.checks_determinism_of(seed);
             if run_seed(name, seed, &test, check, &note).is_err() {
@@ -75,7 +81,7 @@ impl Config {
         if self.check_coverage && !sweep.report.is_empty() {
             eprintln!(
                 "compio-sim: coverage of `{name}` over {} seeds:\n{}",
-                self.seeds.end - self.seeds.start,
+                self.seed_count(),
                 sweep.report
             );
             let never = sweep.report.never_hit();
@@ -109,7 +115,7 @@ impl Config {
         Fut: Future,
         Fut::Output: Send,
     {
-        let seed = self.seeds.start;
+        let seed = self.first_seed();
         let replay = self.replay_line(seed, name, Determinism::Unchecked);
         crate::on_fresh_thread(|| self.run_once_here(name, seed, &replay, body))
     }
@@ -191,12 +197,13 @@ impl Config {
     /// lower seed has been taken and still runs to its end; higher seeds not
     /// started yet are skipped.
     fn sweep<T: Test + Sync + ?Sized>(&self, name: &str, test: &T) -> Vec<SeedEnd> {
-        let first = self.seeds.start;
-        let count = usize::try_from(self.seeds.end.saturating_sub(first)).unwrap_or(usize::MAX);
+        let first = self.first_seed();
+        let count = usize::try_from(self.seed_count()).unwrap_or(usize::MAX);
         let workers = self.jobs.min(count);
         if workers <= 1 {
             let mut ends = Vec::new();
-            for seed in self.seeds.clone() {
+            for index in 0..self.seed_count() {
+                let seed = first + index;
                 let end = self.check_seed(name, seed, test);
                 let passed = end.passed();
                 ends.push(end);

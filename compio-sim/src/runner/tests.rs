@@ -524,3 +524,33 @@ fn json_strings_are_escaped() {
         "\"a \\\"b\\\"\\\\c\\nd\\u0001é\""
     );
 }
+
+#[test]
+fn a_seed_of_u64_max_runs_that_seed() {
+    let config = Config::from_lookup(
+        DEFAULT_ENV_PREFIX,
+        lookup(&[(SEED_ENV, "18446744073709551615")]),
+    );
+    let (seeds, _) = failing_run(&config);
+    assert_eq!(seeds, [u64::MAX]);
+}
+
+#[test]
+fn a_sweep_of_zero_seeds_fails() {
+    let config = Config::from_lookup(DEFAULT_ENV_PREFIX, lookup(&[(SEEDS_ENV, "0")]));
+    // A sweep that runs nothing must not pass as if every seed did.
+    let (seeds, _) = failing_run(&config);
+    assert_eq!(seeds, []);
+}
+
+#[test]
+fn an_empty_seed_variable_counts_as_unset() {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "checks that reading does not panic"
+    )]
+    let config =
+        catch_unwind(|| Config::from_lookup(DEFAULT_ENV_PREFIX, lookup(&[(SEED_ENV, "")])))
+            .expect("an empty COMPIO_SIM_SEED is read as unset");
+    assert_eq!(config, Config::default());
+}

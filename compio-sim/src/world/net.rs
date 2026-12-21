@@ -42,7 +42,9 @@ use self::waiters::Waiters;
 pub(crate) use self::arrive::arrive;
 pub(crate) use self::bind::bind;
 pub(crate) use self::close::{close, forget, release_on_close, shutdown};
-pub(crate) use self::connect::{accept, cancel, connect, connect_timed_out, listen, reset_aborted};
+pub(crate) use self::connect::{
+    accept, cancel, connect, connect_nonblocking, connect_timed_out, listen, reset_aborted,
+};
 pub(crate) use self::faults::{
     add_latency, clog, heal, heal_all, partition, rebind_nat, reset, set_udp_faults,
 };
@@ -269,6 +271,10 @@ pub(crate) struct Net {
     // The bound sockets whose port the system picked: clients, which a NAT
     // rebinding moves.
     picked_port: BTreeSet<SimHandle>,
+    // The streams whose port a connect picked, with their host and address.
+    // As on Linux, connections to different peers may share such a port;
+    // `bound` holds one of them.
+    connect_bound: BTreeMap<SimHandle, (Host, SocketAddr)>,
     // The addresses of every machine, and the machine of every address.
     addrs: BTreeMap<Host, (Ipv4Addr, Ipv6Addr)>,
     machines: BTreeMap<IpAddr, Host>,
@@ -300,6 +306,10 @@ struct TimeWait {
     dual: bool,
     reuse_addr: bool,
     reuse_port: bool,
+    // The peer, and whether a connect picked the port: such a port is free
+    // for a connect to another peer.
+    peer: Option<Addr>,
+    connect_bound: bool,
     // The peer's FIN arrived: the connection is in TIME_WAIT proper.
     fin_received: bool,
     until: Duration,

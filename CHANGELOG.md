@@ -3,6 +3,69 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.2 (unreleased)
+
+### Fixed
+
+- Inode numbers no longer depend on the host's `TMPDIR`. The directories
+  on the way to the host's temporary directory take numbers of their own,
+  so a seed replays the same on every host (#64).
+- `COMPIO_SIM_SEEDS=0` fails the sweep instead of passing with no seed run;
+  `COMPIO_SIM_SEED=18446744073709551615` (and a sweep that reaches
+  `u64::MAX`) runs that seed; a seed variable set to nothing counts as
+  unset instead of panicking (#65).
+- A `MachineBoot` callback that restarts a process no longer makes the
+  reboot boot it a second time (#66).
+- Quiescence puts back the disk faults and capacity each disk had when
+  setup ended, instead of clearing faults and limits a workload set in
+  `setup` (#67).
+- A stuck check phase names the fault workloads whose checks did not
+  finish; it used to print `checks of []` (#68).
+- `DiskFailures::capacity_margin(u64::MAX)` no longer overflows (#69).
+- On x86_64, aws-lc mixes the `RDRAND` instruction into its draws, which
+  no simulation can seed. The start-up self-test warns when a binary links
+  aws-lc on a CPU with `RDRAND`, and the determinism guide says to use ring
+  for crypto in simulations (#83).
+- A TCP connect shares an ephemeral port with connections to other peers,
+  ports in TIME_WAIT included, as Linux does; out of ports it fails with
+  `EADDRNOTAVAIL` (#71).
+- A control message needs room for its length (`CMSG_LEN`), not its
+  padding; one that doesn't fit is cut and sets `MSG_CTRUNC` (#72).
+- `getsockopt(SO_ERROR)` clears the error it reads, and reports a stream's
+  failed connect or reset (#73).
+- Connect and send check the address family: `EAFNOSUPPORT` for an IPv6
+  address on an IPv4 socket, `ENETUNREACH` for an IPv4-mapped address on an
+  IPv6-only socket; UDP `connect(AF_UNSPEC)` removes the peer (#74).
+- A libc `connect` on a non-blocking socket returns `EINPROGRESS` and
+  reports through `SO_ERROR`, instead of blocking (#75).
+- `shutdown` succeeds on a listener (shutting the read side stops it
+  listening) and on a connected UDP socket (#76).
+- `recv` honours `MSG_TRUNC` (a datagram's full length) and `MSG_WAITALL`
+  (fill the buffer) (#77).
+- With `SO_REUSEPORT` on all of them, sockets may bind a wildcard and a
+  specific address on the same port (#78).
+- A write cancelled after a `crash_at` power loss no longer lands on the
+  restarted disk (#70).
+- `O_CREAT|O_EXCL` through a dangling symlink fails with `EEXIST` instead
+  of creating the target (#79).
+- `O_CREAT` on an existing directory fails with `EISDIR` whatever the
+  access mode (#80).
+- Writes and `set_len` at offsets past `i64::MAX` fail with `EINVAL`
+  instead of panicking, and a file size the host can't allocate fails with
+  `ENOSPC` instead of aborting (#81).
+- Writes to files opened with `O_DSYNC` or `O_SYNC` are durable when they
+  return (#84).
+
+### Changed
+
+- Seeds replay differently on hosts whose `TMPDIR` is deeper than `/tmp`,
+  as their inode numbers no longer shift with it (#64). With `TMPDIR=/tmp`
+  nothing changes.
+- A TCP connect may pick a different ephemeral port once ports wrap or
+  meet one in TIME_WAIT (#71).
+- A stream `recv` with `MSG_WAITALL` no longer draws a read size, so code
+  that passes it replays differently (#77).
+
 ## 0.4.1
 
 ### Fixed

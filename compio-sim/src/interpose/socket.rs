@@ -22,7 +22,9 @@ use socket2::{SockAddr, SockAddrStorage};
 
 use crate::interpose::escape::{Verdict, check, deny};
 use crate::interpose::fds::{self, c_result, simulated_socket};
+use crate::interpose::socket_io::is_nonblocking;
 use crate::interpose::{is_internal, real, set_errno};
+use crate::world::net;
 
 /// Whether the world models sockets of `domain` and `ty` (flags included).
 fn simulates(domain: c_int, ty: c_int) -> bool {
@@ -156,9 +158,10 @@ pub unsafe extern "C" fn listen(fd: c_int, backlog: c_int) -> c_int {
     unsafe { real(fd, backlog) }
 }
 
-/// `connect(2)`. On a simulated socket the world connects it, and a TCP
-/// connect blocks the simulation until the handshake ends; see
-/// `World::connect_blocking`.
+/// `connect(2)`. On a simulated socket the world connects it. A TCP connect
+/// blocks the simulation until the handshake ends (see
+/// `World::connect_blocking`), unless the socket is open with `O_NONBLOCK`:
+/// then it fails with `EINPROGRESS` and the handshake goes on, as on Linux.
 ///
 /// # Safety
 ///
@@ -168,7 +171,11 @@ pub unsafe extern "C" fn connect(fd: c_int, addr: *const sockaddr, len: socklen_
     let simulated = simulated_socket(fd, |world, h| {
         // SAFETY: the caller passes `len` readable bytes at `addr`.
         let addr = unsafe { read_sockaddr(addr, len) }?;
-        world.connect_blocking(h, &addr)
+        if is_nonblocking(fd) {
+            world.with_state(|st| net::connect_nonblocking(st, h, &addr))
+        } else {
+            world.connect_blocking(h, &addr)
+        }
     });
     if let Some(result) = simulated {
         return c_result(result);

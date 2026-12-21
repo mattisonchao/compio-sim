@@ -33,7 +33,7 @@ fn the_register_is_linearizable_under_faults() -> TestSpec {
 1. The cluster boots.
 2. **setup**: every workload's `setup`, concurrently.
 3. **start**: every workload's `start` and every fault workload, for at most the duration. `buggify!` fires only here, and only in the seeds that drew it on. Loop while `cx.is_running()`, or let the future be dropped.
-4. **quiescence**: faults stop. The network heals, disk faults end, and every machine and process that is down boots again.
+4. **quiescence**: faults stop. The network heals, each disk gets back the faults and capacity it had when setup ended (none, unless a workload set them in `setup`), and every machine and process that is down boots again.
 5. **check**: every workload's `check`, which must finish within the liveness window (`TestSpec::liveness`, 60 s by default). A cluster that does not recover fails as "stuck", with a report of its processes and last events.
 
 Workloads run outside any process and are never killed; `Group::outside()` names them for network faults. Fault decisions come from the seed's `faults` random stream and the drawn configuration from its `config` stream, so adding a draw in the code under test does not change them.

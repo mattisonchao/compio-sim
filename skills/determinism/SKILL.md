@@ -83,6 +83,8 @@ AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
 
 The start-up self-test checks for this. If the test binary still contains aws-lc's jitter collector, the first simulation fails with a message saying to set the variable and rebuild. A stripped binary is not checked.
 
+On x86_64, that is not enough: aws-lc also mixes the CPU's `RDRAND` instruction into every draw. `RDRAND` is an instruction, not a libc call, so no simulation can seed it, and code that draws through aws-lc there does not replay (the determinism check fails, for example with "the two runs sent different UDP payloads"). On aarch64, aws-lc draws through `getrandom` and replays. For crypto in simulations, use ring, which draws through `getrandom` on every CPU: rustls's and quinn's `ring` features with `rustls::crypto::ring::default_provider()`, and rcgen's `ring` backend. When a test binary links aws-lc on an x86_64 CPU with `RDRAND`, the start-up self-test prints a warning saying so.
+
 The first time a process uses aws-lc, it probes the random source. That one-time probe would land in whichever simulation runs first. Do it outside the simulation, on a thread of its own, because aws-lc also keeps a generator per thread:
 
 ```rust

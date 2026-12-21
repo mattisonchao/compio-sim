@@ -1,0 +1,134 @@
+//! Socket errors through libc: `SO_ERROR`, address families, a
+//! non-blocking connect and `shutdown` on sockets that are not streams.
+
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpListener, UdpSocket};
+use std::time::Duration;
+
+use compio::time::sleep;
+use compio_sim_conformance::conformance;
+use socket2::{Domain, SockAddr, SockAddrStorage, SockRef, Socket, Type};
+
+fn any_local() -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+}
+
+/// A loopback UDP port nobody holds.
+fn free_udp_port() -> u16 {
+    UdpSocket::bind(any_local())
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// The address `AF_UNSPEC`, which dissolves a datagram socket's association.
+fn unspecified() -> SockAddr {
+    let storage = SockAddrStorage::zeroed();
+    // SAFETY: a zeroed storage has the family `AF_UNSPEC`, which needs only
+    // the family field.
+    #[allow(unsafe_code)]
+    unsafe {
+        SockAddr::new(storage, size_of::<libc::sockaddr>() as libc::socklen_t)
+    }
+}
+
+conformance! {
+    /// Pins: reading SO_ERROR returns the pending error of a connected UDP socket (ECONNREFUSED from a closed port) and clears it.
+    async fn so_error_is_cleared_when_read() {
+        let socket = UdpSocket::bind(any_local()).unwrap();
+        socket.connect((Ipv4Addr::LOCALHOST, free_udp_port())).unwrap();
+        socket.send(b"x").unwrap();
+        sleep(Duration::from_millis(20)).await;
+        let err = socket.take_error().unwrap().expect("the refusal is pending");
+        assert_eq!(err.kind(), ErrorKind::ConnectionRefused);
+        assert!(socket.take_error().unwrap().is_none(), "SO_ERROR was not cleared");
+    }
+
+    /// Pins: connect with AF_UNSPEC dissolves a UDP socket's association: it succeeds, and the socket has no peer after.
+    async fn udp_connect_af_unspec_dissolves() {
+        let socket = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
+        socket.bind(&any_local().into()).unwrap();
+        let peer = UdpSocket::bind(any_local()).unwrap();
+        socket.connect(&peer.local_addr().unwrap().into()).unwrap();
+        socket.connect(&unspecified()).unwrap();
+        let err = socket.peer_addr().unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotConnected);
+    }
+
+    /// Pins: an IPv6-only UDP socket sending to an IPv4-mapped address fails with ENETUNREACH.
+    async fn v6_only_send_to_a_mapped_address_is_unreachable() {
+        let socket = Socket::new(Domain::IPV6, Type::DGRAM, None).unwrap();
+        socket.set_only_v6(true).unwrap();
+        socket.bind(&SocketAddr::from((Ipv6Addr::LOCALHOST, 0)).into()).unwrap();
+        let receiver = UdpSocket::bind(any_local()).unwrap();
+        let port = receiver.local_addr().unwrap().port();
+        let mapped = SocketAddrV6::new(Ipv4Addr::LOCALHOST.to_ipv6_mapped(), port, 0, 0);
+        let err = socket.send_to(b"x", &SocketAddr::V6(mapped).into()).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENETUNREACH));
+    }
+
+    /// Pins: an IPv4 UDP socket sending to an IPv6 address fails with EAFNOSUPPORT, and so does its connect.
+    async fn v4_socket_to_a_v6_address_is_unsupported() {
+        let receiver = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        let to = receiver.local_addr().unwrap();
+        let socket = UdpSocket::bind(any_local()).unwrap();
+        let err = socket.send_to(b"x", to).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EAFNOSUPPORT));
+        let err = socket.connect(to).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EAFNOSUPPORT));
+    }
+
+    /// Pins: a non-blocking TCP connect through libc returns EINPROGRESS, then completes with SO_ERROR 0.
+    async fn non_blocking_connect_is_in_progress() {
+        let listener = TcpListener::bind(any_local()).unwrap();
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let err = socket.connect(&listener.local_addr().unwrap().into()).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINPROGRESS));
+        sleep(Duration::from_millis(20)).await;
+        assert!(socket.take_error().unwrap().is_none());
+        assert_eq!(
+            socket.peer_addr().unwrap().as_socket(),
+            Some(listener.local_addr().unwrap())
+        );
+    }
+
+    /// Pins: a refused non-blocking TCP connect reports ECONNREFUSED through SO_ERROR (or at once), and SO_ERROR is clear after.
+    async fn refused_non_blocking_connect_reports_through_so_error() {
+        let port = {
+            let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            socket.bind(&any_local().into()).unwrap();
+            socket.local_addr().unwrap().as_socket().unwrap().port()
+        };
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        match socket.connect(&to.into()) {
+            Err(e) if e.raw_os_error() == Some(libc::EINPROGRESS) => {
+                sleep(Duration::from_millis(20)).await;
+                let err = socket.take_error().unwrap().expect("the refusal is pending");
+                assert_eq!(err.kind(), ErrorKind::ConnectionRefused);
+            }
+            Err(e) => assert_eq!(e.kind(), ErrorKind::ConnectionRefused),
+            Ok(()) => panic!("connected to a port nobody listens on"),
+        }
+        assert!(socket.take_error().unwrap().is_none());
+    }
+
+    /// Pins: shutdown on a TCP listener succeeds.
+    async fn shutdown_on_a_listener_succeeds() {
+        let listener = TcpListener::bind(any_local()).unwrap();
+        SockRef::from(&listener).shutdown(std::net::Shutdown::Both).unwrap();
+    }
+
+    /// Pins: shutdown on a connected UDP socket succeeds; on an unconnected one it fails with ENOTCONN.
+    async fn shutdown_on_udp_needs_a_peer() {
+        let socket = UdpSocket::bind(any_local()).unwrap();
+        let err = SockRef::from(&socket).shutdown(std::net::Shutdown::Both).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotConnected);
+        let peer = UdpSocket::bind(any_local()).unwrap();
+        socket.connect(peer.local_addr().unwrap()).unwrap();
+        SockRef::from(&socket).shutdown(std::net::Shutdown::Both).unwrap();
+    }
+}

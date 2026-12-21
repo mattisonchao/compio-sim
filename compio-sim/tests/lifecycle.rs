@@ -207,3 +207,39 @@ mod locals {
         .unwrap();
     }
 }
+
+#[test]
+fn a_machine_boot_callback_that_restarts_a_process_boots_it_once() {
+    use std::cell::Cell;
+
+    let mut sim = Builder::new().build().unwrap();
+    sim.block_on(async {
+        let m = machine::add("m", machine::add_datacenter());
+        let boots = Rc::new(Cell::new(0));
+        let counted = boots.clone();
+        let a = process::spawn_on(m, "a", move || {
+            let boots = counted.clone();
+            async move {
+                boots.set(boots.get() + 1);
+                std::future::pending::<()>().await;
+            }
+        });
+        lifecycle::on_event(move |e| {
+            if *e == E::MachineBoot(m) {
+                process::restart(a);
+            }
+        });
+        compio::time::sleep(std::time::Duration::from_millis(1)).await;
+        let seen = record();
+        machine::reboot(m);
+        compio::time::sleep(std::time::Duration::from_millis(1)).await;
+        let a_boots = seen
+            .borrow()
+            .iter()
+            .filter(|e| **e == E::ProcessBoot(a))
+            .count();
+        assert_eq!(a_boots, 1, "events: {:?}", seen.borrow());
+        assert_eq!(boots.get(), 2, "main ran once per boot");
+    })
+    .unwrap();
+}

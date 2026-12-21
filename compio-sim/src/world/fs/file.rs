@@ -9,7 +9,7 @@ use compio::driver::op::{Mode, OFlags};
 use compio::driver::sim::SimHandle;
 
 use super::path::{absolute, cpath};
-use super::{ChangeOp, Dirty, Fs, Kind, OpenFile, UMASK};
+use super::{ChangeOp, Dirty, Fs, Kind, MAX_OFFSET, OpenFile, UMASK, WriteSync};
 use crate::world::errno;
 
 impl Fs {
@@ -36,15 +36,22 @@ impl Fs {
         let read = access == OFlags::RDONLY || access == OFlags::RDWR;
         let write = access == OFlags::WRONLY || access == OFlags::RDWR;
         let path = absolute(base, cpath(path));
-        let resolved = self.resolve(&path, !flags.contains(OFlags::NOFOLLOW))?;
+        let exclusive = flags.contains(OFlags::CREATE) && flags.contains(OFlags::EXCL);
+        // With O_EXCL, Linux never follows a final symlink: the link itself
+        // is there, dangling or not.
+        let follow = !flags.contains(OFlags::NOFOLLOW) && !exclusive;
+        let resolved = self.resolve(&path, follow)?;
         let ino = match self.lookup(&resolved) {
             Some(ino) => {
-                if flags.contains(OFlags::CREATE) && flags.contains(OFlags::EXCL) {
+                if exclusive {
                     return Err(errno(libc::EEXIST));
                 }
                 let inode = &self.inodes[&ino];
                 match inode.kind {
-                    Kind::Dir if write => return Err(errno(libc::EISDIR)),
+                    // Linux refuses O_CREAT on a directory whatever the access.
+                    Kind::Dir if write || flags.contains(OFlags::CREATE) => {
+                        return Err(errno(libc::EISDIR));
+                    }
                     Kind::Dir => {}
                     _ if flags.contains(OFlags::DIRECTORY) => return Err(errno(libc::ENOTDIR)),
                     Kind::Symlink => return Err(errno(libc::ELOOP)),
@@ -81,6 +88,7 @@ impl Fs {
             read,
             write,
             append: flags.contains(OFlags::APPEND),
+            sync: write_sync(flags),
         })
     }
 
@@ -121,6 +129,9 @@ impl Fs {
         if !file.read {
             return Err(errno(libc::EBADF));
         }
+        if offset > MAX_OFFSET {
+            return Err(errno(libc::EINVAL));
+        }
         let data = inode.data.get(offset as usize..).unwrap_or_default();
         let n = data.len().min(buf.len());
         let (start, end) = (offset as usize, offset as usize + n);
@@ -147,14 +158,10 @@ impl Fs {
         if inode.kind == Kind::Dir {
             return Err(errno(libc::EISDIR));
         }
-        // Linux ignores the offset of a positional write to an O_APPEND file.
-        let start = if file.append {
-            inode.data.len()
-        } else {
-            offset as usize
-        };
+        let start = write_start(inode.data.len(), file.append, offset, data.len())?;
         let end = start + data.len();
         if inode.data.len() < end {
+            reserve(&mut inode.data, end)?;
             inode.data.resize(end, 0);
         }
         inode.data[start..end].copy_from_slice(data);
@@ -169,6 +176,11 @@ impl Fs {
             data: data.to_vec(),
         });
         inode.mtime = now;
+        match file.sync {
+            WriteSync::Off => {}
+            WriteSync::Data => self.sync(file, true),
+            WriteSync::All => self.sync(file, false),
+        }
         Ok(data.len())
     }
 
@@ -198,11 +210,52 @@ impl Fs {
         if !file.write {
             return Err(errno(libc::EINVAL));
         }
+        if size > MAX_OFFSET {
+            return Err(errno(libc::EINVAL));
+        }
         let Some(inode) = self.inodes.get_mut(&file.ino) else {
             return Err(errno(libc::EBADF));
         };
+        reserve(&mut inode.data, size as usize)?;
         inode.set_len(size as usize);
         inode.mtime = now;
         Ok(())
     }
+}
+
+/// What the writes of a file opened with `flags` make durable. `O_SYNC`
+/// includes `O_DSYNC`'s bit, and the raw bits are tested because rustix's
+/// raw Linux backend names `O_SYNC` as `OFlags::DSYNC`.
+fn write_sync(flags: OFlags) -> WriteSync {
+    let bits = flags.bits();
+    let has = |flag: i32| bits & flag.cast_unsigned() == flag.cast_unsigned();
+    if has(libc::O_SYNC) {
+        WriteSync::All
+    } else if has(libc::O_DSYNC) {
+        WriteSync::Data
+    } else {
+        WriteSync::Off
+    }
+}
+
+/// Where a write of `len` bytes at `offset` starts in a file of `size`
+/// bytes. As on Linux, an O_APPEND file ignores the offset, and a range
+/// past the largest offset is invalid.
+pub(super) fn write_start(size: usize, append: bool, offset: u64, len: usize) -> io::Result<usize> {
+    let start = if append { size as u64 } else { offset };
+    if start
+        .checked_add(len as u64)
+        .is_none_or(|end| end > MAX_OFFSET)
+    {
+        return Err(errno(libc::EINVAL));
+    }
+    Ok(start as usize)
+}
+
+/// Make room for a file's data to grow to `len` bytes. The data, holes
+/// included, is held in memory, so a size the host can't allocate fails
+/// with `ENOSPC` rather than aborting.
+fn reserve(data: &mut Vec<u8>, len: usize) -> io::Result<()> {
+    let more = len.saturating_sub(data.len());
+    data.try_reserve(more).map_err(|_| errno(libc::ENOSPC))
 }

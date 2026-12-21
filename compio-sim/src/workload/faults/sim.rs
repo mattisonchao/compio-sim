@@ -428,7 +428,12 @@ impl Workload for DiskFailures {
             let disk = Disk::from_machine(m);
             disk.set_faults(faults);
             if let Some(margin) = self.capacity_margin {
-                disk.set_capacity(Some(disk.usage() + FAULTS.below(margin + 1)));
+                // Up to `margin` more bytes, `margin` included; any number
+                // when that is every number.
+                let extra = margin
+                    .checked_add(1)
+                    .map_or_else(|| FAULTS.u64(), |n| FAULTS.below(n));
+                disk.set_capacity(Some(disk.usage().saturating_add(extra)));
             }
         }
         pending().await

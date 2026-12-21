@@ -71,6 +71,25 @@ impl Socket {
         }
     }
 
+    /// Whether this socket may connect or send to `addr`, as Linux checks
+    /// it: an IPv4 socket cannot reach an IPv6 address (`EAFNOSUPPORT`),
+    /// and an IPv6-only socket has no route to an IPv4-mapped one
+    /// (`ENETUNREACH`).
+    pub(super) fn check_family(&self, addr: &SockAddr) -> io::Result<()> {
+        let mapped = addr
+            .as_socket_ipv6()
+            .is_some_and(|a| a.ip().to_ipv4_mapped().is_some());
+        match self.family {
+            libc::AF_INET if addr.is_ipv6() => Err(errno(libc::EAFNOSUPPORT)),
+            libc::AF_INET6
+                if mapped && self.int_option((libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)) != 0 =>
+            {
+                Err(errno(libc::ENETUNREACH))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Whether this is an IPv6 socket that takes IPv4 traffic too: one with
     /// `IPV6_V6ONLY` off, as Linux leaves it by default.
     pub(super) fn dual_stack(&self) -> bool {
@@ -79,9 +98,10 @@ impl Socket {
     }
 
     /// Reads the option `name` at `level` into `buf`, as much as fits, at
-    /// time `now`, and returns its full length.
+    /// time `now`, and returns its full length. Reading `SO_ERROR` clears
+    /// the pending error.
     pub(crate) fn getsockopt(
-        &self,
+        &mut self,
         level: i32,
         name: i32,
         buf: &mut [u8],
@@ -96,10 +116,7 @@ impl Socket {
             }),
             (libc::SOL_SOCKET, libc::SO_PROTOCOL) => int(self.protocol),
             (libc::SOL_SOCKET, libc::SO_DOMAIN) => int(self.family),
-            (libc::SOL_SOCKET, libc::SO_ERROR) => match &self.state {
-                SocketState::Dgram(d) => int(d.error.unwrap_or(0)),
-                _ => int(0),
-            },
+            (libc::SOL_SOCKET, libc::SO_ERROR) => int(self.take_error().unwrap_or(0)),
             // compio-net reads a successful get as GSO support: one datagram
             // per send instead.
             (libc::SOL_UDP, libc::UDP_SEGMENT | libc::UDP_GRO) => {
@@ -113,6 +130,30 @@ impl Socket {
         let n = value.len().min(buf.len());
         buf[..n].copy_from_slice(&value[..n]);
         Ok(n)
+    }
+
+    /// The error pending on the socket, which `SO_ERROR` reads and clears,
+    /// as Linux's `sk_err`: a datagram socket's ICMP error, a failed
+    /// connect, or a reset no call has reported yet. A failed connect leaves
+    /// the socket free to connect again.
+    fn take_error(&mut self) -> Option<i32> {
+        match &mut self.state {
+            SocketState::Dgram(d) => d.error.take(),
+            SocketState::Connecting { result, .. } => {
+                let code = result.take()?.raw_os_error();
+                self.state = SocketState::Idle;
+                code
+            }
+            SocketState::Stream(s) if s.reset && !s.reset_reported => {
+                s.reset_reported = true;
+                Some(if s.timed_out {
+                    libc::ETIMEDOUT
+                } else {
+                    libc::ECONNRESET
+                })
+            }
+            _ => None,
+        }
     }
 
     /// The `struct tcp_info` of a TCP socket at time `now`. Like Linux,

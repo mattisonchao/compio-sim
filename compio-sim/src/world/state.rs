@@ -41,6 +41,9 @@ pub(crate) struct Config {
     pub(crate) time_wait: Option<Duration>,
     /// How TCP connections between machines break at random.
     pub(crate) tcp_failure: crate::net::TcpFailure,
+    /// Whether the network logs each message it handles; see
+    /// `net::log`.
+    pub(crate) net_log: bool,
 }
 
 impl Default for Config {
@@ -55,6 +58,7 @@ impl Default for Config {
             // Linux's `TCP_TIMEWAIT_LEN`.
             time_wait: Some(Duration::from_secs(60)),
             tcp_failure: crate::net::TcpFailure::new(),
+            net_log: net::log_from_env(),
         }
     }
 }
@@ -133,6 +137,7 @@ pub(crate) struct State {
 
 impl State {
     pub(super) fn new(shared: Rc<Shared>, config: Config) -> Self {
+        let net = net::Net::with_log(config.net_log);
         Self {
             config,
             host: Host::ROOT,
@@ -145,7 +150,7 @@ impl State {
             next_handle: 0,
             objects: BTreeMap::new(),
             owners: BTreeMap::new(),
-            net: net::Net::default(),
+            net,
             disks: BTreeMap::new(),
         }
     }

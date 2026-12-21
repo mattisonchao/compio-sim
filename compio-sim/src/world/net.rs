@@ -34,6 +34,7 @@ mod connect;
 mod failure;
 mod faults;
 mod hold;
+mod log;
 mod options;
 mod packet;
 mod socket;
@@ -43,7 +44,6 @@ mod waiters;
 
 use self::waiters::Waiters;
 
-pub(crate) use self::arrive::arrive;
 pub(crate) use self::bind::bind;
 pub(crate) use self::close::{close, forget, release_on_close, shutdown};
 pub(crate) use self::connect::{
@@ -54,6 +54,7 @@ pub(crate) use self::faults::{
     add_latency, clog, heal, heal_all, partition, rebind_nat, reset, set_udp_faults,
 };
 pub(crate) use self::hold::{drop_held, drop_held_from, hold, in_flight, release_hold};
+pub(crate) use self::log::{deliver, from_env as log_from_env};
 pub(crate) use self::options::{attach_program, keepalive_due, set_option};
 pub(crate) use self::transfer::{recv, send};
 
@@ -298,6 +299,8 @@ pub(crate) struct Net {
     // A running hash of every datagram sent on the network, in order.
     datagram_digest: u64,
     pub(crate) faults: Faults,
+    // The readable message log, off unless asked for.
+    log: log::Log,
 }
 
 /// A TCP connection closed by the side that closed first. It holds its

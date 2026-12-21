@@ -9,6 +9,7 @@ use socket2::SockAddr;
 
 use super::close::{Late, abort_after_close, peer_fin_after_close};
 use super::connect::clear_connect_timeout;
+use super::log::{self, Reason};
 use super::options::{arm_keepalive, clear_keepalive, heard};
 use super::packet::{flow_hash, is_unix, transmit_from};
 use super::{Addr, Kind, Packet, Received, Socket, SocketState, Stream};
@@ -186,6 +187,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             }
             _ => {
                 // The client gave up or closed: reset the server side.
+                log::dropped_on_arrival(st, Reason::Closed);
                 if let Ok(server) = result {
                     let unix = is_unix(st, server);
                     let host = st.socket(server).map_or(st.host, |s| s.host);
@@ -200,6 +202,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     ..
                 })) => {
                     if s.reset {
+                        log::dropped_on_arrival(st, Reason::Reset);
                         return;
                     }
                     let len = data.len();
@@ -220,10 +223,12 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 })) => {
                     // Data that overtook the handshake is lost; its bytes
                     // leave the sender's buffers.
+                    log::dropped_on_arrival(st, Reason::NotConnected);
                     read_by_peer(st, Some(from), data.len());
                 }
                 _ => {
                     // The receiver is gone: answer with a RST.
+                    log::dropped_on_arrival(st, Reason::Closed);
                     abort_after_close(st, to, Late::Data);
                     let unix = is_unix(st, from);
                     let host = st.socket(from).map_or(st.host, |s| s.host);
@@ -273,6 +278,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         || (st.net.nat_out.contains_key(&(to_host, *a))
                             && st.socket(sender).map(|s| s.host).ok() != Some(to_host))
                     {
+                        log::dropped_on_arrival(st, Reason::Nat);
                         return;
                     } else {
                         (to_host, to)
@@ -282,6 +288,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             };
             let Some(receiver) = st.net.lookup(Kind::Dgram, to_host, &to) else {
                 // Port unreachable: only a connected sender hears about it.
+                log::dropped_on_arrival(st, Reason::Unreachable);
                 if let Ok(Socket {
                     peer: Some(peer),
                     state: SocketState::Dgram(d),
@@ -310,6 +317,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             {
                 // A connected socket only takes datagrams from its peer.
                 if peer.as_ref().is_some_and(|p| *p != from) {
+                    log::dropped_on_arrival(st, Reason::NotFromPeer);
                     return;
                 }
                 d.inbox.push_back(Received {

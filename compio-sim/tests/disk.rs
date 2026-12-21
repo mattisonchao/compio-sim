@@ -6,8 +6,9 @@ use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
+use compio::BufResult;
 use compio::fs::{File, OpenOptions, Permissions};
-use compio::io::{AsyncReadAtExt, AsyncWriteAtExt};
+use compio::io::{AsyncReadAtExt, AsyncWriteAt, AsyncWriteAtExt};
 use compio_sim::Builder;
 use compio_sim::fs::{CrashPoint, Disk, DiskImage, DiskOp, OpFilter, RenameOrdering};
 
@@ -583,4 +584,27 @@ fn lenient_rename_does_not_order_writes_made_after_it() {
     }
     assert!(seen.contains(&512), "some seed loses the later write");
     assert!(seen.contains(&1024), "some seed keeps the later write");
+}
+
+#[test]
+fn a_file_past_the_largest_size_is_too_big() {
+    run(0, async |_disk| {
+        let mut file = open_rw("/data/big").await;
+        let largest = 1u64 << 30;
+        for offset in [largest, 1 << 40] {
+            let BufResult(res, _) = file.write_at(b"ab".to_vec(), offset).await;
+            assert_eq!(
+                res.unwrap_err().raw_os_error(),
+                Some(libc::EFBIG),
+                "write at {offset}"
+            );
+        }
+        let err = file.set_len(largest + 1).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EFBIG));
+        assert_eq!(
+            file.metadata().await.unwrap().len(),
+            0,
+            "nothing was written"
+        );
+    });
 }

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use super::file::write_span;
 use super::namespace::tree_of;
 use super::{Change, Dirty, Fs, Inode, Kind, OpenFile};
 
@@ -79,10 +80,9 @@ impl Fs {
         let Some(inode) = self.inodes.get(&file.ino) else {
             return 0;
         };
-        let start = if file.append {
-            inode.data.len()
-        } else {
-            offset as usize
+        // A write that can't go anywhere fails on its own, not for space.
+        let Ok((start, len)) = write_span(inode.data.len(), file.append, offset, len) else {
+            return 0;
         };
         (start + len).saturating_sub(inode.data.len()) as u64
     }

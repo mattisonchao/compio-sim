@@ -9,7 +9,7 @@ use compio::driver::op::{Mode, OFlags};
 use compio::driver::sim::SimHandle;
 
 use super::path::{absolute, cpath};
-use super::{ChangeOp, Dirty, Fs, Kind, OpenFile, UMASK};
+use super::{ChangeOp, Dirty, Fs, Kind, MAX_FILE_SIZE, MAX_OFFSET, OpenFile, UMASK};
 use crate::world::errno;
 
 impl Fs {
@@ -128,6 +128,9 @@ impl Fs {
         if !file.read {
             return Err(errno(libc::EBADF));
         }
+        if offset > MAX_OFFSET {
+            return Err(errno(libc::EINVAL));
+        }
         let data = inode.data.get(offset as usize..).unwrap_or_default();
         let n = data.len().min(buf.len());
         let (start, end) = (offset as usize, offset as usize + n);
@@ -154,13 +157,9 @@ impl Fs {
         if inode.kind == Kind::Dir {
             return Err(errno(libc::EISDIR));
         }
-        // Linux ignores the offset of a positional write to an O_APPEND file.
-        let start = if file.append {
-            inode.data.len()
-        } else {
-            offset as usize
-        };
-        let end = start + data.len();
+        let (start, len) = write_span(inode.data.len(), file.append, offset, data.len())?;
+        let data = &data[..len];
+        let end = start + len;
         if inode.data.len() < end {
             inode.data.resize(end, 0);
         }
@@ -205,6 +204,12 @@ impl Fs {
         if !file.write {
             return Err(errno(libc::EINVAL));
         }
+        if size > MAX_OFFSET {
+            return Err(errno(libc::EINVAL));
+        }
+        if size > MAX_FILE_SIZE {
+            return Err(errno(libc::EFBIG));
+        }
         let Some(inode) = self.inodes.get_mut(&file.ino) else {
             return Err(errno(libc::EBADF));
         };
@@ -212,4 +217,29 @@ impl Fs {
         inode.mtime = now;
         Ok(())
     }
+}
+
+/// Where a write of `len` bytes at `offset` goes in a file of `size` bytes,
+/// and how many of them fit. As on Linux, an O_APPEND file ignores the
+/// offset, a range past the largest offset is invalid, a write from the
+/// largest file size on fails with `EFBIG`, and one that crosses it is cut
+/// short.
+pub(super) fn write_span(
+    size: usize,
+    append: bool,
+    offset: u64,
+    len: usize,
+) -> io::Result<(usize, usize)> {
+    let start = if append { size as u64 } else { offset };
+    if start
+        .checked_add(len as u64)
+        .is_none_or(|end| end > MAX_OFFSET)
+    {
+        return Err(errno(libc::EINVAL));
+    }
+    if start >= MAX_FILE_SIZE {
+        return Err(errno(libc::EFBIG));
+    }
+    let fit = len.min((MAX_FILE_SIZE - start) as usize);
+    Ok((start as usize, fit))
 }

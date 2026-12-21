@@ -8,13 +8,13 @@ use std::time::Duration;
 use compio::driver::op::{Mode, OFlags};
 use compio::driver::sim::SimHandle;
 
-use super::path::{absolute, cpath};
+use super::path::{cpath, joined};
 use super::{ChangeOp, Dirty, Fs, Kind, MAX_OFFSET, OpenFile, UMASK, WriteSync};
 use crate::world::errno;
 
 impl Fs {
     pub(crate) fn make_socket_node(&mut self, path: &Path, now: Duration) -> io::Result<()> {
-        let path = self.resolve(&absolute(Path::new("/"), path), false)?;
+        let path = self.resolve(&joined(Path::new("/"), path), false)?;
         if self.lookup(&path).is_some() {
             return Err(errno(libc::EADDRINUSE));
         }
@@ -35,7 +35,7 @@ impl Fs {
         let access = flags & OFlags::RWMODE;
         let read = access == OFlags::RDONLY || access == OFlags::RDWR;
         let write = access == OFlags::WRONLY || access == OFlags::RDWR;
-        let path = absolute(base, cpath(path));
+        let path = joined(base, cpath(path));
         let exclusive = flags.contains(OFlags::CREATE) && flags.contains(OFlags::EXCL);
         // With O_EXCL, Linux never follows a final symlink: the link itself
         // is there, dangling or not.

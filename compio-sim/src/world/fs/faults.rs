@@ -49,8 +49,10 @@ impl Fs {
         if let Some(inode) = self.inodes.get_mut(&ino)
             && len > 0
         {
-            let start = offset as usize;
-            inode.bad.push((start, start + len as usize));
+            // A range past the largest offset ends there.
+            let start = usize::try_from(offset).unwrap_or(usize::MAX);
+            let end = start.saturating_add(usize::try_from(len).unwrap_or(usize::MAX));
+            inode.bad.push((start, end));
         }
     }
 

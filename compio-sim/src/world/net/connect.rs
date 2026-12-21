@@ -29,6 +29,10 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
         }
         SocketState::Idle | SocketState::Dgram(_) => {}
     }
+    // A Unix socket listens only under a name it was bound to.
+    if socket.is_unix() && !matches!(socket.local, Some(Addr::Unix(Some(_)) | Addr::Abstract(_))) {
+        return Err(errno(libc::EINVAL));
+    }
     autobind(st, h, None)?;
     let socket = st.socket_mut(h)?;
     let local = socket.local.clone().expect("bound");
@@ -50,7 +54,14 @@ pub(crate) fn accept(
 ) -> Poll<io::Result<(SimHandle, SockAddr)>> {
     let socket = st.socket_mut(h)?;
     let SocketState::Listening { queue, accepts } = &mut socket.state else {
-        return Poll::Ready(Err(errno(libc::EINVAL)));
+        // As on Linux: a datagram socket can't accept at all, a stream
+        // socket only while it listens.
+        let code = if socket.kind == Kind::Dgram {
+            libc::EOPNOTSUPP
+        } else {
+            libc::EINVAL
+        };
+        return Poll::Ready(Err(errno(code)));
     };
     match queue.pop_front() {
         Some((conn, from)) => {
@@ -116,7 +127,8 @@ pub(crate) fn connect(
             Poll::Ready(Ok(()))
         }
         SocketState::Stream(_) => Poll::Ready(Err(errno(libc::EISCONN))),
-        SocketState::Listening { .. } => Poll::Ready(Err(errno(libc::EINVAL))),
+        // A listener counts as connected, as on Linux.
+        SocketState::Listening { .. } => Poll::Ready(Err(errno(libc::EISCONN))),
         SocketState::Idle => {
             if socket.is_unix() {
                 match &dest {

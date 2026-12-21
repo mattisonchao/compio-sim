@@ -67,7 +67,7 @@ impl State {
     }
 
     /// Bring the disk back after a crash, or onto a new image: every open
-    /// file of it is gone, and it serves ops again.
+    /// file of it is closed, releasing its locks, and it serves ops again.
     pub(crate) fn restart(&mut self, image: Option<&fs::DiskImage>) {
         let host = self.host;
         let files: Vec<_> = self
@@ -79,7 +79,7 @@ impl State {
             .map(|(h, _)| *h)
             .collect();
         for h in files {
-            self.remove_object(h);
+            self.close_object(h, false);
         }
         let disk = self.disk_mut();
         disk.crashed = false;

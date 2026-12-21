@@ -29,11 +29,13 @@
 //! Set `COMPIO_SIM_NET_LOG=1` to print one line to stderr for each thing
 //! the network does with a TCP segment or UDP datagram: `send`, `hold` (by
 //! a partition or [`hold`]), `release`, `duplicate`, `drop` (with the
-//! reason: partition, loss, reset, a closed socket, an unreachable port,
-//! ...), `deliver` to the destination's network stack, and `receive` when
-//! a program reads it. Each line has the virtual time, the message's id as
-//! [`in_flight`] reports it, the protocol and kind, its payload length, and
-//! the machine and address at each end. Unix sockets are not logged.
+//! reason: partition, loss, a TCP failure, reset, a closed socket, an
+//! unreachable port, ...), `deliver` to the destination's network stack,
+//! and `receive` when a program reads it. Each line has the virtual time,
+//! the message's id as [`in_flight`] reports it (`#-` for a segment that a
+//! TCP failure breaks as it leaves, before it has one), the protocol and
+//! kind, its payload length, and the machine and address at each end.
+//! Unix sockets are not logged.
 //!
 //! The log only reads the network: a run draws, schedules and traces the
 //! same with it on or off. Replay a failing seed with it to see the

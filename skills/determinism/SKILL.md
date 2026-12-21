@@ -38,7 +38,7 @@ A split at a wake usually means code iterates something whose order the seed doe
 
 ## Seeing a seed's network messages
 
-With `--cfg compio_sim`, `COMPIO_SIM_NET_LOG=1` prints a line to stderr for every TCP segment and UDP datagram the simulated network handles: `send`, `hold` and `release` (partitions and `net::hold`), `duplicate`, `drop` with its reason (partition, loss, reset, a closed socket, an unreachable port, a rebound NAT, ...), `deliver` to the destination's network stack, and `receive` when the program reads it. Each line carries the virtual time, the message id that `net::in_flight` reports, the protocol and kind, the payload length, and the machine and address at each end. Replay a failing seed with it instead of adding prints:
+With `--cfg compio_sim`, `COMPIO_SIM_NET_LOG=1` prints a line to stderr for every TCP segment and UDP datagram the simulated network handles: `send`, `hold` and `release` (partitions and `net::hold`), `duplicate`, `drop` with its reason (partition, loss, a TCP failure, reset, a closed socket, an unreachable port, a rebound NAT, ...); a segment a TCP failure breaks has no id yet and shows `#-`, `deliver` to the destination's network stack, and `receive` when the program reads it. Each line carries the virtual time, the message id that `net::in_flight` reports, the protocol and kind, the payload length, and the machine and address at each end. Replay a failing seed with it instead of adding prints:
 
 ```sh
 COMPIO_SIM_NET_LOG=1 just sim-replay 17 my_test

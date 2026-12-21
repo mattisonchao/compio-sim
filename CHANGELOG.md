@@ -3,7 +3,13 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
-## 0.4.6 (unreleased)
+## 0.4.6 (2026-12-21)
+
+### Changed
+
+- Uses compio-dst 0.19.2-dst.5: executor use-after-free on drop during a
+  remote wake, and an io_uring accepted-socket fd leak on runtime drop,
+  are fixed upstream of the simulator; no API change.
 
 ### Fixed
 

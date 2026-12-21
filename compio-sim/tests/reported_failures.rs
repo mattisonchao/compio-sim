@@ -82,6 +82,47 @@ fn a_panic_in_a_detached_task_of_a_process_fails_the_run() {
 }
 
 #[test]
+fn a_panic_in_a_detached_task_of_the_test_body_fails_the_run() {
+    let mut sim = Builder::new().build().unwrap();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        sim.block_on(async {
+            compio::runtime::spawn(async { panic!("in a background task") }).detach();
+            sleep(Duration::from_secs(1)).await;
+        })
+    }));
+    assert!(result.is_err(), "the background task's panic was lost");
+}
+
+#[test]
+fn a_join_handle_dropped_after_its_task_panicked_fails_the_run() {
+    let mut sim = Builder::new().build().unwrap();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        sim.block_on(async {
+            let task = compio::runtime::spawn(async { panic!("before the drop") });
+            // Let the task panic while its handle is still held.
+            sleep(Duration::from_secs(1)).await;
+            drop(task);
+            sleep(Duration::from_secs(1)).await;
+        })
+    }));
+    assert!(result.is_err(), "the panic was dropped unread and lost");
+}
+
+#[test]
+fn a_panic_the_program_awaits_and_handles_does_not_fail_the_run() {
+    let mut sim = Builder::new().build().unwrap();
+    sim.block_on(async {
+        let task = compio::runtime::spawn(async { panic!("handled by the awaiter") });
+        let err = task.await.expect_err("the task panicked");
+        assert!(
+            matches!(err, compio::runtime::JoinError::Panicked(_)),
+            "the awaiter sees the panic"
+        );
+    })
+    .expect("a panic the program handles is not a failure");
+}
+
+#[test]
 fn a_failed_cas_explained_by_an_open_write_is_linearizable() {
     let h: History<KvOp<&str, u32>, KvRet<u32>> = History::new();
     drop(h.invoke(1, KvOp::Write("a", 2)));

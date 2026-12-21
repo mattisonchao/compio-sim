@@ -6,6 +6,7 @@ use compio::driver::sim::SimHandle;
 
 use super::arrive::arrive;
 use super::failure::{breaks, fail};
+use super::latency::delay;
 use super::log::{self, Reason};
 use super::{Addr, Flight, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
@@ -122,7 +123,7 @@ pub(super) fn transmit_from(
     let clogged = faults.clogged.get(&link).copied().unwrap_or_default();
     let floor = faults.floor.get(&link).copied().unwrap_or_default();
     let (reorder, duplicate) = (faults.udp_reorder, faults.udp_duplicate);
-    let at = (st.now + st.net_delay() + extra).max(clogged).max(floor);
+    let at = (st.now + delay(st, link) + extra).max(clogged).max(floor);
     let reordered = datagram && st.chance(RandomStream::Net, reorder);
     if datagram
         && st.chance(RandomStream::Net, duplicate)
@@ -145,7 +146,7 @@ pub(super) fn transmit_from(
         };
         let copy = new_flight(st, link, copy);
         log::duplicated(st, &copy);
-        let at = (st.now + st.net_delay() + extra).max(clogged).max(floor);
+        let at = (st.now + delay(st, link) + extra).max(clogged).max(floor);
         st.schedule(at, Event::Net(copy));
     }
     if reordered {

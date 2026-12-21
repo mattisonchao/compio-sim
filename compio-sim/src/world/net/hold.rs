@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use compio::driver::sim::SimHandle;
 
 use super::faults::links;
+use super::latency::delay;
 use super::log::{self, Reason};
 use super::packet::enqueue;
 use super::{Addr, Flight, Packet};
@@ -64,7 +65,7 @@ pub(super) fn send_released(st: &mut State, flight: Flight) {
     let clogged = faults.clogged.get(&link).copied().unwrap_or_default();
     let floor = faults.floor.get(&link).copied().unwrap_or_default();
     let last = faults.last.get(&link).copied().unwrap_or_default();
-    let at = (st.now + st.net_delay() + extra)
+    let at = (st.now + delay(st, link) + extra)
         .max(clogged)
         .max(floor)
         .max(last);

@@ -24,6 +24,8 @@ pub(super) use self::disk_ops::OpDesc;
 pub(crate) struct Config {
     /// One-way network delay, drawn per packet.
     pub(crate) net_latency: (Duration, Duration),
+    /// How the network delay is drawn between its bounds.
+    pub(crate) net_latency_distribution: crate::net::LatencyDistribution,
     /// Delay of a file operation.
     pub(crate) disk_latency: (Duration, Duration),
     /// Probability that a UDP datagram is lost.
@@ -50,6 +52,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             net_latency: (Duration::from_micros(50), Duration::from_millis(2)),
+            net_latency_distribution: crate::net::LatencyDistribution::Uniform,
             disk_latency: (Duration::from_micros(10), Duration::from_micros(500)),
             udp_loss: 0.0,
             cancelled_accept_lands: 0.0,
@@ -320,11 +323,6 @@ impl State {
     /// that a fault that is off leaves the rest of a seed's draws alone.
     pub(crate) fn chance(&mut self, stream: Stream, p: f64) -> bool {
         p > 0.0 && ((self.shared.draw(stream) >> 11) as f64) * (1.0 / (1u64 << 53) as f64) < p
-    }
-
-    pub(super) fn net_delay(&mut self) -> Duration {
-        let latency = self.config.net_latency;
-        self.draw(Stream::Net, latency)
     }
 
     pub(super) fn socket_mut(&mut self, h: SimHandle) -> io::Result<&mut Socket> {

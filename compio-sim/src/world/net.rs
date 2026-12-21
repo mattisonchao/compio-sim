@@ -34,6 +34,7 @@ mod connect;
 mod failure;
 mod faults;
 mod hold;
+mod latency;
 mod log;
 mod options;
 mod packet;
@@ -54,6 +55,7 @@ pub(crate) use self::faults::{
     add_latency, clog, heal, heal_all, partition, rebind_nat, reset, set_udp_faults,
 };
 pub(crate) use self::hold::{drop_held, drop_held_from, hold, in_flight, release_hold};
+pub(crate) use self::latency::{set_latency, set_latency_between};
 pub(crate) use self::log::{deliver, from_env as log_from_env};
 pub(crate) use self::options::{attach_program, keepalive_due, set_option};
 pub(crate) use self::transfer::{recv, send};
@@ -298,6 +300,10 @@ pub(crate) struct Net {
     pub(crate) down: BTreeSet<Host>,
     // A running hash of every datagram sent on the network, in order.
     datagram_digest: u64,
+    // The latency of every link without a setting of its own, in place of
+    // the configured one, and those of single links.
+    latency: Option<crate::net::Latency>,
+    link_latency: BTreeMap<(Host, Host), crate::net::Latency>,
     pub(crate) faults: Faults,
     // The readable message log, off unless asked for.
     log: log::Log,

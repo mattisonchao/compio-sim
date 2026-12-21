@@ -28,6 +28,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - `Disk::boot` leaves out image entries under a missing directory, as
   `Disk::snapshot` does, instead of keeping them where a new directory of
   that name would show them (#110).
+- `shutdown(SHUT_RD)` on a Unix listener keeps the connections already
+  queued, which can still be accepted, and refuses new ones, as on Linux,
+  instead of resetting the queue and failing `accept` with `EINVAL` (#117).
 
 ### Changed
 

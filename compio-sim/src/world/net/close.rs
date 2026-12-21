@@ -15,8 +15,8 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
     let socket = st.socket_mut(h)?;
     let stream = match &mut socket.state {
         SocketState::Stream(stream) => stream,
-        // As on Linux, shutting down a listener's read side stops it
-        // listening; its write side has nothing to shut.
+        // Shutting down a listener's read side stops new connections (see
+        // `stop_listening`); its write side has nothing to shut.
         SocketState::Listening { .. } => {
             if matches!(how, Shutdown::Read | Shutdown::Both) {
                 stop_listening(st, h);
@@ -48,39 +48,38 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
     Ok(())
 }
 
-/// Listener `h` stops listening: the connections nobody accepted are reset,
-/// waiting accepts fail with `EINVAL`, and, as on Linux, its address is
-/// free for another socket (a TCP one; a Unix one keeps its name).
-/// Listening again binds a TCP listener to a new port.
+/// Listener `h` is shut down for reading. A TCP listener stops listening:
+/// the connections nobody accepted are reset, waiting accepts fail with
+/// `EINVAL`, and its port is free for another socket; listening again binds
+/// a new one. A Unix listener, as on Linux, keeps its name and the
+/// connections already queued, which can still be accepted, but refuses
+/// new ones, even after another `listen`.
 fn stop_listening(st: &mut State, h: SimHandle) {
     let Ok(socket) = st.socket_mut(h) else {
         return;
     };
-    let (host, unix) = (socket.host, socket.is_unix());
+    let host = socket.host;
+    if socket.is_unix() {
+        let local = socket.local.clone();
+        if let Some(local) = local
+            && st.net.listeners.get(&(host, local.clone())) == Some(&h)
+        {
+            st.net.listeners.remove(&(host, local));
+        }
+        return;
+    }
     let SocketState::Listening { queue, accepts } =
         std::mem::replace(&mut socket.state, SocketState::Idle)
     else {
         return;
     };
     accepts.wake_all();
-    // A TCP listener gives its port up; a Unix one keeps its name.
-    let local = if unix {
-        socket.local.clone()
-    } else {
-        socket.local.take()
-    };
-    if let Some(local) = local {
-        if unix {
-            if st.net.listeners.get(&(host, local.clone())) == Some(&h) {
-                st.net.listeners.remove(&(host, local));
-            }
-        } else {
-            st.net.unbind(Kind::Stream, host, &local, h);
-        }
+    if let Some(local) = socket.local.take() {
+        st.net.unbind(Kind::Stream, host, &local, h);
     }
     for (conn, _) in queue {
         if let Some(Object::Socket(s)) = st.remove_object(conn) {
-            close_stream(st, host, unix, s.state, true);
+            close_stream(st, host, false, s.state, true);
         }
     }
 }

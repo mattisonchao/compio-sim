@@ -5,6 +5,10 @@
 //!
 //! - `sync_all` makes a file's content, size and permissions durable;
 //!   `sync_data` makes its content and size durable, but not its permissions.
+//!   A write to a file opened with `O_DSYNC` is durable when it returns, as
+//!   if `sync_data` followed it, and with `O_SYNC` as if `sync_all` did. A
+//!   new file's name still waits for its directory's sync. `O_DIRECT` is
+//!   ignored.
 //! - A new name, a rename, an unlink or a link is durable only once the
 //!   directory it changes is fsynced (open the directory and call
 //!   `sync_all`); a rename needs both directories.
@@ -19,6 +23,10 @@
 //!   ext4 does in its default `data=ordered` mode (the `auto_da_alloc` mount
 //!   option, also a default, detects the replace-via-rename pattern; see
 //!   <https://docs.kernel.org/admin-guide/ext4.html>).
+//! - An offset or size past `i64::MAX` fails with `EINVAL`, as on Linux.
+//!   File data, holes included, is held in memory: a write or `set_len` that
+//!   grows a file past what the host can allocate fails with `ENOSPC`, and
+//!   so does one past the disk's [capacity](Disk::set_capacity).
 //!
 //! [`Disk`] also counts operations and can fail, crash or pause the n-th one
 //! of those an [`OpFilter`] selects, keeps a per-path op trace, and takes and

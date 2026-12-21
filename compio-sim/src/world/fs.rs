@@ -44,6 +44,8 @@ const UID: u32 = 1000;
 const GID: u32 = 1000;
 const UMASK: u32 = 0o022;
 const MAX_SYMLINKS: usize = 40;
+/// The largest offset Linux takes: `loff_t` is signed.
+const MAX_OFFSET: u64 = i64::MAX.unsigned_abs();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -183,6 +185,18 @@ pub(crate) struct OpenFile {
     read: bool,
     write: bool,
     append: bool,
+    sync: WriteSync,
+}
+
+/// What a write makes durable before it returns, from `O_DSYNC` or `O_SYNC`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteSync {
+    /// Nothing: the write waits for a sync.
+    Off,
+    /// As `fdatasync` after it: the data and the size.
+    Data,
+    /// As `fsync` after it: the metadata too.
+    All,
 }
 
 impl OpenFile {

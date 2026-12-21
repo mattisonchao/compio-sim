@@ -6,10 +6,11 @@ use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
+use compio::BufResult;
 use compio::fs::{File, OpenOptions, Permissions};
-use compio::io::{AsyncReadAtExt, AsyncWriteAtExt};
+use compio::io::{AsyncReadAtExt, AsyncWriteAt, AsyncWriteAtExt};
 use compio_sim::Builder;
-use compio_sim::fs::{CrashPoint, Disk, DiskImage, DiskOp, OpFilter, RenameOrdering};
+use compio_sim::fs::{CrashPoint, Disk, DiskImage, DiskOp, ImageEntry, OpFilter, RenameOrdering};
 
 fn run<T>(seed: u64, f: impl AsyncFnOnce(Disk) -> T) -> T {
     let mut sim = Builder::new().seed(seed).build().unwrap();
@@ -583,4 +584,90 @@ fn lenient_rename_does_not_order_writes_made_after_it() {
     }
     assert!(seen.contains(&512), "some seed loses the later write");
     assert!(seen.contains(&1024), "some seed keeps the later write");
+}
+
+#[test]
+fn a_write_at_a_huge_offset_runs_out_of_space_without_allocating() {
+    run(0, async |disk| {
+        disk.set_capacity(1 << 20);
+        let mut file = open_rw("/data/big").await;
+        let BufResult(res, _) = file.write_at(b"ab".to_vec(), 1 << 40).await;
+        assert_eq!(res.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        assert_eq!(
+            file.metadata().await.unwrap().len(),
+            0,
+            "nothing was written"
+        );
+    });
+}
+
+async fn open_with(path: &str, flags: i32) -> File {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .custom_flags(flags)
+        .open(path)
+        .await
+        .unwrap()
+}
+
+/// What a power loss leaves of a four-sector write over a synced sector,
+/// through a file opened with `flags`.
+fn power_loss_after_write(seed: u64, flags: i32) -> Vec<u8> {
+    run(seed, async |disk| {
+        let mut file = open_with("/data/f", flags).await;
+        file.write_all_at(vec![b'a'; 512], 0).await.unwrap();
+        file.sync_all().await.unwrap();
+        sync_dir("/data").await;
+        file.write_all_at(vec![b'b'; 2048], 0).await.unwrap();
+        disk.power_loss();
+        read("/data/f").await
+    })
+}
+
+#[test]
+fn a_synchronous_write_survives_a_power_loss_and_a_plain_one_may_not() {
+    let mut plain_lost = false;
+    for seed in 0..32 {
+        for flags in [libc::O_DSYNC, libc::O_SYNC] {
+            let data = power_loss_after_write(seed, flags);
+            assert_eq!(data, vec![b'b'; 2048], "seed {seed}, flags {flags:#o}");
+        }
+        plain_lost |= power_loss_after_write(seed, 0) != vec![b'b'; 2048];
+    }
+    assert!(plain_lost, "some seed loses part of a plain write");
+}
+
+#[test]
+fn an_o_sync_write_makes_the_metadata_durable_and_an_o_dsync_one_does_not() {
+    for (flags, durable_mode) in [(libc::O_SYNC, 0o600), (libc::O_DSYNC, 0o644)] {
+        run(0, async |disk| {
+            let mut file = open_with("/data/f", flags).await;
+            sync_dir("/data").await;
+            file.set_permissions(Permissions::from_mode(0o600))
+                .await
+                .unwrap();
+            file.write_all_at(b"x".to_vec(), 0).await.unwrap();
+            let image = disk.snapshot();
+            assert_eq!(image.read("/data/f").unwrap(), b"x");
+            let Some(ImageEntry::File { mode, .. }) = image.entry("/data/f") else {
+                panic!("/data/f is not a durable file");
+            };
+            assert_eq!(*mode, durable_mode, "flags {flags:#o}");
+        });
+    }
+}
+
+#[test]
+fn a_new_o_dsync_file_waits_for_its_directory_sync() {
+    run(0, async |disk| {
+        let mut file = open_with("/data/new", libc::O_DSYNC).await;
+        file.write_all_at(b"x".to_vec(), 0).await.unwrap();
+        // The data is durable, but the name is not, so a power loss can
+        // still take the file.
+        assert!(disk.snapshot().entry("/data/new").is_none());
+        sync_dir("/data").await;
+        assert_eq!(disk.snapshot().read("/data/new").unwrap(), b"x");
+    });
 }

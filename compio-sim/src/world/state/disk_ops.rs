@@ -17,8 +17,13 @@ use crate::world::fs::Fs;
 impl State {
     /// A disk op was cancelled before it completed. A write may still land,
     /// as the kernel may already have taken it: for sure when
-    /// `land_cancelled_at` chose it, else with the disk's probability.
+    /// `land_cancelled_at` chose it, else with the disk's probability. A
+    /// write still in flight when a crash cut the power never lands.
     pub(in crate::world) fn cancel_disk_op(&mut self, gate: Gate) {
+        if self.disk_mut().crashed {
+            self.disk_mut().finish(gate.entry, Err(libc::EIO));
+            return;
+        }
         let p = self.disk_mut().faults.cancelled_write_lands;
         let result = match gate.landing {
             Some(landing) if gate.land || self.chance(Stream::Disk, p) => {

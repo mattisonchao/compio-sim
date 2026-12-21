@@ -81,7 +81,7 @@ pub(crate) enum Event {
     /// Wake an op whose simulated delay is over.
     Wake(Waker),
     /// A packet reaches the network stack.
-    Net(net::Packet),
+    Net(net::Flight),
     /// The connect timeout of a socket's attempt expires.
     ConnectTimeout(SimHandle),
     /// A keep-alive probe of a socket is due.
@@ -98,6 +98,11 @@ impl Host {
 
     pub(crate) fn of(machine: crate::machine::Machine) -> Self {
         Self(machine.id() + 1)
+    }
+
+    /// The machine this host is, or `None` for the code outside any process.
+    pub(crate) fn machine(self) -> Option<crate::machine::Machine> {
+        self.0.checked_sub(1).map(crate::machine::Machine)
     }
 }
 
@@ -219,6 +224,7 @@ impl State {
     pub(crate) fn power_off(&mut self, host: Host) {
         self.net.down.insert(host);
         self.net.forget_time_wait(host);
+        net::drop_held_from(self, host);
         let owned: Vec<_> = self
             .owners
             .iter()

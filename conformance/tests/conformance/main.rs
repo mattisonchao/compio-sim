@@ -13,6 +13,7 @@ mod dup;
 mod fs;
 mod fs_links;
 mod fs_open;
+mod hold;
 mod libc_sockets;
 mod mapped_bind;
 mod socket_edges;

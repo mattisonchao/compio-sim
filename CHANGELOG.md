@@ -5,6 +5,16 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ## Unreleased
 
+### Added
+
+- `net::hold` and `net::hold_oneway` queue every message between two
+  groups of machines, TCP segments and UDP datagrams (and so QUIC), until
+  `net::release` sends them in their original order with a fresh latency.
+  `net::in_flight` lists the messages on their way or held between two
+  groups (protocol, machines, addresses, length, send time), and
+  `net::drop_held` loses one held datagram. `heal_all` releases holds too
+  (#89).
+
 ### Changed
 
 - Tooling: `just sim-test`, and so `just release-check`, runs each test's

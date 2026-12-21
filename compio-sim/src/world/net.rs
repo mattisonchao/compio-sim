@@ -7,8 +7,9 @@
 //! stream keeps its bytes in order; datagrams may overtake each other.
 //!
 //! Faults act on links, one direction each, as packets are sent: partitions
-//! (which hold stream packets and drop datagrams), clogs, extra latency,
-//! connection resets, and datagram loss, duplication and reordering.
+//! (which hold stream packets and drop datagrams), holds (which queue every
+//! packet until released), clogs, extra latency, connection resets, and
+//! datagram loss, duplication and reordering.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
@@ -30,6 +31,7 @@ mod bind;
 mod close;
 mod connect;
 mod faults;
+mod hold;
 mod options;
 mod packet;
 mod socket;
@@ -48,6 +50,7 @@ pub(crate) use self::connect::{
 pub(crate) use self::faults::{
     add_latency, clog, heal, heal_all, partition, rebind_nat, reset, set_udp_faults,
 };
+pub(crate) use self::hold::{drop_held, drop_held_from, hold, in_flight, release_hold};
 pub(crate) use self::options::{attach_program, keepalive_due, set_option};
 pub(crate) use self::transfer::{recv, send};
 
@@ -354,14 +357,31 @@ pub(crate) enum Packet {
     },
 }
 
+/// A packet sent over a link between two hosts, on its way or held.
+pub(crate) struct Flight {
+    pub(crate) packet: Packet,
+    link: (Host, Host),
+    // When it was sent.
+    sent: Duration,
+    // Its place in the order packets were sent over links, which
+    // `net::in_flight` reports as its id.
+    id: u64,
+}
+
 /// The faults on the links between hosts. A link is one direction.
 #[derive(Default)]
 pub(crate) struct Faults {
     blocked: BTreeSet<(Host, Host)>,
+    // The links `net::hold` holds, and the packets they hold, in the order
+    // they were sent.
+    holding: BTreeSet<(Host, Host)>,
+    on_hold: Vec<Flight>,
+    // The id of the last packet sent over a link.
+    last_flight: u64,
     clogged: BTreeMap<(Host, Host), Duration>,
     latency: BTreeMap<(Host, Host), Duration>,
     // Stream packets a partition holds, in the order they were sent.
-    held: Vec<((Host, Host), Packet)>,
+    held: Vec<Flight>,
     // When the last packet sent over a link arrives, and the earliest any
     // new one may: after the packets released by a heal.
     last: BTreeMap<(Host, Host), Duration>,

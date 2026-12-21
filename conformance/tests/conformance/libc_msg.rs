@@ -361,3 +361,25 @@ conformance! {
         assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
     }
 }
+
+conformance! {
+    /// Pins: readv and writev fail with EINVAL for a negative count or one
+    /// past IOV_MAX (1024), without reading the array.
+    async fn readv_and_writev_check_their_count() {
+        let (a, b) = udp_pair(v4());
+        a.connect(b.local_addr().unwrap()).unwrap();
+        b.connect(a.local_addr().unwrap()).unwrap();
+        let mut buf = [0u8; 8];
+        let iov: Vec<libc::iovec> = (0..1025)
+            .map(|_| libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() })
+            .collect();
+        for count in [-1, 1025] {
+            // SAFETY: the array holds 1025 iovecs of one live buffer.
+            let err = result(unsafe { libc::writev(a.as_raw_fd(), iov.as_ptr(), count) }).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EINVAL), "writev {count}");
+            // SAFETY: as above.
+            let err = result(unsafe { libc::readv(b.as_raw_fd(), iov.as_ptr(), count) }).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EINVAL), "readv {count}");
+        }
+    }
+}

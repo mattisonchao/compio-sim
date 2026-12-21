@@ -12,6 +12,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - libc `sendmsg` reads a `msg_namelen` of 0 as no destination and clamps a
   longer one than a `sockaddr_storage`, and a datagram destination too
   short for its family fails with `EINVAL`, as on Linux (#99).
+- libc `readv` and `writev` on a simulated socket fail with `EINVAL` for a
+  negative count or one past 1024, instead of reading it as 0 (#100).
 
 ### Changed
 

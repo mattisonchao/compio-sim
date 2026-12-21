@@ -281,11 +281,22 @@ pub(super) unsafe fn readv(fd: c_int, iov: *const iovec, iovcnt: c_int) -> Optio
     if fd <= 2 || !is_simulated_socket(fd) {
         return None;
     }
+    let Some(iovcnt) = iov_count(iovcnt) else {
+        return Some(count(Err(errno(libc::EINVAL))));
+    };
     // SAFETY: the caller passes `iovcnt` valid iovecs.
-    let mut bufs = unsafe { slices_mut(iov, usize::try_from(iovcnt).unwrap_or(0)) };
+    let mut bufs = unsafe { slices_mut(iov, iovcnt) };
     Some(count(
         recv_on("read", fd, &mut bufs, &mut [], 0)?.map(|m| m.len),
     ))
+}
+
+/// The number of iovecs a `readv` or `writev` takes: from 0 to `IOV_MAX`
+/// (1024), as on Linux, which fails any other count with `EINVAL` before it
+/// reads the array.
+fn iov_count(iovcnt: c_int) -> Option<usize> {
+    const IOV_MAX: usize = 1024;
+    usize::try_from(iovcnt).ok().filter(|n| *n <= IOV_MAX)
 }
 
 /// `write` on simulated socket `fd`; see [`read`].
@@ -311,8 +322,11 @@ pub(super) unsafe fn writev(fd: c_int, iov: *const iovec, iovcnt: c_int) -> Opti
     if fd <= 2 || !is_simulated_socket(fd) {
         return None;
     }
+    let Some(iovcnt) = iov_count(iovcnt) else {
+        return Some(count(Err(errno(libc::EINVAL))));
+    };
     // SAFETY: the caller passes `iovcnt` valid iovecs.
-    let bufs = unsafe { slices(iov, usize::try_from(iovcnt).unwrap_or(0)) };
+    let bufs = unsafe { slices(iov, iovcnt) };
     Some(count(send_on("write", fd, &bufs, &[], || Ok(None), 0)?))
 }
 

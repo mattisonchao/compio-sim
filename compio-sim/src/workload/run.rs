@@ -227,7 +227,10 @@ async fn execute(spec: TestSpec) {
         }
     }
 
-    // Start, with the faults.
+    // Start, with the faults. Quiescence brings the disks back to how setup
+    // left them.
+    #[cfg(compio_sim)]
+    let disks = DiskSettings::of(&run);
     run.phase.set(Phase::Start);
     run.start_ends.set(crate::time::elapsed() + duration);
     set_buggify(buggify_on);
@@ -275,6 +278,8 @@ async fn execute(spec: TestSpec) {
     // Quiescence.
     run.phase.set(Phase::Quiescence);
     set_buggify(false);
+    #[cfg(compio_sim)]
+    disks.restore();
     quiesce(&run);
 
     // Checks, within the liveness window.
@@ -314,17 +319,35 @@ async fn execute(spec: TestSpec) {
     }
 }
 
-/// Stops every fault and brings back what is down.
-pub(super) fn quiesce(run: &Run) {
-    #[cfg(compio_sim)]
-    {
-        crate::net::heal_all();
-        for (_, _, m) in &run.members {
+/// The faults and capacity of each member's disk.
+#[cfg(compio_sim)]
+struct DiskSettings(Vec<(crate::fs::Disk, crate::fs::DiskFaults, Option<u64>)>);
+
+#[cfg(compio_sim)]
+impl DiskSettings {
+    /// The settings of the disks of `run`'s members now.
+    fn of(run: &Run) -> Self {
+        let disks = run.members.iter().map(|(_, _, m)| {
             let disk = crate::fs::Disk::from_machine(*m);
-            disk.set_faults(crate::fs::DiskFaults::new());
-            disk.set_capacity(None);
+            (disk, disk.faults(), disk.capacity())
+        });
+        Self(disks.collect())
+    }
+
+    /// Puts the settings back, ending the faults set since.
+    fn restore(&self) {
+        for (disk, faults, capacity) in &self.0 {
+            disk.set_faults(faults.clone());
+            disk.set_capacity(*capacity);
         }
     }
+}
+
+/// Stops every fault and brings back what is down. The disks keep the
+/// faults and capacity the caller put back.
+pub(super) fn quiesce(run: &Run) {
+    #[cfg(compio_sim)]
+    crate::net::heal_all();
     for (_, _, m) in &run.members {
         if !machine::is_up(*m) {
             machine::reboot(*m);

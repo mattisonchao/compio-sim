@@ -20,9 +20,11 @@
 //!    workloads running alongside. It ends when every workload's `start`
 //!    has returned; with no workloads, it lasts the whole duration.
 //!    `buggify!` fires only in this phase;
-//! 4. **quiescence**: the faults stop. The network heals, disk faults turn
-//!    off, and every machine and process that is down boots again. Clock
-//!    skews stay, so the checks also run on skewed clocks;
+//! 4. **quiescence**: the faults stop. The network heals, each disk gets
+//!    back the faults and capacity it had when setup ended (none, unless a
+//!    workload set them in `setup`), and every machine and process that is
+//!    down boots again. Clock skews stay, so the checks also run on skewed
+//!    clocks;
 //! 5. **check**: every workload's [`check`](Workload::check), which must all
 //!    finish within the [liveness window](TestSpec::liveness). A cluster
 //!    that does not recover in time fails the run as stuck, with a report of

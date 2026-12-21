@@ -202,6 +202,11 @@ impl Disk {
         self.with(|st| st.disk_mut().capacity = bytes);
     }
 
+    /// The limit [`Disk::set_capacity`] set, if any.
+    pub(crate) fn capacity(self) -> Option<u64> {
+        self.with(|st| st.disk_mut().capacity)
+    }
+
     /// Sets how a rename that replaces an existing file is ordered against
     /// the moved file's unsynced writes. [`RenameOrdering::Strict`], the
     /// default, promises only what POSIX does; [`RenameOrdering::Lenient`]

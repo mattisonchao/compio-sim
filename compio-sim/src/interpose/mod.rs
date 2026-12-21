@@ -22,6 +22,8 @@
 //!   escapes, never to the placeholder fd.
 //! - [`escape`]: calls that create real files or threads, resolve
 //!   names or sleep are reported as escapes.
+//! - [`dup`]: `dup`, `dup2`, `dup3` and `fcntl(F_DUPFD)` of a simulated
+//!   socket's fd make another fd of the same socket.
 //! - `posix_fadvise` on a simulated file is recorded in its disk's trace.
 //!
 //! The functions must never panic or unwind: they are called through C
@@ -30,6 +32,7 @@
 #![allow(unsafe_code)]
 
 pub(crate) mod clock;
+mod dup;
 mod elf;
 pub(crate) mod entropy;
 pub(crate) mod escape;

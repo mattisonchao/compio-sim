@@ -34,6 +34,30 @@
 //! `rand`, `getrandom`, TLS libraries) is seeded from the simulation. Calls
 //! that go around compio to the real machine are reported; see [`escape`].
 //!
+//! # Hash maps and determinism
+//!
+//! `std`'s `HashMap` and `HashSet` hash with `RandomState`, whose keys come
+//! from the OS random source once per thread; each new map then takes the
+//! next keys from a counter the thread keeps. With `--cfg compio_sim` on
+//! Linux, a thread that makes its first map inside a simulation gets its
+//! keys from the seed, so its maps iterate in the same order on every run.
+//! A thread that made a map before the simulation was built, or ran another
+//! simulation already, keeps keys and a counter the seed did not decide: two
+//! runs of a seed then iterate their maps differently, and if code iterates
+//! a map on a wake path, tasks wake in a different order and the runs split.
+//!
+//! - The [runner] runs every seed on a fresh thread, so tests that use it
+//!   need nothing more.
+//! - A harness that builds simulations itself with [`Builder`] should build
+//!   each on a fresh thread with [`on_fresh_thread`].
+//! - [`Builder::build`] warns once per thread when it finds keys made
+//!   before the simulation. Under [`Builder::check_determinism`], which the
+//!   runner turns on when it checks determinism, the run fails instead with
+//!   [`Error::StaleHashKeys`].
+//! - A map that must iterate in the same order whatever thread it is made
+//!   on can use a fixed hasher, such as
+//!   [`BuildHasherDefault`](std::hash::BuildHasherDefault), or a `BTreeMap`.
+//!
 //! [compio]: https://docs.rs/compio
 
 pub mod buggify;
@@ -41,7 +65,9 @@ mod clock;
 mod cluster;
 mod context;
 pub mod coverage;
+mod divergence;
 pub mod escape;
+mod fresh_thread;
 #[cfg(compio_sim)]
 pub mod fs;
 mod host;
@@ -68,7 +94,9 @@ pub use compio_sim_buggify::{CoreLocal, ProcessLocal, buggify, core_local, proce
 pub use compio_sim_macros::test;
 
 pub use crate::context::{is_simulation, outside_simulation, seed};
+pub use crate::divergence::DivergenceReport;
 pub use crate::escape::Escapes;
+pub use crate::fresh_thread::on_fresh_thread;
 pub use crate::process::core_index;
 pub use crate::sched::Scheduling;
 pub use crate::sim::{Builder, Error, LivelockCause, Sim};

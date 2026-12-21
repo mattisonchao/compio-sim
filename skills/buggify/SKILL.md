@@ -9,7 +9,7 @@ All three live in `compio-sim-buggify`, a tiny crate without dependencies. Libra
 
 ```toml
 [dependencies]
-compio-sim-buggify = "0.3.2"
+compio-sim-buggify = "0.4.0"
 ```
 
 ## buggify!
@@ -47,11 +47,29 @@ if buggify!(name = "wal-read-next", p = 0.01) { /* .. */ } // with probability 1
 | `buggify::force_with(name, p)` | `buggify_force_with(name, p)` | fires with probability `p` |
 | `buggify::disable(name)` | `buggify_disable(name)` | never fires |
 | `buggify::force_value(name, v)` | `buggify_force_value(name, v)` | `compio_sim_buggify::value::<T>(name)` returns a clone of `v` |
+| `buggify::unforce(name)` | `buggify_unforce(name)` | removes the forces above: the sites act as written again |
 
 - A force overrides the seed's choice for the site, and also the `TestSpec` switch that keeps `buggify!` off outside the start phase.
 - Forces last until the simulation ends. Each force is recorded in the trace (`Event::BuggifyForce`).
 - A forced name that no site reached by the end of the run fails it: `forced site "x" never reached`. Call `buggify::allow_unreached()` (or `Builder::buggify_allow_unreached(true)`) when that is expected.
 - `value::<T>(name)` is `None` when nothing was forced, outside a simulation, and without the cfg. It panics if the forced value is not a `T`.
+
+### Sites that are off unless forced
+
+A site that should only ever fire in the tests that ask for it is written with `off`:
+
+```rust
+if buggify!(name = "disk-full", off) { /* .. */ }
+
+// The caller decides when it fires, here from a forced value; the coverage
+// report counts the fires.
+let delay = value::<Duration>("advertise-delay");
+if buggify!(name = "advertise-delay", off, fired = delay.is_some()) { /* .. */ }
+```
+
+- An `off` site never draws from the seed, so adding one (or a site with `p = 0`) leaves every existing seed's run, and its trace, exactly as it was.
+- It fires when its name is forced, with the force's probability. With `fired = expr` it otherwise fires when `expr` is true; without the cfg `expr` is not evaluated.
+- The coverage report counts how often it was reached and fired.
 
 ### Migrating from a failpoint registry
 

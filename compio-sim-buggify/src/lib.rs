@@ -36,8 +36,9 @@
 //! enabled together, and the trace and the coverage report show the name. A
 //! test can force a named failpoint on, with a probability, or off, and hand
 //! it a value of any type that the site reads with [`value`]; the forcing
-//! functions are in compio-sim's `buggify` module. This replaces a failpoint
-//! registry:
+//! functions are in compio-sim's `buggify` module. `buggify!(name = "wal-read",
+//! off)` is a site that fires only when a test forces it, and draws nothing
+//! from the seed. This replaces a failpoint registry:
 //!
 //! ```
 //! use std::io;

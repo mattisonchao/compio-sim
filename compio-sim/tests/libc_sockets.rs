@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -526,7 +526,7 @@ fn a_recv_with_msg_dontwait_fails_with_eagain() {
 }
 
 #[test]
-fn a_std_accept_on_a_simulated_listener_is_an_escape() {
+fn a_std_accept_that_would_wait_for_a_task_is_an_escape() {
     let mut error = None;
     let result = sim(0).block_on(async {
         let listener = std::net::TcpListener::bind("127.0.0.1:80").unwrap();
@@ -540,6 +540,115 @@ fn a_std_accept_on_a_simulated_listener_is_an_escape() {
         other => panic!("expected an escape, got {other:?}"),
     }
     assert_eq!(error.unwrap().raw_os_error(), Some(libc::EPERM));
+}
+
+/// The status flags (`F_GETFL`) and fd flags (`F_GETFD`) of `fd`.
+fn fd_flags(fd: &impl AsRawFd) -> (i32, i32) {
+    // SAFETY: `F_GETFL` and `F_GETFD` take no argument and only read flags.
+    unsafe {
+        (
+            libc::fcntl(fd.as_raw_fd(), libc::F_GETFL),
+            libc::fcntl(fd.as_raw_fd(), libc::F_GETFD),
+        )
+    }
+}
+
+#[compio_sim::test]
+async fn a_std_accept_takes_a_queued_std_connection() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client = std::net::TcpStream::connect(addr).unwrap();
+    let (mut server, from) = listener.accept().unwrap();
+    assert_eq!(from, client.local_addr().unwrap());
+    assert_eq!(server.local_addr().unwrap(), addr);
+    assert_eq!(server.peer_addr().unwrap(), from);
+    // std accepts with SOCK_CLOEXEC, and the new socket blocks.
+    let (status, fd) = fd_flags(&server);
+    assert_eq!(status & libc::O_NONBLOCK, 0);
+    assert_ne!(fd & libc::FD_CLOEXEC, 0);
+    client.write_all(b"ping").unwrap();
+    let mut got = [0; 4];
+    server.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"ping");
+}
+
+#[compio_sim::test]
+async fn a_std_accept_waits_for_a_compio_connect_on_the_network() {
+    let dc = machine::add_datacenter();
+    let (server, client) = (machine::add("server", dc), machine::add("client", dc));
+    net::add_latency(server, client, Duration::from_millis(5));
+    let at = SocketAddr::new(server.ip(), 80);
+    let said = Rc::new(RefCell::new(None));
+    let out = said.clone();
+    process::spawn_on(server, "server", move || {
+        let out = out.clone();
+        async move {
+            let listener = std::net::TcpListener::bind(at).unwrap();
+            // The client's SYN leaves at 1 ms and lands at 6 ms or later:
+            // the accept blocks until it lands, with no other task running.
+            compio::time::sleep(Duration::from_millis(2)).await;
+            let before = compio_sim::time::elapsed();
+            let (conn, from) = listener.accept().unwrap();
+            assert!(compio_sim::time::elapsed() > before, "the accept waited");
+            assert_eq!(from.ip(), client.ip());
+            let mut conn = TcpStream::from_std(conn).unwrap();
+            let BufResult(res, buf) = conn.read_exact(vec![0; 5]).await;
+            res.unwrap();
+            *out.borrow_mut() = Some(buf);
+        }
+    });
+    compio::time::sleep(Duration::from_millis(1)).await;
+    process::spawn_on(client, "client", move || async move {
+        let mut conn = TcpStream::connect(at).await.unwrap();
+        conn.write_all(b"hello".to_vec()).await.0.unwrap();
+        std::future::pending::<()>().await;
+    });
+    while said.borrow().is_none() {
+        compio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(said.borrow().as_deref(), Some(&b"hello"[..]));
+}
+
+#[compio_sim::test]
+async fn a_non_blocking_std_accept_with_nothing_queued_fails_with_would_block() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let err = listener.accept().unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    let addr = listener.local_addr().unwrap();
+    let _client = std::net::TcpStream::connect(addr).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    // std's accept asks for no SOCK_NONBLOCK: the new socket blocks.
+    assert_eq!(fd_flags(&server).0 & libc::O_NONBLOCK, 0);
+}
+
+#[compio_sim::test]
+async fn accept4_sets_the_new_sockets_flags() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _a = std::net::TcpStream::connect(addr).unwrap();
+    let _b = std::net::TcpStream::connect(addr).unwrap();
+    let take = |flags| {
+        // SAFETY: a null address is allowed; the result is a new fd or -1.
+        let fd = unsafe {
+            libc::accept4(
+                listener.as_raw_fd(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                flags,
+            )
+        };
+        assert!(fd >= 0, "accept4: {}", io::Error::last_os_error());
+        // SAFETY: accept4 returned a new fd that nothing else owns.
+        unsafe { OwnedFd::from_raw_fd(fd) }
+    };
+    let (status, fd) = fd_flags(&take(libc::SOCK_NONBLOCK));
+    assert_ne!(status & libc::O_NONBLOCK, 0);
+    assert_eq!(fd & libc::FD_CLOEXEC, 0);
+    let (status, fd) = fd_flags(&take(libc::SOCK_CLOEXEC));
+    assert_eq!(status & libc::O_NONBLOCK, 0);
+    assert_ne!(fd & libc::FD_CLOEXEC, 0);
 }
 
 #[test]

@@ -9,9 +9,12 @@
 mod close_releases;
 mod dir_lock;
 mod dns;
+mod dup;
 mod fs;
 mod libc_sockets;
+mod mapped_bind;
 mod socket_edges;
 mod tcp;
+mod tcp_info;
 mod udp;
 mod unix;

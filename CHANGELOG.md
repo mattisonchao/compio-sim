@@ -3,6 +3,121 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.0
+
+### Added
+
+- `runner::Config` shows the seeds it will run and whether it checks
+  determinism as the public fields `seeds`, `check_determinism` and
+  `check_determinism_seeds`, so code that reads the configuration from the
+  environment sees what it selected (#20, #26).
+- `Config::check_determinism_seeds(n)` and
+  `COMPIO_SIM_CHECK_DETERMINISM_SEEDS=<n>` limit the determinism check to the
+  first `n` seeds of a sweep and run the rest once. A single-seed replay is
+  always checked (#26).
+- `Config::run_once(name, body)` runs a body once under the first configured
+  seed and returns its value, with the same seed variables and replay line
+  as a sweep (#20).
+- `Config::configure(f)` sets `Builder` defaults for every test of a
+  configuration. They apply before a test's own `Test::configure`, so the
+  test's settings win (#21).
+- `Config::run` and `Config::run_test` return a `runner::Sweep` with the
+  seeds that ran and the coverage report they added up to (#25).
+- `Config::report_dir(dir)` and `COMPIO_SIM_REPORT=<dir>` append one JSON line
+  per passing sweep (test name, seeds, `sometimes!`/`always!` counts and
+  `buggify!` failpoints reached and fired) to `<dir>/<test binary>.jsonl`,
+  for CI summaries (#25).
+- `Builder::build` detects `std` hash-map keys (`RandomState`) that the thread
+  made before the simulation, which make maps iterate in an order the seed
+  does not decide. It warns once per thread; under the new
+  `Builder::check_determinism`, which the runner sets for the seeds it
+  checks, the run fails with `Error::StaleHashKeys`, naming the cause (#32).
+- `compio_sim::on_fresh_thread(f)` runs a closure on a fresh thread, as the
+  runner runs each seed, for harnesses that build simulations themselves. The
+  crate docs gain a section, "Hash maps and determinism" (#32).
+- Under `Builder::check_determinism`, the trace records each task wake and
+  poll (`Event::Wake`, `Event::Poll`) with the Random and PCT schedulers, so
+  two runs that wake tasks in another order fail the determinism check at the
+  first differing wake rather than at the end of the trace. Without the check
+  nothing more is recorded (#19).
+- `Trace::divergence_report` and the runner's determinism failure now explain
+  the split: both runs' events at the first difference with the task that
+  made each and the call site of `compio_sim::rand` draws, the runnable tasks
+  at a differing wake or poll, and a few events before and after (#19).
+- `Config::warm_up(true)` and `COMPIO_SIM_WARM_UP=1` run the first seed once,
+  discarded, before the sweep, so process-wide state made lazily on first use
+  no longer fails the determinism check of whichever test runs first (#19).
+- `buggify!(name = .., off)`: a site that is off unless a test forces it and
+  never draws from the seed, so adding one leaves every seed's trace as it
+  was. `buggify!(name = .., off, fired = expr)` lets the caller decide when it
+  fires, and the coverage report counts it. `buggify::unforce` and
+  `Builder::buggify_unforce` undo a force (#23).
+- Names for machines and processes: `Machine::name`, `Process::name`,
+  `machine::by_name` and `process::by_name`. An empty name becomes
+  `machine-<number>` or `process-<number>`. The trace keeps the names
+  (`Trace::machine_name`, `Trace::process_name`, `Trace::describe`, and a
+  `Display` with one event a line), and the report of a seed that does not
+  replay names the processes its differing events are about (#22).
+- `getsockopt(IPPROTO_TCP, TCP_INFO)` on simulated TCP sockets: a Linux
+  `struct tcp_info` with the connection's state, byte and segment counters,
+  a smoothed round-trip time from the simulated path latency, and its
+  delivery rate. A listener reports `LISTEN`; UDP and Unix sockets fail with
+  `EOPNOTSUPP`, as on Linux. Conformance cases pin the shared behaviour (#34).
+- libc `accept` and `accept4` on a simulated listener are served, as `recv`
+  is: a queued connection comes back at once with a new fd and the peer's
+  address, a connection still on the network is waited for (the world
+  delivers its own events), and a listener with `O_NONBLOCK` fails with
+  `EAGAIN`. A std `TcpListener` built in a simulation now accepts; it was an
+  escape. `accept4` sets the new fd's `SOCK_NONBLOCK` and `SOCK_CLOEXEC`
+  (#27).
+
+### Changed
+
+- A `buggify!` site with `p = 0` no longer draws from the seed or records an
+  enablement in the trace, so seeds that reach one may run differently from
+  0.3 (#23).
+- compio-sim takes `compio-dst` =0.19.2-dst.3, whose driver looks for closed
+  placeholder fds only after the interposed `close` reports one, instead of
+  checking every placeholder with `fstat` on every poll (7 to 15% of run time,
+  more with hundreds of sockets). Runs replay as before (#35).
+- libc `socket()` placeholders now take `O_NONBLOCK`/`FD_CLOEXEC` from
+  `SOCK_NONBLOCK`/`SOCK_CLOEXEC`, as Linux does, so std's `set_nonblocking`
+  and `fcntl` reach the flag that `accept` reads (#27).
+
+### Fixed
+
+- `dup`, `dup2`, `dup3` and `fcntl(F_DUPFD/F_DUPFD_CLOEXEC)` of a simulated
+  socket's fd, and so std's `try_clone`, make another fd of the same
+  simulated socket. They used to copy only the placeholder pipe, so options
+  set and I/O done through the copy (an `SO_ATTACH_REUSEPORT_CBPF` program,
+  say) failed with `ENOTSOCK` or never reached the socket. Closing one fd
+  leaves the others working; the socket closes, and frees its address, with
+  its last fd. `dup2` or `dup3` onto a simulated socket's fd closes that
+  socket first, as close(2) does (#33).
+
+### Tests
+
+- Conformance cases on io_uring, polling and the simulator for `dup`,
+  `dup2`, `dup3` and `F_DUPFD` of a socket's fd (#33), `TCP_INFO` (#34),
+  std `accept` on a listener made through libc (#27), and binding the
+  IPv4-mapped loopback on IPv6 sockets through every way of making one,
+  with `IPV6_V6ONLY` off, unset or on (#17).
+- Hash-map keys made before a simulation: the warning, `Error::StaleHashKeys`
+  under the determinism check, and `on_fresh_thread` (#32).
+- Determinism: two runs that wake tasks in another order fail at the first
+  differing wake, the divergence report names the tasks and call sites, and
+  `warm_up` keeps lazily made process-wide state out of the first test's
+  check (#19).
+- `buggify!` sites that are off until forced draw nothing from the seed, and
+  `unforce` undoes a force (#23).
+- Names of machines and processes in the trace and in a seed's replay report
+  (#22).
+- Runner unit tests for the sweep: the seeds read back from each form, the
+  determinism sample, `run_once`, `configure` defaults, the returned `Sweep`
+  and the `report_dir` JSON lines (#20, #21, #25, #26).
+- Reaping only after a reported close (#35) runs under the existing reap and
+  close-release tests, now against compio-dst 0.19.2-dst.3.
+
 ## 0.3.2
 
 ### Fixed

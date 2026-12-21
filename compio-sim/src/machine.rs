@@ -63,6 +63,17 @@ impl Machine {
         self.0
     }
 
+    /// The name of the machine, given to [`add`], or `machine-<number>` when
+    /// that was empty.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the simulation of the machine.
+    #[must_use]
+    pub fn name(self) -> String {
+        context::with(|shared| shared.cluster.borrow().machine(self).name.clone())
+    }
+
     /// The IP address of the machine: `10.<datacenter>.<n>.1` for its `n`th
     /// machine in that datacenter, counting from 1.
     ///
@@ -114,7 +125,9 @@ pub fn add_datacenter() -> Datacenter {
 }
 
 /// Adds a machine named `name` to `datacenter`. It starts up, with no
-/// processes. With `--cfg compio_sim` its name resolves to its address.
+/// processes. An empty name becomes `machine-<number>`. The trace keeps the
+/// name ([`Trace::machine_name`](crate::Trace::machine_name)), and with
+/// `--cfg compio_sim` it resolves to the machine's address.
 ///
 /// # Panics
 ///
@@ -122,10 +135,9 @@ pub fn add_datacenter() -> Datacenter {
 pub fn add(name: impl Into<String>, datacenter: Datacenter) -> Machine {
     let name = name.into();
     context::with(|shared| {
-        let machine = shared
-            .cluster
-            .borrow_mut()
-            .add_machine(name.clone(), datacenter);
+        let machine = shared.cluster.borrow_mut().add_machine(name, datacenter);
+        let name = shared.cluster.borrow().machine(machine).name.clone();
+        shared.name_machine(machine, &name);
         #[cfg(compio_sim)]
         {
             let (ip, ip6) = {
@@ -144,6 +156,17 @@ pub fn add(name: impl Into<String>, datacenter: Datacenter) -> Machine {
         }
         machine
     })
+}
+
+/// The first machine added with the name `name`, if any. Machines keep
+/// their names while they are down.
+///
+/// # Panics
+///
+/// Panics outside a simulation.
+#[must_use]
+pub fn by_name(name: &str) -> Option<Machine> {
+    context::with(|shared| shared.cluster.borrow().machine_named(name))
 }
 
 /// Whether `machine` is up.

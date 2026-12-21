@@ -13,25 +13,30 @@
 //!   escape named after it, whose report says to hand the socket to compio
 //!   with `from_std`. With `MSG_DONTWAIT` it fails with `EAGAIN` instead.
 //! - `shutdown` goes to the world.
-//! - `accept`, `accept4`, `sendmmsg` and `recvmmsg` on a simulated socket are
-//!   escapes, pointing to `from_std` too.
+//! - `accept` and `accept4` take a connection the listener has queued, and
+//!   block the same way while one is on the network. The new socket gets a
+//!   placeholder fd of its own. A listener open with `O_NONBLOCK` fails with
+//!   `EAGAIN` instead of blocking, and `accept4` sets the new fd's
+//!   `O_NONBLOCK` and `FD_CLOEXEC` from `SOCK_NONBLOCK` and `SOCK_CLOEXEC`.
+//! - `sendmmsg` and `recvmmsg` on a simulated socket are escapes, pointing to
+//!   `from_std` too.
 //!
 //! On any other fd every call goes to libc unchanged.
 
 use std::io::IoSlice;
 use std::net::Shutdown;
+use std::os::fd::{AsRawFd, IntoRawFd};
 use std::task::{Poll, Waker};
 
 use compio::driver::op::{RecvFlags, SendFlags};
-use compio::driver::sim::{OpCx, OpId, RecvMeta, SimHandle, SimWorld};
+use compio::driver::sim::{self, OpCx, OpId, RecvMeta, SimHandle, SimWorld};
 use libc::{c_int, c_uint, c_void, iovec, mmsghdr, msghdr, size_t, sockaddr, socklen_t, ssize_t};
 use socket2::SockAddr;
 
 use crate::interpose::escape::{Verdict, check};
 use crate::interpose::fds::{c_result, simulated_socket, write_sockaddr};
-use crate::interpose::real;
-use crate::interpose::set_errno;
 use crate::interpose::socket::read_sockaddr;
+use crate::interpose::{real, set_errno};
 use crate::world::World;
 
 /// Whether a call may wait.
@@ -535,16 +540,112 @@ fn unserved(call: &'static str, fd: c_int) -> c_int {
     -1
 }
 
-/// `accept(2)`. On a simulated listener it is an escape: hand the listener
-/// to compio with `TcpListener::from_std`.
+/// Whether `fd` is open with `O_NONBLOCK`. A simulated socket's placeholder
+/// carries the socket's blocking mode, which `socket`, `accept4`,
+/// `fcntl(F_SETFL)` and `ioctl(FIONBIO)` set as on a real socket.
+fn is_nonblocking(fd: c_int) -> bool {
+    let real = real!(c"fcntl" as unsafe extern "C" fn(c_int, c_int, ...) -> c_int);
+    // SAFETY: `F_GETFL` takes no argument and only reads the fd's flags.
+    let flags = unsafe { real(fd, libc::F_GETFL) };
+    flags >= 0 && flags & libc::O_NONBLOCK != 0
+}
+
+/// Sets the blocking mode and close-on-exec flag of a new placeholder fd as
+/// `SOCK_NONBLOCK` and `SOCK_CLOEXEC` in `flags` say, as `socket` and
+/// `accept4` do.
+pub(super) fn set_socket_flags(fd: c_int, flags: c_int) -> std::io::Result<()> {
+    let real = real!(c"fcntl" as unsafe extern "C" fn(c_int, c_int, ...) -> c_int);
+    // SAFETY: `F_GETFL` takes no argument and only reads the fd's flags.
+    let status = unsafe { real(fd, libc::F_GETFL) };
+    if status < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let status = if flags & libc::SOCK_NONBLOCK != 0 {
+        status | libc::O_NONBLOCK
+    } else {
+        status & !libc::O_NONBLOCK
+    };
+    let cloexec = if flags & libc::SOCK_CLOEXEC != 0 {
+        libc::FD_CLOEXEC
+    } else {
+        0
+    };
+    // SAFETY: `F_SETFL` takes an int and changes only the fd's status flags.
+    if unsafe { real(fd, libc::F_SETFL, status) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `F_SETFD` takes an int and changes only the fd's descriptor
+    // flags.
+    if unsafe { real(fd, libc::F_SETFD, cloexec) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `accept4` on simulated listener `fd`: takes a queued connection, blocking
+/// while one is on its way, and returns its new placeholder fd with the
+/// peer's address written out. `None` for any other fd.
+///
+/// # Safety
+///
+/// `addr` and `len` must be null, or valid as `accept4` takes them.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "libc hooks must not unwind into C"
+)]
+unsafe fn accept_on(
+    fd: c_int,
+    addr: *mut sockaddr,
+    len: *mut socklen_t,
+    flags: c_int,
+) -> Option<c_int> {
+    if !is_simulated_socket(fd) {
+        return None;
+    }
+    if flags & !(libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) != 0 {
+        set_errno(libc::EINVAL);
+        return Some(-1);
+    }
+    let wait = if is_nonblocking(fd) {
+        Wait::Never
+    } else {
+        Wait::Block
+    };
+    let accepted = serve("accept", fd, wait, |world, h, cx| {
+        SimWorld::accept(world, cx, h)
+    })?;
+    let result = accepted.and_then(|(conn, from)| {
+        // Never unwind into C.
+        let placeholder = std::panic::catch_unwind(|| sim::new_fd(conn))
+            .unwrap_or_else(|_| Err(errno(libc::EMFILE)))?;
+        set_socket_flags(placeholder.as_raw_fd(), flags)?;
+        if !addr.is_null() {
+            // SAFETY: as the caller promises.
+            unsafe { write_sockaddr(&from, addr, len) }?;
+        }
+        Ok(placeholder.into_raw_fd())
+    });
+    Some(match result {
+        Ok(new) => new,
+        Err(e) => {
+            set_errno(e.raw_os_error().unwrap_or(libc::EIO));
+            -1
+        }
+    })
+}
+
+/// `accept(2)`. On a simulated listener the world serves it: a queued
+/// connection is returned at once, and the call blocks only while a
+/// connection is on its way; see the module docs.
 ///
 /// # Safety
 ///
 /// As for libc's function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn accept(fd: c_int, addr: *mut sockaddr, len: *mut socklen_t) -> c_int {
-    if is_simulated_socket(fd) {
-        return unserved("accept", fd);
+    // SAFETY: as for this function.
+    if let Some(result) = unsafe { accept_on(fd, addr, len, 0) } {
+        return result;
     }
     let real =
         real!(c"accept" as unsafe extern "C" fn(c_int, *mut sockaddr, *mut socklen_t) -> c_int);
@@ -552,7 +653,8 @@ pub unsafe extern "C" fn accept(fd: c_int, addr: *mut sockaddr, len: *mut sockle
     unsafe { real(fd, addr, len) }
 }
 
-/// `accept4(2)`; see [`accept`].
+/// `accept4(2)`; see [`accept`]. `SOCK_NONBLOCK` and `SOCK_CLOEXEC` set the
+/// new fd's flags.
 ///
 /// # Safety
 ///
@@ -564,8 +666,9 @@ pub unsafe extern "C" fn accept4(
     len: *mut socklen_t,
     flags: c_int,
 ) -> c_int {
-    if is_simulated_socket(fd) {
-        return unserved("accept", fd);
+    // SAFETY: as for this function.
+    if let Some(result) = unsafe { accept_on(fd, addr, len, flags) } {
+        return result;
     }
     let real = real!(
         c"accept4" as unsafe extern "C" fn(c_int, *mut sockaddr, *mut socklen_t, c_int) -> c_int

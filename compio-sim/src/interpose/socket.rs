@@ -14,7 +14,7 @@
 //! fd made inside the simulation. Outside a simulation every call goes to
 //! libc unchanged.
 
-use std::os::fd::IntoRawFd;
+use std::os::fd::{AsRawFd, IntoRawFd};
 
 use compio::driver::sim;
 use libc::{c_int, sockaddr, socklen_t};
@@ -46,7 +46,14 @@ fn simulated_new(domain: c_int, ty: c_int, protocol: c_int) -> Option<c_int> {
     std::panic::catch_unwind(|| {
         crate::context::current()?;
         sim::world()?;
-        Some(match sim::new_socket(domain, ty, protocol) {
+        // The placeholder carries the socket's blocking mode and close-on-exec
+        // flag, as `socket` sets them, so `accept` can tell a non-blocking
+        // listener and a program reads them back as it set them.
+        let made = sim::new_socket(domain, ty, protocol).and_then(|fd| {
+            super::socket_io::set_socket_flags(fd.as_raw_fd(), ty)?;
+            Ok(fd)
+        });
+        Some(match made {
             Ok(fd) => fd.into_raw_fd(),
             Err(e) => {
                 set_errno(e.raw_os_error().unwrap_or(libc::EINVAL));

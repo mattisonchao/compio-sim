@@ -21,6 +21,7 @@ use compio::driver::op::{RecvFlags, ReturnFlags};
 use compio::driver::sim::{OpCx, OpId, RecvMeta, SimHandle};
 use socket2::SockAddr;
 
+use super::tcp_info::{self, Counters, TcpState};
 use super::{Event, Host, Object, State, bpf, cmsg, errno};
 use crate::Stream as RandomStream;
 
@@ -159,6 +160,26 @@ struct Stream {
     probes: u32,
     // Keep-alive gave up on the peer: the next read fails with `ETIMEDOUT`.
     timed_out: bool,
+    // What `TCP_INFO` reports.
+    counters: Counters,
+}
+
+impl Stream {
+    /// The connection's state as `TCP_INFO` reports it. The simulated
+    /// network acknowledges a FIN at once, so the states that wait for that
+    /// ACK are skipped.
+    fn tcp_state(&self) -> TcpState {
+        if self.reset || self.timed_out {
+            return TcpState::Close;
+        }
+        match (self.write_shut, self.eof) {
+            (false, false) => TcpState::Established,
+            (false, true) => TcpState::CloseWait,
+            (true, false) => TcpState::FinWait2,
+            (true, true) if self.fin_first => TcpState::TimeWait,
+            (true, true) => TcpState::Close,
+        }
+    }
 }
 
 /// A datagram waiting to be read.
@@ -245,9 +266,18 @@ impl Socket {
             && self.int_option((libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)) == 0
     }
 
-    pub(crate) fn getsockopt(&self, level: i32, name: i32, buf: &mut [u8]) -> io::Result<usize> {
+    /// Reads the option `name` at `level` into `buf`, as much as fits, at
+    /// time `now`, and returns its full length.
+    pub(crate) fn getsockopt(
+        &self,
+        level: i32,
+        name: i32,
+        buf: &mut [u8],
+        now: Duration,
+    ) -> io::Result<usize> {
         let int = |v: i32| v.to_ne_bytes().to_vec();
         let value = match (level, name) {
+            (libc::IPPROTO_TCP, libc::TCP_INFO) => self.tcp_info(now)?,
             (libc::SOL_SOCKET, libc::SO_TYPE) => int(match self.kind {
                 Kind::Stream => libc::SOCK_STREAM,
                 Kind::Dgram => libc::SOCK_DGRAM,
@@ -271,6 +301,24 @@ impl Socket {
         let n = value.len().min(buf.len());
         buf[..n].copy_from_slice(&value[..n]);
         Ok(n)
+    }
+
+    /// The `struct tcp_info` of a TCP socket at time `now`. Like Linux,
+    /// other sockets fail with `EOPNOTSUPP`.
+    fn tcp_info(&self, now: Duration) -> io::Result<Vec<u8>> {
+        if self.kind != Kind::Stream || self.is_unix() {
+            return Err(errno(libc::EOPNOTSUPP));
+        }
+        let (state, counters) = match &self.state {
+            SocketState::Idle | SocketState::Dgram(_) => (TcpState::Close, None),
+            SocketState::Listening { .. } => (TcpState::Listen, None),
+            SocketState::Connecting { result: None, .. } => (TcpState::SynSent, None),
+            SocketState::Connecting {
+                result: Some(_), ..
+            } => (TcpState::Close, None),
+            SocketState::Stream(s) => (s.tcp_state(), Some(&s.counters)),
+        };
+        Ok(tcp_info::encode(state, counters, now))
     }
 
     /// Whether `SO_REUSEPORT` is set: the socket may share its address with
@@ -1728,9 +1776,13 @@ fn send_now(
                 return Err(errno(libc::ENOTCONN));
             };
             let len = data.len();
-            if let Some(s) = stream_mut(st, h) {
-                s.unread += len;
-            }
+            let before = match stream_mut(st, h) {
+                Some(s) => {
+                    s.unread += len;
+                    s.last_arrival
+                }
+                None => Duration::ZERO,
+            };
             // TCP accepts the first write after the peer closed; the closed
             // peer answers it with a RST, which fails the writes after.
             transmit(
@@ -1742,6 +1794,14 @@ fn send_now(
                     data,
                 },
             );
+            // The packet's one-way trip, and its ACK's back, if it is on its way:
+            // a packet held by a partition leaves the arrival time as it was.
+            let now = st.now;
+            if let Some(s) = stream_mut(st, h) {
+                let moving = s.last_arrival != before && s.last_arrival > now;
+                let rtt = moving.then(|| (s.last_arrival - now) * 2);
+                s.counters.sent(len, rtt);
+            }
             Ok(len)
         }
         _ => Err(errno(libc::ENOTCONN)),
@@ -2339,6 +2399,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                             peer: Some(client),
                             last_arrival: st.now,
                             last_heard: st.now,
+                            counters: Counters::new(st.now),
                             ..Default::default()
                         }),
                     };
@@ -2411,6 +2472,11 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 waker.wake();
                 clear_connect_timeout(st, client);
                 heard(st, client);
+                // Established now, when the SYN-ACK arrives.
+                let now = st.now;
+                if let Some(s) = stream_mut(st, client) {
+                    s.counters = Counters::new(now);
+                }
                 arm_keepalive(st, client);
             }
             _ => {
@@ -2431,6 +2497,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     if s.reset {
                         return;
                     }
+                    let len = data.len();
+                    s.counters.received(len);
                     s.inbox.extend(data);
                     if let Some(w) = s.reader.take() {
                         w.wake();
@@ -2439,6 +2507,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     // it is alive.
                     heard(st, to);
                     heard(st, from);
+                    if let Some(sender) = stream_mut(st, from) {
+                        sender.counters.acked(len);
+                    }
                 }
                 Some(Object::Socket(Socket {
                     state: SocketState::Connecting { .. },

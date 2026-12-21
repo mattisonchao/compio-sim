@@ -87,3 +87,15 @@ pub unsafe extern "C" fn getentropy(buf: *mut c_void, len: size_t) -> c_int {
     // SAFETY: forwarded unchanged.
     unsafe { real(buf, len) }
 }
+
+/// Whether this thread's `std` hash-map keys were made before now.
+///
+/// `RandomState` asks the OS for keys the first time a thread makes one,
+/// and derives later keys from them. Making one here and watching for that
+/// request tells whether they already existed. Call it inside a simulation
+/// being built, so that keys made here come from the seed.
+pub(crate) fn hash_keys_were_made() -> bool {
+    let _probe = Probe::start();
+    let _ = std::hash::RandomState::new();
+    Probe::calls() == 0
+}

@@ -16,6 +16,7 @@ pub(crate) mod fs;
 pub(crate) mod net;
 mod ops;
 mod state;
+mod tcp_info;
 
 pub(crate) use self::ops::World;
 pub(crate) use self::state::{Config, Event, Host, Object, State, errno};

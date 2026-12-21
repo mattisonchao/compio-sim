@@ -9,6 +9,14 @@
 //! - [`disable`] makes them never fire.
 //! - [`force_value`] hands the failpoint a value of any type, which the code
 //!   reads with [`value`] at the site.
+//! - [`unforce`] removes them all again, so the sites act as written.
+//!
+//! A site written `buggify!(name = "wal-read-next", off)` is off unless a test
+//! forces its name: it never draws from the seed, so adding such a site, or a
+//! site with `p = 0`, leaves the run of every seed as it was. With
+//! `buggify!(name = .., off, fired = expr)` the caller decides itself whether
+//! the site fires when it is not forced, for example from a [`value`]; the
+//! coverage report then counts its fires too.
 //!
 //! A forced name fires even where `buggify!` is otherwise off, such as
 //! outside the start phase of a [`TestSpec`](crate::workload::TestSpec).
@@ -78,6 +86,8 @@ pub enum Force {
     Disable,
     /// It was given a value for [`value`].
     Value,
+    /// Its forces were removed by [`unforce`], so its sites act as written.
+    Unforced,
 }
 
 impl PartialEq for Force {
@@ -101,6 +111,7 @@ impl Force {
             Self::Fire { p } => p.to_bits(),
             Self::Disable => 1,
             Self::Value => 2,
+            Self::Unforced => 3,
         }
     }
 }
@@ -111,6 +122,7 @@ impl fmt::Display for Force {
             Self::Fire { p } => write!(f, "fire with probability {p}"),
             Self::Disable => f.write_str("never fire"),
             Self::Value => f.write_str("read a forced value"),
+            Self::Unforced => f.write_str("act as written"),
         }
     }
 }
@@ -165,6 +177,21 @@ pub fn force_value<T: 'static>(name: &'static str, value: T) {
     context::with(|shared| shared.forces.apply(shared, name, Forcing::Value(value)));
 }
 
+/// Removes every force of the failpoint `name`, for the rest of the
+/// simulation: its sites act as written again, firing as the seed chooses
+/// (or, for an `off` site, not at all), and [`value`] returns `None` for it.
+///
+/// A name that was forced still has to be reached by the end of the run (see
+/// [`allow_unreached`]). Unforcing a name that was never forced does nothing.
+///
+/// # Panics
+///
+/// Panics outside a simulation.
+#[track_caller]
+pub fn unforce(name: &'static str) {
+    context::with(|shared| shared.forces.apply(shared, name, Forcing::Unforce));
+}
+
 /// Lets the simulation end with forced names that no site reached, instead
 /// of failing with [`Error::ForcedUnreached`](crate::Error::ForcedUnreached).
 ///
@@ -182,6 +209,7 @@ pub(crate) enum Forcing {
     Fire(f64),
     Disable,
     Value(Rc<dyn Any>),
+    Unforce,
 }
 
 #[track_caller]
@@ -249,19 +277,27 @@ impl Forces {
     pub(crate) fn apply(&self, shared: &Shared, name: &'static str, forcing: Forcing) {
         let force = {
             let mut names = self.names.borrow_mut();
-            let forced = names.entry(name).or_default();
             match forcing {
                 Forcing::Fire(p) => {
-                    forced.fire = Some(p);
+                    names.entry(name).or_default().fire = Some(p);
                     Force::Fire { p }
                 }
                 Forcing::Disable => {
-                    forced.fire = Some(0.0);
+                    names.entry(name).or_default().fire = Some(0.0);
                     Force::Disable
                 }
                 Forcing::Value(value) => {
-                    forced.value = Some(value);
+                    names.entry(name).or_default().value = Some(value);
                     Force::Value
+                }
+                // The name stays known, so it must still be reached.
+                Forcing::Unforce => {
+                    let Some(forced) = names.get_mut(name) else {
+                        return;
+                    };
+                    forced.fire = None;
+                    forced.value = None;
+                    Force::Unforced
                 }
             }
         };
@@ -380,6 +416,15 @@ mod sim {
         }
     }
 
+    /// What a site does when its failpoint is not forced.
+    #[derive(Debug, Clone, Copy)]
+    enum Unforced {
+        /// Fires with this probability if the seed enabled it.
+        Draw(f64),
+        /// Fires or not as its caller decided, drawing nothing.
+        Given(bool),
+    }
+
     #[derive(Debug, Default)]
     struct Counts {
         // Whether the seed enabled it, once drawn.
@@ -474,13 +519,48 @@ mod sim {
 
     impl Hook for Shared {
         fn buggify(&self, site: &'static Site, fire: f64) -> bool {
+            // A site that can't fire draws nothing, so adding one leaves the
+            // seed's other choices as they were.
+            if fire <= 0.0 {
+                return self.decide(site, Unforced::Given(false));
+            }
+            self.decide(site, Unforced::Draw(fire))
+        }
+
+        fn buggify_off(&self, site: &'static Site, fired: bool) -> bool {
+            self.decide(site, Unforced::Given(fired))
+        }
+
+        fn value(&self, name: &str) -> Option<Rc<dyn Any>> {
+            self.forces.value(name)
+        }
+
+        fn local(&self, key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any> {
+            self.local_in(Slot::Process(key), init)
+        }
+
+        fn core_local(&self, key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any> {
+            // A lifecycle callback runs outside any core and sees core 0, where
+            // `main` runs; so does the code outside any process.
+            let core = match self.locals_tag() {
+                Some(_) => 0,
+                None => self.active_core().unwrap_or(0),
+            };
+            self.local_in(Slot::Core(key, core), init)
+        }
+    }
+
+    impl Shared {
+        /// Whether `site` fires now, reached with its failpoint forced or
+        /// else doing what `unforced` says, and counts it.
+        fn decide(&self, site: &'static Site, unforced: Unforced) -> bool {
             let state = &self.buggify;
             let key = Key::of(site);
             let forced = site.name.and_then(|name| self.forces.reach(name));
-            let fired = match forced {
+            let fired = match (forced, unforced) {
                 // Forced off: nothing to draw or record.
-                Some(p) if p <= 0.0 => false,
-                Some(p) => {
+                (Some(p), _) if p <= 0.0 => false,
+                (Some(p), _) => {
                     let fired = p >= 1.0 || state.chance(p);
                     self.record(Event::Buggify {
                         name: site.name,
@@ -491,8 +571,10 @@ mod sim {
                     });
                     fired
                 }
-                None if !state.enabled.get() => false,
-                None => {
+                // The caller's own choice is deterministic: nothing to record.
+                (None, Unforced::Given(fired)) => fired,
+                (None, Unforced::Draw(_)) if !state.enabled.get() => false,
+                (None, Unforced::Draw(fire)) => {
                     let known = state.sites.borrow().get(&key).and_then(|c| c.enabled);
                     let enabled = known.unwrap_or_else(|| {
                         let enabled = state.chance(SITE_ENABLED);
@@ -526,26 +608,6 @@ mod sim {
             fired
         }
 
-        fn value(&self, name: &str) -> Option<Rc<dyn Any>> {
-            self.forces.value(name)
-        }
-
-        fn local(&self, key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any> {
-            self.local_in(Slot::Process(key), init)
-        }
-
-        fn core_local(&self, key: usize, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any> {
-            // A lifecycle callback runs outside any core and sees core 0, where
-            // `main` runs; so does the code outside any process.
-            let core = match self.locals_tag() {
-                Some(_) => 0,
-                None => self.active_core().unwrap_or(0),
-            };
-            self.local_in(Slot::Core(key, core), init)
-        }
-    }
-
-    impl Shared {
         /// The value in `slot` for the current incarnation, made with `init` if
         /// it has none yet.
         fn local_in(&self, slot: Slot, init: &dyn Fn() -> Rc<dyn Any>) -> Rc<dyn Any> {

@@ -28,6 +28,10 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
         }
         SocketState::Idle | SocketState::Dgram(_) => {}
     }
+    // A Unix socket listens only under a name it was bound to.
+    if socket.is_unix() && !matches!(socket.local, Some(Addr::Unix(Some(_)) | Addr::Abstract(_))) {
+        return Err(errno(libc::EINVAL));
+    }
     autobind(st, h, None)?;
     let socket = st.socket_mut(h)?;
     let local = socket.local.clone().expect("bound");

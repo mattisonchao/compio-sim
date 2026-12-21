@@ -34,4 +34,11 @@ conformance! {
         client.connect(&name).unwrap();
         let (_server, _) = socket.accept().unwrap();
     }
+
+    /// Pins: listen on a Unix stream socket that was never bound fails with EINVAL.
+    async fn listen_on_an_unbound_unix_socket_is_invalid() {
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        let err = socket.listen(4).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
 }

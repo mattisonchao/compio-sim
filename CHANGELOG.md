@@ -10,6 +10,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - `bind` of a Unix socket that names only the family autobinds an
   abstract name of five hex digits, as on Linux, instead of leaving the
   socket unnamed (#119).
+- `listen` on a Unix stream socket that was never bound fails with
+  `EINVAL` instead of making a listener nobody can reach (#120).
 
 ## 0.4.3 (2026-12-21)
 

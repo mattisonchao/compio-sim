@@ -13,5 +13,6 @@ mod fs;
 mod libc_sockets;
 mod socket_edges;
 mod tcp;
+mod tcp_info;
 mod udp;
 mod unix;

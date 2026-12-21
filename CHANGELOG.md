@@ -18,6 +18,11 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   (`Trace::machine_name`, `Trace::process_name`, `Trace::describe`, and a
   `Display` with one event a line), and the report of a seed that does not
   replay names the processes its differing events are about (#22).
+- `getsockopt(IPPROTO_TCP, TCP_INFO)` on simulated TCP sockets: a Linux
+  `struct tcp_info` with the connection's state, byte and segment counters,
+  a smoothed round-trip time from the simulated path latency, and its
+  delivery rate. A listener reports `LISTEN`; UDP and Unix sockets fail with
+  `EOPNOTSUPP`, as on Linux. Conformance cases pin the shared behaviour (#34).
 
 ### Changed
 

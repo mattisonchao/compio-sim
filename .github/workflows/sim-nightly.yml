@@ -28,7 +28,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Each scheduled run starts where the previous one ended, so the
       # sweep keeps covering new seeds. A failure prints the seed and the
-      # command that replays it.
+      # command that replays it. `just sim-test` builds with the `sim`
+      # profile, as `just sim-replay` does, so the seed replays the same.
       - name: Sweep
         env:
           SEEDS: ${{ inputs.seeds || '10000' }}
@@ -36,4 +37,4 @@ jobs:
         run: |
           first="${FIRST:-$(( GITHUB_RUN_NUMBER * SEEDS ))}"
           echo "seeds ${first}..$(( first + SEEDS ))"
-          COMPIO_SIM_FIRST_SEED="$first" just sim-test "$SEEDS" --release
+          COMPIO_SIM_FIRST_SEED="$first" just sim-test "$SEEDS"

@@ -70,7 +70,8 @@ impl SimWorld for World {
         protocol: i32,
     ) -> Poll<io::Result<SimHandle>> {
         Poll::Ready(self.with_state(|st| {
-            let socket = Socket::new(st.host, domain, ty, protocol)?;
+            let mut socket = Socket::new(st.host, domain, ty, protocol)?;
+            socket.set_default_buffers(st.config.tcp_buffers, st.config.udp_buffers);
             Ok(st.new_handle(Object::Socket(socket)))
         }))
     }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use compio::driver::sim::SimHandle;
 
-use super::{Addr, EPHEMERAL_PORTS, HOST_V4, HOST_V6, Kind, Net};
+use super::{Addr, HOST_V4, HOST_V6, Kind, Net};
 use crate::world::{Host, errno};
 
 impl Net {
@@ -94,10 +94,11 @@ impl Net {
         ip: IpAddr,
         dual: bool,
     ) -> io::Result<u16> {
-        let span = EPHEMERAL_PORTS.end() - EPHEMERAL_PORTS.start() + 1;
+        let ports = self.ephemeral_ports(host);
+        let span = ports.end() - ports.start() + 1;
         for _ in 0..span {
             let next = self.next_port.entry(host).or_default();
-            let port = EPHEMERAL_PORTS.start() + *next % span;
+            let port = ports.start() + *next % span;
             *next = next.wrapping_add(1);
             let addr = SocketAddr::new(ip, port);
             if !self.in_use(kind, host, &Addr::Inet(addr), dual)

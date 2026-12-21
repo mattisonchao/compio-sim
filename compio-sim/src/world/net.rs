@@ -38,6 +38,7 @@ mod latency;
 mod log;
 mod options;
 mod packet;
+mod settings;
 mod socket;
 mod table;
 mod transfer;
@@ -58,6 +59,7 @@ pub(crate) use self::hold::{drop_held, drop_held_from, hold, in_flight, release_
 pub(crate) use self::latency::{set_latency, set_latency_between};
 pub(crate) use self::log::{deliver, from_env as log_from_env};
 pub(crate) use self::options::{attach_program, keepalive_due, set_option};
+pub(crate) use self::settings::{DEFAULT_BUFFERS, established, set_ephemeral_ports};
 pub(crate) use self::transfer::{recv, send};
 
 const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 32768..=60999;
@@ -260,6 +262,10 @@ pub(crate) struct Net {
     bound: BTreeMap<(Kind, Host, Addr), SimHandle>,
     listeners: BTreeMap<(Host, Addr), SimHandle>,
     next_port: BTreeMap<Host, u16>,
+    // The ephemeral port range of each host with one of its own, and of
+    // every other host when it is not Linux's default.
+    ports: BTreeMap<Host, std::ops::RangeInclusive<u16>>,
+    default_ports: Option<std::ops::RangeInclusive<u16>>,
     // The other sockets that share the address of a bound socket through
     // `SO_REUSEPORT`. With the bound socket first, they are the group in
     // Linux's order: by bind, and the last takes the place of one that leaves.

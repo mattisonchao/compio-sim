@@ -129,6 +129,21 @@ fn a_failed_cas_explained_by_an_open_write_is_linearizable() {
     h.invoke(2, KvOp::Cas("a", None, 3))
         .complete(KvRet::Cas(false));
     assert_eq!(check_kv(&h), Ok(()));
+
+    let h: History<KvOp<&str, u32>, KvRet<u32>> = History::new();
+    h.invoke(1, KvOp::Write("a", 1)).complete(KvRet::Write);
+    drop(h.invoke(1, KvOp::Write("a", 2)));
+    h.invoke(2, KvOp::Cas("a", Some(1), 3))
+        .complete(KvRet::Cas(false));
+    assert_eq!(check_kv(&h), Ok(()));
+
+    // With nothing that could have changed the value, the failure is still
+    // a violation.
+    let h: History<KvOp<&str, u32>, KvRet<u32>> = History::new();
+    h.invoke(1, KvOp::Write("a", 1)).complete(KvRet::Write);
+    h.invoke(2, KvOp::Cas("a", Some(1), 3))
+        .complete(KvRet::Cas(false));
+    assert!(check_kv(&h).is_err(), "an unexplained failed CAS");
 }
 
 /// A server that runs forever.

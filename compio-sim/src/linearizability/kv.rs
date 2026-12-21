@@ -1,6 +1,6 @@
 //! The key-value model, and the check that splits a history by key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
 use std::hash::Hash;
 use std::marker::PhantomData;
@@ -137,7 +137,13 @@ where
     type KvEntry<K, V> = Entry<KvOp<K, V>, KvRet<V>>;
     // Values some completed operation saw, per key.
     let mut seen: BTreeMap<&K, Vec<&V>> = BTreeMap::new();
+    // Keys a compare-and-set failed on: it saw a value other than the one it
+    // expected, which an open operation may have written.
+    let mut failed_cas: BTreeSet<&K> = BTreeSet::new();
     for entry in &entries {
+        if let (KvOp::Cas(k, _, _), Some(KvRet::Cas(false))) = (&entry.op, &entry.ret) {
+            failed_cas.insert(k);
+        }
         let observed = match (&entry.op, &entry.ret) {
             (KvOp::Read(_), Some(KvRet::Read(Some(v)))) => Some(v),
             (KvOp::Cas(_, Some(from), _), Some(KvRet::Cas(true))) => Some(from),
@@ -152,11 +158,12 @@ where
         // An open operation nobody observed can be placed after everything
         // else, where it changes nothing anyone saw: leave it out, as each
         // one left in doubles the orders to search. A read is never
-        // observed.
+        // observed. A write is kept on a key where a compare-and-set failed,
+        // as it may be what that compare-and-set saw.
         let unobserved = match (&entry.op, &entry.ret) {
             (KvOp::Read(_), None) => true,
             (KvOp::Write(k, v) | KvOp::Cas(k, _, v), None) => {
-                !seen.get(k).is_some_and(|vs| vs.contains(&v))
+                !failed_cas.contains(k) && !seen.get(k).is_some_and(|vs| vs.contains(&v))
             }
             _ => false,
         };

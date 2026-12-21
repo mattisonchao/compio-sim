@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use compio::driver::sim::{LockKind, SimHandle};
 
+use self::image::STANDARD_DIRS;
 use self::namespace::{Change, ChangeOp, Tree};
 use self::path::{absolute, parent};
 use super::errno;
@@ -229,11 +230,14 @@ impl Fs {
         image
             .entries
             .insert(PathBuf::from("/"), ImageEntry::Dir { mode: 0o755 });
-        for dir in ["/tmp", "/var", "/var/tmp"] {
+        for dir in STANDARD_DIRS {
             image
                 .entries
                 .insert(PathBuf::from(dir), ImageEntry::Dir { mode: 0o1777 });
         }
+        // The host's temporary directory exists too, for code that makes its
+        // files there. Its directories take inode numbers of their own (see
+        // `boot`), so every other number is the same on every host.
         let mut cur = PathBuf::from("/");
         for c in std::env::temp_dir().components().skip(1) {
             cur.push(c);

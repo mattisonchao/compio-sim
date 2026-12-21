@@ -127,8 +127,13 @@ impl Fs {
                 ImageEntry::Dir { mode } => (Kind::Dir, *mode),
                 ImageEntry::Symlink { .. } => (Kind::Symlink, 0o777),
             };
-            self.next_ino += 1;
-            let ino = self.next_ino;
+            let ino = match host_tmp_ino(path, entry) {
+                Some(ino) => ino,
+                None => {
+                    self.next_ino += 1;
+                    self.next_ino
+                }
+            };
             let mut inode = Inode::new(kind, mode, Duration::ZERO);
             match entry {
                 ImageEntry::File { data, .. } => {
@@ -203,4 +208,34 @@ impl Fs {
         }
         image
     }
+}
+
+/// Where the inode numbers of the directories on the way to the host's
+/// temporary directory start: far above the numbers other files take, so
+/// that how deep the host's `TMPDIR` sits shifts no other inode number.
+const HOST_TMP_INO: u64 = 1 << 48;
+
+/// The directories every disk boots with, whatever the host.
+pub(super) const STANDARD_DIRS: [&str; 3] = ["/tmp", "/var", "/var/tmp"];
+
+/// The inode number of `path` if it is a directory on the way to the host's
+/// temporary directory that the standard boot image doesn't have: one per
+/// depth, from [`HOST_TMP_INO`] up. `None` for every other entry, which
+/// takes the next number in order.
+fn host_tmp_ino(path: &Path, entry: &ImageEntry) -> Option<u64> {
+    let ImageEntry::Dir { .. } = entry else {
+        return None;
+    };
+    if path == Path::new("/") || STANDARD_DIRS.iter().any(|d| path == Path::new(d)) {
+        return None;
+    }
+    if !std::env::temp_dir().starts_with(path) {
+        return None;
+    }
+    let depth: u64 = path
+        .components()
+        .count()
+        .try_into()
+        .expect("a path has fewer than 2^64 components");
+    Some(HOST_TMP_INO + depth)
 }

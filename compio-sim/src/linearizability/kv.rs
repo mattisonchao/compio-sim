@@ -120,8 +120,9 @@ impl<K: Debug, V: Clone + Eq + Hash + Debug> Model for Register<K, V> {
 /// Checks a key-value history: each key on its own, as a [`Register`] that
 /// starts absent.
 ///
-/// An open write or compare-and-set whose value no completed operation saw
-/// is left out: it may have taken effect last, unseen. Writing unique values
+/// An open write or compare-and-set whose value no completed operation saw,
+/// directly or through the open compare-and-sets that are kept, is left
+/// out: it may have taken effect last, unseen. Writing unique values
 /// keeps the search fast even with many operations left open.
 ///
 /// # Errors
@@ -151,6 +152,26 @@ where
         };
         if let Some(v) = observed {
             seen.entry(entry.op.key()).or_default().push(v);
+        }
+    }
+    // An open compare-and-set that is kept may have taken effect, and only
+    // after something wrote the value it expects: count that value as seen
+    // too, so an open operation that wrote it is kept, and repeat until
+    // nothing more is kept.
+    loop {
+        let mut grew = false;
+        for entry in &entries {
+            if let (KvOp::Cas(k, Some(from), to), None) = (&entry.op, &entry.ret) {
+                let values = seen.entry(k).or_default();
+                let kept = failed_cas.contains(k) || values.contains(&to);
+                if kept && !values.contains(&from) {
+                    values.push(from);
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
         }
     }
     let mut by_key: BTreeMap<&K, Vec<&KvEntry<K, V>>> = BTreeMap::new();

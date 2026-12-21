@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -70,6 +70,7 @@ pub struct Builder {
     time_wait: Option<Duration>,
     scheduling: Scheduling,
     buggify: crate::buggify::Plan,
+    check_determinism: bool,
 }
 
 impl Default for Builder {
@@ -105,6 +106,7 @@ impl Builder {
             time_wait: world::Config::default().time_wait,
             scheduling: Scheduling::Random,
             buggify: crate::buggify::Plan::default(),
+            check_determinism: false,
         }
     }
 
@@ -329,10 +331,35 @@ impl Builder {
         self
     }
 
+    /// Sets whether the simulation is one of several runs of a seed whose
+    /// traces are compared, as the runner's
+    /// [determinism check](crate::runner::Config::check_determinism) does.
+    /// Off by default; the runner turns it on when it checks.
+    ///
+    /// With the check on, what is known to make two runs of a seed differ
+    /// fails the run rather than only warning: hash-map keys that this
+    /// thread made before the simulation was built fail the first
+    /// [`Sim::block_on`] with [`Error::StaleHashKeys`]. See
+    /// [Hash maps and determinism](crate#hash-maps-and-determinism).
+    pub fn check_determinism(&mut self, check: bool) -> &mut Self {
+        self.check_determinism = check;
+        self
+    }
+
     /// Builds the simulation, with its own compio runtime.
     ///
     /// With `--cfg compio_sim` it also creates the simulated network and
     /// disks, which compio uses while the simulation runs.
+    ///
+    /// With `--cfg compio_sim` on Linux it also checks that this thread
+    /// makes its `std` hash-map keys inside the simulation, from the seed.
+    /// If they were made before (by earlier code or an earlier simulation on
+    /// the same thread), maps iterate in an order the seed does not decide:
+    /// it warns once per thread, or, under
+    /// [`check_determinism`](Self::check_determinism), the run fails. Build
+    /// each simulation on a fresh thread, with
+    /// [`on_fresh_thread`](crate::on_fresh_thread) as the runner does. See
+    /// [Hash maps and determinism](crate#hash-maps-and-determinism).
     pub fn build(&self) -> io::Result<Sim> {
         let clock = Arc::new(VirtualClock::new());
         let shared = Rc::new(Shared::new(self.seed, clock.clone(), self.scheduling));
@@ -354,6 +381,7 @@ impl Builder {
         // simulation's entropy.
         let entered_sim = context::enter(shared.clone());
         shared.set_in_setup(true);
+        let stale_hash_keys = stale_hash_keys(self.check_determinism);
         #[cfg(compio_sim)]
         let (world, context) = {
             let config = world::Config {
@@ -391,12 +419,39 @@ impl Builder {
             livelock_limit: self.livelock_limit,
             picker: RefCell::new(RuntimePicker::new(self.scheduling)),
             runtimes: RefCell::new(None),
+            stale_hash_keys: Cell::new(stale_hash_keys),
             #[cfg(compio_sim)]
             world,
             #[cfg(compio_sim)]
             context,
         })
     }
+}
+
+/// Whether the run must fail because this thread's hash-map keys predate
+/// the simulation (`check`), after warning once per thread when they do and
+/// it need not.
+///
+/// Only the libc hooks see where the keys come from; without them the keys
+/// are the OS's anyway.
+fn stale_hash_keys(check: bool) -> bool {
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    {
+        thread_local! {
+            static WARNED: Cell<bool> = const { Cell::new(false) };
+        }
+        if !crate::interpose::entropy::hash_keys_were_made() {
+            return false;
+        }
+        if check {
+            return true;
+        }
+        if !WARNED.with(|warned| warned.replace(true)) {
+            eprintln!("compio-sim: warning: {}", Error::StaleHashKeys);
+        }
+    }
+    let _ = check;
+    false
 }
 
 /// A deterministic simulation on a compio runtime.
@@ -430,6 +485,9 @@ pub struct Sim {
     // The list of runtimes the run loop goes through, with the cluster's
     // runtimes version it was built for.
     runtimes: RefCell<Option<(u64, RuntimeList)>>,
+    // The thread's hash-map keys predate the simulation and the
+    // determinism check is on: the first `block_on` fails.
+    stale_hash_keys: Cell<bool>,
     #[cfg(compio_sim)]
     world: Rc<World>,
     #[cfg(compio_sim)]
@@ -530,13 +588,18 @@ impl Sim {
     /// [grace period](Builder::io_grace), [`Error::TimeLimit`] if virtual
     /// time would pass the [limit](Builder::time_limit), and
     /// [`Error::Livelock`] if it took [too many steps](Builder::livelock_limit)
-    /// without time moving.
+    /// without time moving. The first call returns [`Error::StaleHashKeys`]
+    /// if the [determinism check](Builder::check_determinism) found this
+    /// thread's hash-map keys made before the simulation.
     ///
     /// # Panics
     ///
     /// Resumes a panic of `future`; tasks still alive are dropped first and
     /// the simulation cannot be used again. Also panics if called after that.
     pub fn block_on<F: Future>(&mut self, future: F) -> Result<F::Output, Error> {
+        if self.stale_hash_keys.take() {
+            return Err(Error::StaleHashKeys);
+        }
         let runtime = self
             .runtime
             .as_ref()
@@ -903,6 +966,18 @@ pub enum Error {
         /// The names forced and never reached, in order.
         names: Vec<String>,
     },
+    /// The thread made its `std` hash-map keys before the simulation was
+    /// built, so hash maps iterate in an order the seed does not decide.
+    /// Returned under the [determinism check](Builder::check_determinism);
+    /// see [Hash maps and determinism](crate#hash-maps-and-determinism).
+    #[error(
+        "this thread made its hash-map keys (std's RandomState) before the simulation was \
+         built, so hash maps iterate in an order the seed does not decide and two runs of the \
+         seed can differ; build each simulation on a fresh thread \
+         (compio_sim::on_fresh_thread, as the runner does), or give maps that are iterated on \
+         a wake path a fixed hasher (std::hash::BuildHasherDefault)"
+    )]
+    StaleHashKeys,
 }
 
 /// `names`, each quoted, separated by commas.

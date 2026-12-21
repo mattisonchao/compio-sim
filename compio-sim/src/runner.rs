@@ -478,20 +478,7 @@ impl Config {
     {
         let seed = self.seeds.start;
         let replay = self.replay_line(seed, name, Determinism::Unchecked);
-        let mut spawner = thread::Builder::new();
-        if let Some(thread_name) = thread::current().name() {
-            spawner = spawner.name(thread_name.to_owned());
-        }
-        let outcome = thread::scope(|scope| {
-            spawner
-                .spawn_scoped(scope, || self.run_once_here(name, seed, &replay, body))
-                .expect("compio-sim: failed to start a thread for the seed")
-                .join()
-        });
-        match outcome {
-            Ok(value) => value,
-            Err(payload) => resume_unwind(payload),
-        }
+        crate::on_fresh_thread(|| self.run_once_here(name, seed, &replay, body))
     }
 
     /// Runs `body` once on this thread for [`Config::run_once`].
@@ -736,12 +723,15 @@ impl Config {
     /// Runs `seed`, twice when checking determinism, and says how it ended.
     fn check_seed<T: Test + Sync + ?Sized>(&self, name: &str, seed: u64, test: &T) -> SeedEnd {
         let replay = self.replay_line(seed, name, Determinism::Unchecked);
-        let (first, first_datagrams, report) = match run_seed(name, seed, test, &replay) {
+        // One flag: a seed the sample checks runs twice, and its builder
+        // checks what is known to break replay (`Builder::check_determinism`).
+        let check = self.checks_determinism_of(seed);
+        let (first, first_datagrams, report) = match run_seed(name, seed, test, check, &replay) {
             Ok(run) => run,
             Err(payload) => return SeedEnd::Panicked(payload),
         };
-        if self.checks_determinism_of(seed) {
-            let (second, second_datagrams, _) = match run_seed(name, seed, test, &replay) {
+        if check {
+            let (second, second_datagrams, _) = match run_seed(name, seed, test, check, &replay) {
                 Ok(run) => run,
                 Err(payload) => return SeedEnd::Panicked(payload),
             };
@@ -769,23 +759,15 @@ impl Config {
 /// keys of `std`'s hash maps and `rand`'s thread generator. On a new thread
 /// it is made inside the simulation, from the seed, so two runs of a seed
 /// iterate their hash maps in the same order.
+/// See [`on_fresh_thread`](crate::on_fresh_thread).
 fn run_seed<T: Test + Sync + ?Sized>(
     name: &str,
     seed: u64,
     test: &T,
+    check: bool,
     replay: &str,
 ) -> thread::Result<(Trace, u64, coverage::Report)> {
-    let current = thread::current();
-    let mut builder = thread::Builder::new();
-    if let Some(thread_name) = current.name() {
-        builder = builder.name(thread_name.to_owned());
-    }
-    thread::scope(|scope| {
-        builder
-            .spawn_scoped(scope, || run_seed_here(name, seed, test, replay))
-            .expect("compio-sim: failed to start a thread for the seed")
-            .join()
-    })
+    crate::fresh_thread::on_fresh_thread_caught(|| run_seed_here(name, seed, test, check, replay))
 }
 
 /// Runs one seed on this thread. Returns its trace, the digest of the UDP
@@ -795,6 +777,7 @@ fn run_seed_here<T: Test + ?Sized>(
     name: &str,
     seed: u64,
     test: &T,
+    check: bool,
     replay: &str,
 ) -> (Trace, u64, coverage::Report) {
     // Catch the panic to report the seed that failed, then re-raise it.
@@ -804,6 +787,9 @@ fn run_seed_here<T: Test + ?Sized>(
         builder.seed(seed);
         test.configure(&mut builder);
         builder.seed(seed);
+        if check {
+            builder.check_determinism(true);
+        }
         let mut sim = builder
             .build()
             .expect("compio-sim: failed to build the runtime");

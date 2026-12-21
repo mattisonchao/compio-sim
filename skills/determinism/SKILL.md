@@ -27,9 +27,27 @@ So hash map iteration order, `RandomState`, `rand::rng()`, the `getrandom` crate
 
 Virtual time moves only between scheduler steps, so code that busy-waits on the clock without yielding, such as a crate that calibrates its clock on first use, would spin forever. Once one step has read the clock 100,000 times, each further read moves virtual time by 100 ns, so the wait ends; after 10,000,000 reads in one step, the read fails, `Instant::now()` panics out of the loop and the run fails with `Error::Livelock` (cause `LivelockCause::ClockSpin`). Code that reads the clock less often sees no difference. `Builder::clock_spin` changes the threshold, step and limit, or turns this off with `None`. A crate that caches such a calibration for the whole process spins only in the first run, so a seed that reaches it does not replay against an earlier run in the same process.
 
-The runner runs every seed on a fresh thread. That matters because some state is made once per thread from the OS random source, such as `std`'s hash map keys and `rand`'s thread generator. On a fresh thread, that state is made inside the simulation. Test bodies must therefore be `Sync`. If you build a `Sim` by hand, build it on a new thread for the same reason.
+The runner runs every seed on a fresh thread. That matters because some state is made once per thread from the OS random source, such as `std`'s hash map keys and `rand`'s thread generator. On a fresh thread, that state is made inside the simulation. Test bodies must therefore be `Sync`.
 
 Without `--cfg compio_sim`, only compio's own clock and `compio_sim::rand` are simulated.
+
+## Hash maps and determinism
+
+`std`'s `HashMap` and `HashSet` take their keys from the OS random source once per thread, then derive each new map's keys from a counter the thread keeps. A thread whose first map is made inside a simulation gets keys from the seed. A thread that made a map earlier, or already ran another simulation, keeps keys the seed did not decide, so two runs of a seed iterate their maps differently. If code iterates a map on a wake path, tasks then wake in a different order.
+
+- Tests run by the runner (`#[compio_sim::test]`, `runner::run`) need nothing: every seed gets a fresh thread.
+- A harness that builds simulations itself should build each on a fresh thread:
+
+  ```rust
+  let trace = compio_sim::on_fresh_thread(|| {
+      let mut sim = compio_sim::Builder::new().seed(seed).build().unwrap();
+      sim.block_on(run_cluster()).unwrap();
+      sim.trace()
+  });
+  ```
+
+- `Builder::build` warns once per thread when it finds keys made before the simulation (`--cfg compio_sim` on Linux). With `Builder::check_determinism(true)`, which the runner sets under `COMPIO_SIM_CHECK_DETERMINISM=1`, the run fails instead with `Error::StaleHashKeys`.
+- A map that must iterate the same way on any thread can use a fixed hasher (`std::hash::BuildHasherDefault`) or a `BTreeMap`.
 
 ## aws-lc (rustls, quinn)
 

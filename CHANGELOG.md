@@ -27,6 +27,14 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   per passing sweep (test name, seeds, `sometimes!`/`always!` counts and
   `buggify!` failpoints reached and fired) to `<dir>/<test binary>.jsonl`,
   for CI summaries (#25).
+- `Builder::build` detects `std` hash-map keys (`RandomState`) that the thread
+  made before the simulation, which make maps iterate in an order the seed
+  does not decide. It warns once per thread; under the new
+  `Builder::check_determinism`, which the runner sets for the seeds it
+  checks, the run fails with `Error::StaleHashKeys`, naming the cause (#32).
+- `compio_sim::on_fresh_thread(f)` runs a closure on a fresh thread, as the
+  runner runs each seed, for harnesses that build simulations themselves. The
+  crate docs gain a section, "Hash maps and determinism" (#32).
 
 ## 0.3.2
 

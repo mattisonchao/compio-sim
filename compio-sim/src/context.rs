@@ -66,8 +66,8 @@ pub(crate) fn try_with<T>(f: impl FnOnce(&Shared) -> T) -> Option<T> {
 }
 
 /// The current simulation, if any, without ever panicking: libc calls made
-/// while the thread is torn down land here too.
-#[cfg(all(compio_sim, target_os = "linux"))]
+/// while the thread is torn down land here too, and so do the reports of
+/// panics nobody reads.
 pub(crate) fn current() -> Option<Rc<Shared>> {
     CURRENT
         .try_with(|current| current.try_borrow().ok().and_then(|c| c.clone()))

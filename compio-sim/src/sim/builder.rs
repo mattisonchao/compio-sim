@@ -421,7 +421,9 @@ impl Builder {
         #[cfg(compio_sim)]
         let entered = context.enter();
         let mut runtime = RuntimeBuilder::new();
-        runtime.clock(clock);
+        runtime
+            .clock(clock)
+            .on_unobserved_panic(crate::process::unread_panic_handler());
         let traced = self.check_determinism.then_some(None);
         if let Some(factory) = self.scheduling.factory(traced) {
             runtime.scheduler(factory);

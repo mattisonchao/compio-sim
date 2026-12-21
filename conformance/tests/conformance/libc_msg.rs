@@ -309,3 +309,55 @@ conformance! {
         assert_eq!(a.send_to(&vec![0u8; 65_507], to).unwrap(), 65_507);
     }
 }
+
+/// `sendto` of `data` on `fd` to the first `len` bytes of `addr`.
+fn send_to(fd: i32, data: &[u8], addr: &[u8], len: u32) -> io::Result<usize> {
+    assert!(len as usize <= addr.len().max(1));
+    // SAFETY: `data` and `addr` are live buffers of their lengths.
+    result(unsafe {
+        libc::sendto(
+            fd,
+            data.as_ptr().cast(),
+            data.len(),
+            0,
+            addr.as_ptr().cast(),
+            len,
+        )
+    })
+}
+
+conformance! {
+    /// Pins: sendmsg with a name buffer but `msg_namelen` 0 names no
+    /// destination, so a connected UDP socket sends to its peer.
+    async fn sendmsg_with_a_zero_name_length_sends_to_the_peer() {
+        let (a, b) = udp_pair(v4());
+        a.connect(b.local_addr().unwrap()).unwrap();
+        let name = [0u8; size_of::<libc::sockaddr_storage>()];
+        assert_eq!(send_msg(a.as_raw_fd(), &[b"hi"], Some(&name), 0).unwrap(), 2);
+        let mut buf = [0u8; 4];
+        assert_eq!(b.recv(&mut buf).unwrap(), 2);
+        assert_eq!(&buf[..2], b"hi");
+    }
+
+    /// Pins: sendmsg takes a `msg_namelen` longer than a `sockaddr_storage`,
+    /// reading only a `sockaddr_storage`'s worth.
+    async fn sendmsg_clamps_a_long_name_length() {
+        let (a, b) = udp_pair(v4());
+        let mut name = [0u8; 512];
+        let to = raw_addr(b.local_addr().unwrap());
+        name[..to.len()].copy_from_slice(&to);
+        assert_eq!(send_msg(a.as_raw_fd(), &[b"hi"], Some(&name), 300).unwrap(), 2);
+        let mut buf = [0u8; 4];
+        assert_eq!(b.recv(&mut buf).unwrap(), 2);
+    }
+
+    /// Pins: sendto with an address of length 0 fails with EINVAL, even on a
+    /// connected UDP socket.
+    async fn sendto_an_empty_address_is_invalid() {
+        let (a, b) = udp_pair(v4());
+        a.connect(b.local_addr().unwrap()).unwrap();
+        let name = [0u8; size_of::<libc::sockaddr_storage>()];
+        let err = send_to(a.as_raw_fd(), b"hi", &name, 0).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+    }
+}

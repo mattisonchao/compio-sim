@@ -93,6 +93,7 @@ fn send_now(
         SocketState::Dgram(_) => {
             let dest = match addr {
                 Some(a) => {
+                    check_length(unix, a)?;
                     socket.check_family(a)?;
                     Addr::from_sock(a)?
                 }
@@ -183,6 +184,21 @@ fn send_now(
         }
         _ => Err(errno(libc::ENOTCONN)),
     }
+}
+
+/// Checks the length of a datagram's destination: an IP socket needs a
+/// whole `sockaddr_in` at least, and a Unix socket a family and a name,
+/// else Linux fails the send with `EINVAL`.
+fn check_length(unix: bool, addr: &SockAddr) -> io::Result<()> {
+    let least = if unix {
+        size_of::<libc::sa_family_t>() + 1
+    } else {
+        size_of::<libc::sockaddr_in>()
+    };
+    if (addr.len() as usize) < least {
+        return Err(errno(libc::EINVAL));
+    }
+    Ok(())
 }
 
 /// The largest UDP payload Linux sends to `to` in one datagram: an IP

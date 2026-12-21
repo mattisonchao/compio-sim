@@ -9,6 +9,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 - A UDP datagram larger than one IP packet carries (65507 bytes over IPv4,
   65527 over IPv6) fails with `EMSGSIZE` instead of being sent (#98).
+- libc `sendmsg` reads a `msg_namelen` of 0 as no destination and clamps a
+  longer one than a `sockaddr_storage`, and a datagram destination too
+  short for its family fails with `EINVAL`, as on Linux (#99).
 
 ### Changed
 

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::namespace::tree_of;
 use super::path::parent;
 use super::{Fs, Inode, Kind};
 
@@ -146,13 +147,13 @@ impl Fs {
                 .insert(self.next_ino, Inode::new(Kind::Dir, 0o755, Duration::ZERO));
             self.entries.insert(PathBuf::from("/"), self.next_ino);
         }
-        self.durable = self.entries.clone();
+        self.durable = tree_of(&self.entries);
     }
 
     /// The durable state, as a power loss now would keep it with every
     /// unsynced write lost.
     pub(crate) fn snapshot(&self) -> DiskImage {
-        self.image_of(&self.durable, true)
+        self.image_of(&self.durable_paths(), true)
     }
 
     /// The state reads see now, unsynced changes included.

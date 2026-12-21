@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use compio::driver::sim::{LockKind, SimHandle};
 
+use self::namespace::{Change, ChangeOp, Tree};
 use self::path::{absolute, parent};
 use super::errno;
 
@@ -31,6 +32,7 @@ mod faults;
 mod file;
 mod image;
 mod meta;
+mod namespace;
 mod path;
 
 pub use self::image::{DiskImage, ImageEntry};
@@ -107,6 +109,8 @@ struct Inode {
     lock_waiters: Vec<Waker>,
     // Byte ranges with a latent error: reads fail until they are rewritten.
     bad: Vec<(usize, usize)>,
+    // Open handles: an inode with no name and no handle is freed.
+    opens: u32,
 }
 
 impl Inode {
@@ -125,6 +129,7 @@ impl Inode {
             locks: Vec::new(),
             lock_waiters: Vec::new(),
             bad: Vec::new(),
+            opens: 0,
         }
     }
 
@@ -133,29 +138,40 @@ impl Inode {
         self.dirty_seq += 1;
     }
 
+    /// Cut or extend the file to `len`. A latent error past the new end goes
+    /// with the bytes it was on.
+    fn set_len(&mut self, len: usize) {
+        self.data.resize(len, 0);
+        self.bad = std::mem::take(&mut self.bad)
+            .into_iter()
+            .map(|(s, e)| (s, e.min(len)))
+            .filter(|(s, e)| s < e)
+            .collect();
+        self.push_dirty(Dirty::SetLen(len));
+    }
+
+    /// Make the dirty changes numbered below `upto` durable, in order.
+    fn persist_before(&mut self, upto: u64) {
+        let split = self.dirty.partition_point(|(seq, _)| *seq < upto);
+        for (_, dirty) in self.dirty.drain(..split) {
+            match dirty {
+                Dirty::Write { offset, data } => {
+                    let end = offset + data.len();
+                    if self.durable.len() < end {
+                        self.durable.resize(end, 0);
+                    }
+                    self.durable[offset..end].copy_from_slice(&data);
+                }
+                Dirty::SetLen(len) => self.durable.resize(len, 0),
+            }
+        }
+    }
+
     fn wake_lock_waiters(&mut self) {
         for w in self.lock_waiters.drain(..) {
             w.wake();
         }
     }
-}
-
-/// A directory change waiting for its directories to be synced.
-#[derive(Debug, Clone)]
-struct Change {
-    op: ChangeOp,
-    // Directories whose fsync the change still waits for.
-    waiting: Vec<PathBuf>,
-    // A lenient rename over an existing file: the moved inode, and the number
-    // below which its dirty changes are durable whenever this change is.
-    ordered: Option<(u64, u64)>,
-}
-
-#[derive(Debug, Clone)]
-enum ChangeOp {
-    Add { path: PathBuf, ino: u64 },
-    Remove { path: PathBuf },
-    Rename { from: PathBuf, to: PathBuf },
 }
 
 /// An open file or directory.
@@ -190,7 +206,7 @@ pub(crate) struct Fs {
     /// The live namespace.
     entries: BTreeMap<PathBuf, u64>,
     /// The durable namespace.
-    durable: BTreeMap<PathBuf, u64>,
+    durable: Tree,
     pending: Vec<Change>,
     inodes: BTreeMap<u64, Inode>,
     next_ino: u64,
@@ -198,39 +214,11 @@ pub(crate) struct Fs {
     rename_ordering: RenameOrdering,
 }
 
-/// Apply a directory change to a namespace.
-fn apply(entries: &mut BTreeMap<PathBuf, u64>, op: &ChangeOp) {
-    match op {
-        ChangeOp::Add { path, ino } => {
-            entries.insert(path.clone(), *ino);
-        }
-        ChangeOp::Remove { path } => {
-            entries.remove(path);
-        }
-        ChangeOp::Rename { from, to } => {
-            let Some(ino) = entries.remove(from) else {
-                return;
-            };
-            entries.retain(|p, _| !p.starts_with(to) || p == to);
-            entries.insert(to.clone(), ino);
-            let moved: Vec<_> = entries
-                .keys()
-                .filter(|p| p.starts_with(from) && *p != from)
-                .cloned()
-                .collect();
-            for child in moved {
-                let ino = entries.remove(&child).expect("child");
-                entries.insert(to.join(child.strip_prefix(from).expect("child")), ino);
-            }
-        }
-    }
-}
-
 impl Fs {
     pub(crate) fn new() -> Self {
         let mut fs = Self {
             entries: BTreeMap::new(),
-            durable: BTreeMap::new(),
+            durable: Tree::new(),
             pending: Vec::new(),
             inodes: BTreeMap::new(),
             next_ino: 1,
@@ -265,46 +253,6 @@ impl Fs {
         self.next_ino
     }
 
-    /// Record a directory change: apply it to the live namespace and queue it
-    /// for the durable one until `dirs` are synced.
-    fn change(&mut self, op: ChangeOp) {
-        self.change_ordered(op, None);
-    }
-
-    /// Record a directory change that, when it is durable, makes the dirty
-    /// changes `ordered` names durable too.
-    fn change_ordered(&mut self, op: ChangeOp, ordered: Option<(u64, u64)>) {
-        let mut waiting = match &op {
-            ChangeOp::Add { path, .. } | ChangeOp::Remove { path } => vec![parent(path)],
-            ChangeOp::Rename { from, to } => vec![parent(from), parent(to)],
-        };
-        waiting.dedup();
-        apply(&mut self.entries, &op);
-        self.pending.push(Change {
-            op,
-            waiting,
-            ordered,
-        });
-    }
-
-    /// Make the changes of directory `dir` durable.
-    fn sync_dir(&mut self, dir: &Path) {
-        for change in &mut self.pending {
-            change.waiting.retain(|d| d != dir);
-        }
-        // Changes apply in order; one still waiting holds back nothing else,
-        // as each touches its own entries.
-        let mut rest = Vec::new();
-        for change in std::mem::take(&mut self.pending) {
-            if change.waiting.is_empty() {
-                apply(&mut self.durable, &change.op);
-            } else {
-                rest.push(change);
-            }
-        }
-        self.pending = rest;
-    }
-
     /// Create a directory and its missing parents, durable at once. For test
     /// setup.
     pub(crate) fn create_dir_all(&mut self, path: &Path, now: Duration) -> io::Result<()> {
@@ -317,8 +265,10 @@ impl Fs {
                 Some(_) => return Err(errno(libc::ENOTDIR)),
                 None => {
                     let ino = self.new_inode(Kind::Dir, 0o755, now);
+                    let dir = self.entries[&parent(&cur)];
+                    let name = c.as_os_str().to_os_string();
                     self.entries.insert(cur.clone(), ino);
-                    self.durable.insert(cur.clone(), ino);
+                    self.durable.entry(dir).or_default().insert(name, ino);
                 }
             }
         }

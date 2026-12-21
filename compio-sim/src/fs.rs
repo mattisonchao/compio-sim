@@ -4,7 +4,7 @@
 //! strict durability:
 //!
 //! - `sync_all` makes a file's content, size and permissions durable;
-//!   `sync_data` makes its content durable, and its size only when it grew.
+//!   `sync_data` makes its content and size durable, but not its permissions.
 //! - A new name, a rename, an unlink or a link is durable only once the
 //!   directory it changes is fsynced (open the directory and call
 //!   `sync_all`); a rename needs both directories.

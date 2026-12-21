@@ -83,7 +83,7 @@ fn rename_and_unlink_wait_for_directory_syncs() {
 }
 
 #[test]
-fn sync_data_keeps_a_shrink_and_metadata_pending() {
+fn sync_data_makes_a_shrink_durable_and_keeps_metadata_pending() {
     run(3, async |disk| {
         let mut file = open_rw("/data/f").await;
         sync_dir("/data").await;
@@ -97,8 +97,9 @@ fn sync_data_keeps_a_shrink_and_metadata_pending() {
             .await
             .unwrap();
         file.sync_data().await.unwrap();
+        // The shrink is durable too, as on Linux; the mode is not.
         let image = disk.snapshot();
-        assert_eq!(image.read("/data/f").unwrap().len(), 100);
+        assert_eq!(image.read("/data/f").unwrap(), &[7; 10][..]);
         assert!(matches!(
             image.entry("/data/f"),
             Some(compio_sim::fs::ImageEntry::File { mode: 0o644, .. })

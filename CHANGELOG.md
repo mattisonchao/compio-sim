@@ -21,6 +21,12 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - `Config::configure(f)` sets `Builder` defaults for every test of a
   configuration. They apply before a test's own `Test::configure`, so the
   test's settings win (#21).
+- `Config::run` and `Config::run_test` return a `runner::Sweep` with the
+  seeds that ran and the coverage report they added up to (#25).
+- `Config::report_dir(dir)` and `COMPIO_SIM_REPORT=<dir>` append one JSON line
+  per passing sweep (test name, seeds, `sometimes!`/`always!` counts and
+  `buggify!` failpoints reached and fired) to `<dir>/<test binary>.jsonl`,
+  for CI summaries (#25).
 
 ## 0.3.2
 

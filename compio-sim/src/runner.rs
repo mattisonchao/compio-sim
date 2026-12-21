@@ -3,10 +3,13 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug};
+use std::fs::OpenOptions;
 use std::future::Future;
+use std::io::Write;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -31,6 +34,9 @@ pub const CHECK_DETERMINISM_SEEDS_ENV: &str = "COMPIO_SIM_CHECK_DETERMINISM_SEED
 pub const COVERAGE_ENV: &str = "COMPIO_SIM_COVERAGE";
 /// How many seeds of a test may run at once; see [`Config::jobs`].
 pub const JOBS_ENV: &str = "COMPIO_SIM_JOBS";
+/// A directory where each sweep that passes appends a JSON line with its
+/// seeds and coverage; see [`Config::report_dir`].
+pub const REPORT_ENV: &str = "COMPIO_SIM_REPORT";
 
 /// The prefix of the variables [`Config::from_env`] reads.
 pub const DEFAULT_ENV_PREFIX: &str = "COMPIO_SIM";
@@ -101,6 +107,7 @@ pub struct Config {
     env_prefix: String,
     replay_hint: Option<ReplayHint>,
     configure: Option<Configure>,
+    report_dir: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -116,6 +123,7 @@ impl Default for Config {
             env_prefix: DEFAULT_ENV_PREFIX.to_owned(),
             replay_hint: None,
             configure: None,
+            report_dir: None,
         }
     }
 }
@@ -131,6 +139,7 @@ impl Debug for Config {
             .field("env_prefix", &self.env_prefix)
             .field("replay_hint", &self.replay_hint.as_ref().map(|_| "custom"))
             .field("configure", &self.configure.as_ref().map(|_| "custom"))
+            .field("report_dir", &self.report_dir)
             .finish()
     }
 }
@@ -147,6 +156,7 @@ impl PartialEq for Config {
             && self.jobs == other.jobs
             && self.env_prefix == other.env_prefix
             && same_closure(&self.replay_hint, &other.replay_hint)
+            && self.report_dir == other.report_dir
             && same_closure(&self.configure, &other.configure)
     }
 }
@@ -175,6 +185,8 @@ impl Config {
     ///   [`Config::check_coverage`].
     /// - `COMPIO_SIM_JOBS=<n>` runs up to `n` seeds at once, or one per CPU
     ///   with `0`; see [`Config::jobs`].
+    /// - `COMPIO_SIM_REPORT=<dir>` writes each sweep's seeds and coverage to
+    ///   `<dir>`; see [`Config::report_dir`].
     ///
     /// # Panics
     ///
@@ -188,7 +200,7 @@ impl Config {
     /// project that names its own. With the prefix `MYAPP_SIM` it reads
     /// `MYAPP_SIM_SEED`, `MYAPP_SIM_SEEDS`, `MYAPP_SIM_FIRST_SEED`,
     /// `MYAPP_SIM_CHECK_DETERMINISM`, `MYAPP_SIM_CHECK_DETERMINISM_SEEDS`,
-    /// `MYAPP_SIM_COVERAGE` and `MYAPP_SIM_JOBS`,
+    /// `MYAPP_SIM_COVERAGE`, `MYAPP_SIM_JOBS` and `MYAPP_SIM_REPORT`,
     /// with the meanings [`Config::from_env`] gives the `COMPIO_SIM_` ones, and
     /// a failed seed prints `replay with MYAPP_SIM_SEED=<seed> cargo test <name>`.
     ///
@@ -228,6 +240,9 @@ impl Config {
             }),
             env_prefix: prefix.to_owned(),
             replay_hint: None,
+            report_dir: lookup(&env_name(prefix, "REPORT"))
+                .filter(|dir| !dir.trim().is_empty())
+                .map(PathBuf::from),
             configure: None,
         }
     }
@@ -337,6 +352,30 @@ impl Config {
         self
     }
 
+    /// Sets a directory where each sweep that passes its seeds appends one
+    /// line of JSON with the test's name, its seeds and its coverage: every
+    /// `sometimes!` and `always!` reached, and every `buggify!` failpoint
+    /// reached and fired (`--cfg compio_sim` only). A CI job can collect the
+    /// lines to show what a run explored. The line is written whether or not
+    /// [`Config::check_coverage`] is on, and before that check runs.
+    ///
+    /// Each test binary appends to `<dir>/<binary>.jsonl`, where `<binary>`
+    /// is the name of its executable. The directory is created if needed.
+    /// A line looks like this (on one line):
+    ///
+    /// ```json
+    /// {"test":"leader_moves","seeds":{"start":0,"end":64},
+    ///  "assertions":{"a request was retried":{"kind":"sometimes","reached":180,"true":71,"runs":64,"runs_true":40}},
+    ///  "buggify":{"wal-read-next":{"reached":512,"fired":3,"runs":64,"runs_fired":3}}}
+    /// ```
+    ///
+    /// The value a sweep returns, [`Sweep`], holds the same data.
+    #[must_use]
+    pub fn report_dir(mut self, dir: impl Into<Option<PathBuf>>) -> Self {
+        self.report_dir = dir.into();
+        self
+    }
+
     /// The line that tells how to replay `seed` of the test `name`, naming
     /// the determinism check if `determinism` says it failed.
     fn replay_line(&self, seed: u64, name: &str, determinism: Determinism) -> String {
@@ -353,30 +392,33 @@ impl Config {
         }
     }
 
-    /// Runs the async `body` under a fresh simulation for each seed.
+    /// Runs the async `body` under a fresh simulation for each seed, and
+    /// returns what the sweep ran.
     ///
     /// # Panics
     ///
     /// See [`Config::run_test`].
-    pub fn run<F, Fut>(&self, name: &str, body: F)
+    pub fn run<F, Fut>(&self, name: &str, body: F) -> Sweep
     where
         F: Fn() -> Fut + Sync,
         Fut: Future,
         Fut::Output: TestResult,
     {
-        self.run_test(name, &AsyncTest(body));
+        self.run_test(name, &AsyncTest(body))
     }
 
-    /// Runs `test` under a fresh simulation for each seed.
+    /// Runs `test` under a fresh simulation for each seed, and returns what
+    /// the sweep ran: its seeds and the coverage they added up to.
     ///
     /// # Panics
     ///
     /// Panics if a seed fails, deadlocks or (when checking) does not replay,
     /// or (when checking coverage) if a `sometimes!` was never true.
     /// A panic of the test is printed by the panic hook as usual, followed by
-    /// the seed and how to replay it, and is then resumed.
-    pub fn run_test<T: Test + Sync + ?Sized>(&self, name: &str, test: &T) {
-        let mut sweep = coverage::Report::default();
+    /// the seed and how to replay it, and is then resumed. Also panics if
+    /// the sweep cannot be written to [`Config::report_dir`].
+    pub fn run_test<T: Test + Sync + ?Sized>(&self, name: &str, test: &T) -> Sweep {
+        let mut report = coverage::Report::default();
         let test = WithDefaults {
             defaults: self.configure.as_deref(),
             test,
@@ -385,22 +427,31 @@ impl Config {
         // sweep.
         for end in self.sweep(name, &test) {
             match end {
-                SeedEnd::Passed(report) => sweep.merge(&report),
+                SeedEnd::Passed(seed_report) => report.merge(&seed_report),
                 SeedEnd::Panicked(payload) => resume_unwind(payload),
                 SeedEnd::Diverged(message) => panic!("{message}"),
             }
         }
-        if self.check_coverage && !sweep.is_empty() {
+        let sweep = Sweep {
+            seeds: self.seeds.clone(),
+            report,
+        };
+        if let Some(dir) = &self.report_dir {
+            write_sweep(dir, name, &sweep);
+        }
+        if self.check_coverage && !sweep.report.is_empty() {
             eprintln!(
-                "compio-sim: coverage of `{name}` over {} seeds:\n{sweep}",
-                self.seeds.end - self.seeds.start
+                "compio-sim: coverage of `{name}` over {} seeds:\n{}",
+                self.seeds.end - self.seeds.start,
+                sweep.report
             );
-            let never = sweep.never_hit();
+            let never = sweep.report.never_hit();
             assert!(
                 never.is_empty(),
                 "compio-sim: `{name}` never made these `sometimes!` true: {never:?}"
             );
         }
+        sweep
     }
 
     /// Runs the async `body` once, under a fresh simulation with the first
@@ -802,6 +853,108 @@ fn parse_u64(name: &str, value: &str) -> u64 {
 /// Whether a flag's value turns it on.
 fn is_set(value: &str) -> bool {
     !matches!(value.trim(), "" | "0" | "false")
+}
+
+/// What a sweep ran: the seeds, all of which passed, and the coverage they
+/// added up to. [`Config::run`] and [`Config::run_test`] return it, and
+/// [`Config::report_dir`] writes it as JSON.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Sweep {
+    /// The seeds that ran.
+    pub seeds: Range<u64>,
+    /// How often each assertion and `buggify!` failpoint was reached and
+    /// true, over every seed.
+    pub report: coverage::Report,
+}
+
+/// Appends `sweep` of the test `name` to its binary's file in `dir`.
+fn write_sweep(dir: &Path, name: &str, sweep: &Sweep) {
+    let binary = env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "compio-sim".to_owned());
+    let path = dir.join(format!("{binary}.jsonl"));
+    let line = sweep_json(name, sweep);
+    // One write per line, so the lines of tests that end at once don't mix.
+    let written = std::fs::create_dir_all(dir).and_then(|()| {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?
+            .write_all(line.as_bytes())
+    });
+    if let Err(e) = written {
+        panic!(
+            "compio-sim: cannot write the sweep of `{name}` to {}: {e}",
+            path.display()
+        );
+    }
+}
+
+/// The JSON line, ending in a newline, that [`Config::report_dir`] writes.
+fn sweep_json(name: &str, sweep: &Sweep) -> String {
+    let assertions: Vec<String> = sweep
+        .report
+        .sites()
+        .iter()
+        .map(|(site, counts)| {
+            let kind = if counts.always { "always" } else { "sometimes" };
+            format!(
+                "{}:{{\"kind\":\"{kind}\",\"reached\":{},\"true\":{},\"runs\":{},\"runs_true\":{}}}",
+                json_string(site),
+                counts.reached,
+                counts.hit,
+                counts.runs,
+                counts.runs_hit
+            )
+        })
+        .collect();
+    let failpoints: Vec<String> = sweep
+        .report
+        .buggify()
+        .iter()
+        .map(|(site, counts)| {
+            format!(
+                "{}:{{\"reached\":{},\"fired\":{},\"runs\":{},\"runs_fired\":{}}}",
+                json_string(site),
+                counts.reached,
+                counts.hit,
+                counts.runs,
+                counts.runs_hit
+            )
+        })
+        .collect();
+    format!(
+        "{{\"test\":{},\"seeds\":{{\"start\":{},\"end\":{}}},\"assertions\":{{{}}},\"buggify\":{{{}}}}}\n",
+        json_string(name),
+        sweep.seeds.start,
+        sweep.seeds.end,
+        assertions.join(","),
+        failpoints.join(",")
+    )
+}
+
+/// `text` as a JSON string, quoted and escaped.
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Runs the [`TestSpec`](crate::workload::TestSpec) that `spec` makes, once
@@ -1265,5 +1418,76 @@ mod tests {
             })
             .run_test("passes", &test);
         assert_eq!(test.seeds(), [3, 4]);
+    }
+
+    /// A body that flips a coin under `sometimes!` and checks it with
+    /// `always!`.
+    async fn flips_a_coin() {
+        let heads = crate::rand::below(2) == 0;
+        crate::sometimes!(heads, "heads");
+        crate::always!(heads || !heads, "a coin lands");
+    }
+
+    #[test]
+    fn a_sweep_returns_its_seeds_and_coverage() {
+        let sweep = Config::default().seeds(3..11).run("flips", flips_a_coin);
+        assert_eq!(sweep.seeds, 3..11);
+        let heads = sweep.report.sites()["heads"];
+        assert!(!heads.always);
+        assert_eq!((heads.reached, heads.runs), (8, 8));
+        assert_eq!(heads.hit, heads.runs_hit);
+        let lands = sweep.report.sites()["a coin lands"];
+        assert!(lands.always);
+        assert_eq!((lands.reached, lands.hit), (8, 8));
+    }
+
+    #[test]
+    fn the_report_dir_comes_from_the_environment() {
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_REPORT", "out/sim")]));
+        assert_eq!(config.report_dir, Some(PathBuf::from("out/sim")));
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_REPORT", "")]));
+        assert_eq!(config.report_dir, None);
+    }
+
+    #[test]
+    fn a_report_dir_gets_one_line_per_sweep() {
+        let dir = env::temp_dir().join(format!("compio-sim-report-{}", std::process::id()));
+        let config = Config::default().seeds(0..4).report_dir(dir.clone());
+        let sweep = config.run("reported_flips", flips_a_coin);
+        config.run("reported_nothing", || async {});
+        let binary = env::current_exe()
+            .expect("the test binary has a path")
+            .file_stem()
+            .expect("the test binary has a name")
+            .to_string_lossy()
+            .into_owned();
+        let text = std::fs::read_to_string(dir.join(format!("{binary}.jsonl")))
+            .expect("the report was written");
+        std::fs::remove_dir_all(&dir).expect("the report dir is removed");
+        let heads = sweep.report.sites()["heads"];
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                format!(
+                    "{{\"test\":\"reported_flips\",\"seeds\":{{\"start\":0,\"end\":4}},\
+                     \"assertions\":{{\"a coin lands\":{{\"kind\":\"always\",\"reached\":4,\
+                     \"true\":4,\"runs\":4,\"runs_true\":4}},\"heads\":{{\"kind\":\"sometimes\",\
+                     \"reached\":4,\"true\":{},\"runs\":4,\"runs_true\":{}}}}},\"buggify\":{{}}}}",
+                    heads.hit, heads.runs_hit
+                ),
+                "{\"test\":\"reported_nothing\",\"seeds\":{\"start\":0,\"end\":4},\
+                 \"assertions\":{},\"buggify\":{}}"
+                    .to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn json_strings_are_escaped() {
+        assert_eq!(
+            json_string("a \"b\"\\c\nd\u{1}é"),
+            "\"a \\\"b\\\"\\\\c\\nd\\u0001é\""
+        );
     }
 }

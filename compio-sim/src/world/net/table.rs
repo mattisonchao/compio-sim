@@ -211,6 +211,20 @@ impl Net {
         if self.listeners.get(&listener) == Some(&h) {
             self.listeners.remove(&listener);
         }
+        // Another connection that a connect gave the same port holds it
+        // now.
+        let key = (kind, host, addr.clone());
+        if self.connect_bound.remove(&h).is_some()
+            && !self.bound.contains_key(&key)
+            && let Addr::Inet(a) = addr
+            && let Some(next) = self
+                .connect_bound
+                .iter()
+                .find(|(_, (o, b))| *o == host && b == a)
+                .map(|(other, _)| *other)
+        {
+            self.bound.insert(key, next);
+        }
     }
 
     /// The bound socket of the group `h` belongs to at `key`: `h` itself, or

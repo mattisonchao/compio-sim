@@ -458,7 +458,10 @@ impl SimWorld for World {
     }
 
     fn getsockopt(&self, h: SimHandle, level: i32, name: i32, buf: &mut [u8]) -> io::Result<usize> {
-        self.with_state(|st| st.socket(h)?.getsockopt(level, name, buf, st.now))
+        self.with_state(|st| {
+            let now = st.now;
+            st.socket_mut(h)?.getsockopt(level, name, buf, now)
+        })
     }
 
     fn setsockopt(&self, h: SimHandle, level: i32, name: i32, value: &[u8]) -> io::Result<()> {

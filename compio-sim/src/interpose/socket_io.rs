@@ -123,7 +123,8 @@ fn is_simulated_socket(fd: c_int) -> bool {
 /// The C result of a call that returns a byte count.
 fn count(result: std::io::Result<usize>) -> ssize_t {
     match result {
-        // A count never exceeds the buffers, which `isize::MAX` caps.
+        // A count never exceeds the buffers or, with `MSG_TRUNC`, a
+        // datagram, which `isize::MAX` caps.
         Ok(n) => n as ssize_t,
         Err(e) => {
             set_errno(e.raw_os_error().unwrap_or(libc::EIO));
@@ -242,7 +243,14 @@ fn recv_on(
     control: &mut [u8],
     flags: c_int,
 ) -> Option<std::io::Result<RecvMeta>> {
-    serve(call, fd, Wait::of(fd, flags), |world, h, cx| {
+    let wait = Wait::of(fd, flags);
+    // A call that may not wait returns what has arrived, `MSG_WAITALL` or not.
+    let flags = if wait == Wait::Never {
+        flags & !libc::MSG_WAITALL
+    } else {
+        flags
+    };
+    serve(call, fd, wait, |world, h, cx| {
         SimWorld::recv_msg(world, cx, h, bufs, control, recv_flags(flags))
     })
 }
@@ -349,7 +357,7 @@ fn unserved(call: &'static str, fd: c_int) -> c_int {
 /// Whether `fd` is open with `O_NONBLOCK`. A simulated socket's placeholder
 /// carries the socket's blocking mode, which `socket`, `accept4`,
 /// `fcntl(F_SETFL)` and `ioctl(FIONBIO)` set as on a real socket.
-fn is_nonblocking(fd: c_int) -> bool {
+pub(super) fn is_nonblocking(fd: c_int) -> bool {
     let real = real!(c"fcntl" as unsafe extern "C" fn(c_int, c_int, ...) -> c_int);
     // SAFETY: `F_GETFL` takes no argument and only reads the fd's flags.
     let flags = unsafe { real(fd, libc::F_GETFL) };

@@ -32,24 +32,35 @@ pub(crate) fn parse(control: &[u8]) -> Vec<(i32, i32, &[u8])> {
 ///
 /// Returns the bytes used and whether a message did not fit, which the
 /// kernel reports as `MSG_CTRUNC`.
+///
+/// As on Linux, a message needs room for its header and data
+/// (`CMSG_LEN`), not for the padding after it (`CMSG_SPACE`). A message
+/// whose data does not fit is cut: its header records the length that was
+/// written, and every later message is dropped.
 pub(crate) fn write(control: &mut [u8], messages: &[(i32, i32, &[u8])]) -> (usize, bool) {
     let hdr = header_space();
     let mut used = 0;
+    let mut truncated = false;
     for &(level, ty, data) in messages {
-        let len = hdr + data.len();
-        let space = align(len);
-        if control.len() - used < space {
+        let room = control.len() - used;
+        if room < hdr {
             return (used, true);
         }
+        let mut len = hdr + data.len();
+        if room < len {
+            truncated = true;
+            len = room;
+        }
+        let space = align(hdr + data.len()).min(room);
         let buf = &mut control[used..used + space];
         buf.fill(0);
         write_len(&mut buf[..hdr], len);
         buf[LEVEL..LEVEL + 4].copy_from_slice(&level.to_ne_bytes());
         buf[LEVEL + 4..LEVEL + 8].copy_from_slice(&ty.to_ne_bytes());
-        buf[hdr..len].copy_from_slice(data);
+        buf[hdr..len].copy_from_slice(&data[..len - hdr]);
         used += space;
     }
-    (used, false)
+    (used, truncated)
 }
 
 // `struct cmsghdr` on Linux: a `size_t` length (glibc) or a `socklen_t`

@@ -22,7 +22,7 @@ quote = "1"
 syn = { version = "2", features = ["full"] }
 libc = "0.2"
 http = "1"
-rcgen = { version = "0.14.1", default-features = false, features = ["aws_lc_rs"] }
+rcgen = { version = "0.14.1", default-features = false, features = ["ring"] }
 rand = "0.10"
 getrandom = "0.4"
 fastrand = "2"

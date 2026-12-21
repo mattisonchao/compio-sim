@@ -23,10 +23,10 @@
 //!   ext4 does in its default `data=ordered` mode (the `auto_da_alloc` mount
 //!   option, also a default, detects the replace-via-rename pattern; see
 //!   <https://docs.kernel.org/admin-guide/ext4.html>).
-//! - File data is held in memory, so a file holds at most 1 GiB. A write or a
-//!   `set_len` past that fails with `EFBIG`, and a write that crosses it is
-//!   cut short, as Linux does at its own limit. An offset or size past
-//!   `i64::MAX` fails with `EINVAL`.
+//! - An offset or size past `i64::MAX` fails with `EINVAL`, as on Linux.
+//!   File data, holes included, is held in memory: a write or `set_len` that
+//!   grows a file past what the host can allocate fails with `ENOSPC`, and
+//!   so does one past the disk's [capacity](Disk::set_capacity).
 //!
 //! [`Disk`] also counts operations and can fail, crash or pause the n-th one
 //! of those an [`OpFilter`] selects, keeps a per-path op trace, and takes and

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::file::write_span;
+use super::file::write_start;
 use super::namespace::tree_of;
 use super::{Change, Dirty, Fs, Inode, Kind, OpenFile};
 
@@ -81,7 +81,7 @@ impl Fs {
             return 0;
         };
         // A write that can't go anywhere fails on its own, not for space.
-        let Ok((start, len)) = write_span(inode.data.len(), file.append, offset, len) else {
+        let Ok(start) = write_start(inode.data.len(), file.append, offset, len) else {
             return 0;
         };
         (start + len).saturating_sub(inode.data.len()) as u64

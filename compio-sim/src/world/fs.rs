@@ -43,9 +43,6 @@ const UID: u32 = 1000;
 const GID: u32 = 1000;
 const UMASK: u32 = 0o022;
 const MAX_SYMLINKS: usize = 40;
-/// The largest file the simulated disk holds. File data lives in memory, so
-/// the limit is far below a real file system's.
-const MAX_FILE_SIZE: u64 = 1 << 30;
 /// The largest offset Linux takes: `loff_t` is signed.
 const MAX_OFFSET: u64 = i64::MAX.unsigned_abs();
 

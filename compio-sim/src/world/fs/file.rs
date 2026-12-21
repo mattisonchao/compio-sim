@@ -9,7 +9,7 @@ use compio::driver::op::{Mode, OFlags};
 use compio::driver::sim::SimHandle;
 
 use super::path::{absolute, cpath};
-use super::{ChangeOp, Dirty, Fs, Kind, MAX_FILE_SIZE, MAX_OFFSET, OpenFile, UMASK, WriteSync};
+use super::{ChangeOp, Dirty, Fs, Kind, MAX_OFFSET, OpenFile, UMASK, WriteSync};
 use crate::world::errno;
 
 impl Fs {
@@ -158,10 +158,10 @@ impl Fs {
         if inode.kind == Kind::Dir {
             return Err(errno(libc::EISDIR));
         }
-        let (start, len) = write_span(inode.data.len(), file.append, offset, data.len())?;
-        let data = &data[..len];
-        let end = start + len;
+        let start = write_start(inode.data.len(), file.append, offset, data.len())?;
+        let end = start + data.len();
         if inode.data.len() < end {
+            reserve(&mut inode.data, end)?;
             inode.data.resize(end, 0);
         }
         inode.data[start..end].copy_from_slice(data);
@@ -213,12 +213,10 @@ impl Fs {
         if size > MAX_OFFSET {
             return Err(errno(libc::EINVAL));
         }
-        if size > MAX_FILE_SIZE {
-            return Err(errno(libc::EFBIG));
-        }
         let Some(inode) = self.inodes.get_mut(&file.ino) else {
             return Err(errno(libc::EBADF));
         };
+        reserve(&mut inode.data, size as usize)?;
         inode.set_len(size as usize);
         inode.mtime = now;
         Ok(())
@@ -240,17 +238,10 @@ fn write_sync(flags: OFlags) -> WriteSync {
     }
 }
 
-/// Where a write of `len` bytes at `offset` goes in a file of `size` bytes,
-/// and how many of them fit. As on Linux, an O_APPEND file ignores the
-/// offset, a range past the largest offset is invalid, a write from the
-/// largest file size on fails with `EFBIG`, and one that crosses it is cut
-/// short.
-pub(super) fn write_span(
-    size: usize,
-    append: bool,
-    offset: u64,
-    len: usize,
-) -> io::Result<(usize, usize)> {
+/// Where a write of `len` bytes at `offset` starts in a file of `size`
+/// bytes. As on Linux, an O_APPEND file ignores the offset, and a range
+/// past the largest offset is invalid.
+pub(super) fn write_start(size: usize, append: bool, offset: u64, len: usize) -> io::Result<usize> {
     let start = if append { size as u64 } else { offset };
     if start
         .checked_add(len as u64)
@@ -258,9 +249,13 @@ pub(super) fn write_span(
     {
         return Err(errno(libc::EINVAL));
     }
-    if start >= MAX_FILE_SIZE {
-        return Err(errno(libc::EFBIG));
-    }
-    let fit = len.min((MAX_FILE_SIZE - start) as usize);
-    Ok((start as usize, fit))
+    Ok(start as usize)
+}
+
+/// Make room for a file's data to grow to `len` bytes. The data, holes
+/// included, is held in memory, so a size the host can't allocate fails
+/// with `ENOSPC` rather than aborting.
+fn reserve(data: &mut Vec<u8>, len: usize) -> io::Result<()> {
+    let more = len.saturating_sub(data.len());
+    data.try_reserve(more).map_err(|_| errno(libc::ENOSPC))
 }

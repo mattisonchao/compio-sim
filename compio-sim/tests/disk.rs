@@ -587,20 +587,12 @@ fn lenient_rename_does_not_order_writes_made_after_it() {
 }
 
 #[test]
-fn a_file_past_the_largest_size_is_too_big() {
-    run(0, async |_disk| {
+fn a_write_at_a_huge_offset_runs_out_of_space_without_allocating() {
+    run(0, async |disk| {
+        disk.set_capacity(1 << 20);
         let mut file = open_rw("/data/big").await;
-        let largest = 1u64 << 30;
-        for offset in [largest, 1 << 40] {
-            let BufResult(res, _) = file.write_at(b"ab".to_vec(), offset).await;
-            assert_eq!(
-                res.unwrap_err().raw_os_error(),
-                Some(libc::EFBIG),
-                "write at {offset}"
-            );
-        }
-        let err = file.set_len(largest + 1).await.unwrap_err();
-        assert_eq!(err.raw_os_error(), Some(libc::EFBIG));
+        let BufResult(res, _) = file.write_at(b"ab".to_vec(), 1 << 40).await;
+        assert_eq!(res.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
         assert_eq!(
             file.metadata().await.unwrap().len(),
             0,

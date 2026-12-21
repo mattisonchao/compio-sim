@@ -230,8 +230,11 @@ pub fn reboot(machine: Machine) {
             .with_state(|st| st.power_on(crate::world::Host::of(machine)))
     });
     lifecycle::emit(LifecycleEvent::MachineBoot(machine));
+    // A `MachineBoot` callback may have booted some already.
     for process in processes {
-        process::boot(process);
+        if !process::is_alive(process) {
+            process::boot(process);
+        }
     }
 }
 

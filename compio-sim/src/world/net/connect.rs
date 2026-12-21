@@ -10,6 +10,7 @@ use socket2::SockAddr;
 
 use super::bind::autobind;
 use super::packet::transmit;
+use super::waiters::{self, Waiters};
 use super::{Addr, Kind, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
 use crate::world::{Event, Object, State, errno};
@@ -28,8 +29,7 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
     let host = socket.host;
     socket.state = SocketState::Listening {
         queue: VecDeque::new(),
-        waker: None,
-        accept: None,
+        accepts: Waiters::default(),
     };
     if !st.net.is_member(h) {
         st.net.listeners.insert((host, local), h);
@@ -43,23 +43,17 @@ pub(crate) fn accept(
     h: SimHandle,
 ) -> Poll<io::Result<(SimHandle, SockAddr)>> {
     let socket = st.socket_mut(h)?;
-    let SocketState::Listening {
-        queue,
-        waker,
-        accept,
-    } = &mut socket.state
-    else {
+    let SocketState::Listening { queue, accepts } = &mut socket.state else {
         return Poll::Ready(Err(errno(libc::EINVAL)));
     };
     match queue.pop_front() {
         Some((conn, from)) => {
-            *accept = None;
+            accepts.remove(cx.id());
             let name = st.socket(h)?.name(&from);
             Poll::Ready(Ok((conn, name)))
         }
         None => {
-            *waker = Some(cx.waker().clone());
-            *accept = Some(cx.id());
+            accepts.wait(cx);
             Poll::Pending
         }
     }
@@ -190,7 +184,9 @@ pub(crate) fn cancel(st: &mut State, op: OpId) {
         };
         clear_connect_timeout(st, h);
     }
-    cancel_accept(st, op);
+    if let Some(listener) = waiters::cancelled(st, op) {
+        cancel_accept(st, listener);
+    }
 }
 
 /// A cancelled accept may still take a connection, as on io_uring when one
@@ -199,26 +195,14 @@ pub(crate) fn cancel(st: &mut State, op: OpId) {
 /// [`Builder::cancelled_accept_lands`](crate::Builder::cancelled_accept_lands),
 /// the head of the queue is taken and closed. Draws only when the queue
 /// holds a connection and the fault is on.
-fn cancel_accept(st: &mut State, op: OpId) {
-    let listener = st.objects.iter_mut().find_map(|(h, o)| match o {
-        Object::Socket(Socket {
-            state:
-                SocketState::Listening {
-                    queue,
-                    waker,
-                    accept,
-                },
+fn cancel_accept(st: &mut State, h: SimHandle) {
+    let queued = matches!(
+        st.socket(h),
+        Ok(Socket {
+            state: SocketState::Listening { queue, .. },
             ..
-        }) if *accept == Some(op) => {
-            *accept = None;
-            *waker = None;
-            Some((*h, !queue.is_empty()))
-        }
-        _ => None,
-    });
-    let Some((h, queued)) = listener else {
-        return;
-    };
+        }) if !queue.is_empty()
+    );
     let p = st
         .net
         .faults

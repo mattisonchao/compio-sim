@@ -66,23 +66,39 @@ conformance! {
         .await;
     }
 
-    /// Pins: two reads waiting on one TCP stream both complete once enough bytes arrive.
+    /// Pins: two tasks reading one TCP stream both see their reads complete, and between them get every byte once, in order.
+    /// A read may return fewer bytes than have arrived, so each task reads until EOF.
     async fn two_reads_on_one_stream_both_complete() {
         let listener = TcpListener::bind(any_local()).await.unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
         let (server, _) = listener.accept().await.unwrap();
-        let read = |mut stream: TcpStream| async move {
-            stream.read(Vec::with_capacity(4)).await.0
+        let read_to_end = |mut stream: TcpStream| async move {
+            let mut got = Vec::new();
+            loop {
+                let compio::BufResult(n, buf) = stream.read(Vec::with_capacity(4)).await;
+                match n.unwrap() {
+                    0 => return got,
+                    n => got.extend_from_slice(&buf[..n]),
+                }
+            }
         };
-        let first = compio::runtime::spawn(read(server.clone()));
-        let second = compio::runtime::spawn(read(server.clone()));
+        let first = compio::runtime::spawn(read_to_end(server.clone()));
+        let second = compio::runtime::spawn(read_to_end(server.clone()));
         compio::time::sleep(Duration::from_millis(10)).await;
         client.write_all(b"abcd".to_vec()).await.0.unwrap();
         compio::time::sleep(Duration::from_millis(10)).await;
         client.write_all(b"efgh".to_vec()).await.0.unwrap();
+        client.close().await.unwrap();
         within(async {
-            assert_eq!(first.await.unwrap().unwrap(), 4);
-            assert_eq!(second.await.unwrap().unwrap(), 4);
+            let first = first.await.unwrap();
+            let second = second.await.unwrap();
+            // Each task's reads take later bytes than its earlier ones.
+            for got in [&first, &second] {
+                assert!(got.windows(2).all(|w| w[0] < w[1]), "out of order: {got:?}");
+            }
+            let mut all = [first.as_slice(), second.as_slice()].concat();
+            all.sort_unstable();
+            assert_eq!(all, b"abcdefgh", "every byte exactly once");
         })
         .await;
     }

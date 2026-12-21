@@ -18,9 +18,7 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
     };
     if matches!(how, Shutdown::Read | Shutdown::Both) {
         stream.read_shut = true;
-        if let Some(w) = stream.reader.take() {
-            w.wake();
-        }
+        stream.readers.wake_all();
     }
     if matches!(how, Shutdown::Write | Shutdown::Both) && !stream.write_shut {
         stream.write_shut = true;

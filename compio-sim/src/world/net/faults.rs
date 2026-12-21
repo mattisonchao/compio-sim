@@ -121,9 +121,7 @@ pub(crate) fn reset(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host>) {
             s.reset = true;
             s.peer_closed = true;
             s.inbox.clear();
-            if let Some(w) = s.reader.take() {
-                w.wake();
-            }
+            s.readers.wake_all();
             wake_writer(s);
         }
     }

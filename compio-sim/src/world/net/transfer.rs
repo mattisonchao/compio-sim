@@ -13,11 +13,27 @@ use super::arrive::{named_by, read_by_peer, stream_mut};
 use super::bind::{autobind, source_ip};
 use super::packet::transmit;
 use super::socket::recv_control;
+use super::waiters;
 use super::{Addr, Packet, SocketState};
 use crate::Stream as RandomStream;
 use crate::world::{State, errno};
 
 pub(crate) fn send(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+    bufs: &[IoSlice<'_>],
+    control: &[u8],
+    addr: Option<&SockAddr>,
+) -> Poll<io::Result<usize>> {
+    let poll = poll_send(st, cx, h, bufs, control, addr);
+    if poll.is_ready() {
+        waiters::done(st, h, cx.id());
+    }
+    poll
+}
+
+fn poll_send(
     st: &mut State,
     cx: &mut OpCx<'_>,
     h: SimHandle,
@@ -45,7 +61,7 @@ pub(crate) fn send(
         let room = capacity.saturating_sub(stream.unread);
         if room < len.min(capacity / 2).max(1) {
             if let Some(s) = stream_mut(st, h) {
-                s.writer = Some(cx.waker().clone());
+                s.writers.wait(cx);
             }
             return Poll::Pending;
         }
@@ -163,6 +179,21 @@ pub(crate) fn recv(
     control: &mut [u8],
     flags: RecvFlags,
 ) -> Poll<io::Result<RecvMeta>> {
+    let poll = poll_recv(st, cx, h, bufs, control, flags);
+    if poll.is_ready() {
+        waiters::done(st, h, cx.id());
+    }
+    poll
+}
+
+fn poll_recv(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+    bufs: &mut [&mut [u8]],
+    control: &mut [u8],
+    flags: RecvFlags,
+) -> Poll<io::Result<RecvMeta>> {
     // A stream read returns some of what has arrived, as segments come in:
     // how much is drawn from the seed.
     let ready = match &st.socket(h)?.state {
@@ -216,7 +247,7 @@ pub(crate) fn recv(
             if stream.eof || stream.read_shut || stream.reset {
                 return Poll::Ready(Ok(RecvMeta::new(0)));
             }
-            stream.reader = Some(cx.waker().clone());
+            stream.readers.wait(cx);
             Poll::Pending
         }
         SocketState::Dgram(dgram) => {
@@ -228,7 +259,7 @@ pub(crate) fn recv(
             } else {
                 dgram.inbox.pop_front()
             }) else {
-                dgram.reader = Some(cx.waker().clone());
+                dgram.readers.wait(cx);
                 return Poll::Pending;
             };
             let data = &received.data;

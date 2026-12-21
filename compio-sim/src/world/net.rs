@@ -33,6 +33,9 @@ mod packet;
 mod socket;
 mod table;
 mod transfer;
+mod waiters;
+
+use self::waiters::Waiters;
 
 pub(crate) use self::arrive::arrive;
 pub(crate) use self::bind::bind;
@@ -131,10 +134,8 @@ enum SocketState {
     Idle,
     Listening {
         queue: VecDeque<(SimHandle, Addr)>,
-        waker: Option<Waker>,
-        // The accept op waiting on the queue, if any, so that its cancel can
-        // find it.
-        accept: Option<OpId>,
+        // The accept ops waiting on the queue.
+        accepts: Waiters,
     },
     Connecting {
         op: OpId,
@@ -149,7 +150,7 @@ enum SocketState {
 struct Stream {
     peer: Option<SimHandle>,
     inbox: VecDeque<u8>,
-    reader: Option<Waker>,
+    readers: Waiters,
     // The peer sent FIN: reads return 0 once the inbox is empty.
     eof: bool,
     // The peer closed its socket (not just its write half).
@@ -166,7 +167,7 @@ struct Stream {
     // inbox. They fill this socket's send buffer and the peer's receive
     // buffer; a write waits while both are full.
     unread: usize,
-    writer: Option<Waker>,
+    writers: Waiters,
     // When the last packet towards the peer arrives, so that bytes stay in
     // order.
     last_arrival: Duration,
@@ -214,7 +215,7 @@ struct Received {
 #[derive(Default)]
 struct Dgram {
     inbox: VecDeque<Received>,
-    reader: Option<Waker>,
+    readers: Waiters,
     error: Option<i32>,
     last_arrival: Duration,
 }

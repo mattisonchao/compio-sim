@@ -8,7 +8,7 @@ use std::time::Duration;
 use compio::driver::op::Mode;
 use compio::driver::sim::SimDirEntry;
 
-use super::path::{absolute, cpath};
+use super::path::{cpath, joined};
 use super::{ChangeOp, Fs, Kind, RenameOrdering, UMASK};
 use crate::world::errno;
 
@@ -20,7 +20,7 @@ impl Fs {
         mode: Mode,
         now: Duration,
     ) -> io::Result<()> {
-        let path = self.resolve(&absolute(base, cpath(path)), false)?;
+        let path = self.resolve(&joined(base, cpath(path)), false)?;
         if self.lookup(&path).is_some() {
             return Err(errno(libc::EEXIST));
         }
@@ -40,7 +40,7 @@ impl Fs {
     }
 
     pub(crate) fn read_dir(&self, base: &Path, path: &CStr) -> io::Result<Vec<SimDirEntry>> {
-        let path = self.resolve(&absolute(base, cpath(path)), true)?;
+        let path = self.resolve(&joined(base, cpath(path)), true)?;
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
         if self.inodes[&ino].kind != Kind::Dir {
             return Err(errno(libc::ENOTDIR));
@@ -61,7 +61,7 @@ impl Fs {
     }
 
     pub(crate) fn unlink(&mut self, base: &Path, path: &CStr, is_dir: bool) -> io::Result<()> {
-        let path = self.resolve(&absolute(base, cpath(path)), false)?;
+        let path = self.resolve(&joined(base, cpath(path)), false)?;
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
         let kind = self.inodes[&ino].kind;
         if is_dir {
@@ -88,8 +88,8 @@ impl Fs {
         new_base: &Path,
         new: &CStr,
     ) -> io::Result<()> {
-        let old = self.resolve(&absolute(old_base, cpath(old)), false)?;
-        let new = self.resolve(&absolute(new_base, cpath(new)), false)?;
+        let old = self.resolve(&joined(old_base, cpath(old)), false)?;
+        let new = self.resolve(&joined(new_base, cpath(new)), false)?;
         let ino = self.lookup(&old).ok_or_else(|| errno(libc::ENOENT))?;
         self.check_parent(&new)?;
         // Two names of one file: rename(2) does nothing and keeps both.
@@ -131,8 +131,8 @@ impl Fs {
         dst_base: &Path,
         dst: &CStr,
     ) -> io::Result<()> {
-        let src = self.resolve(&absolute(src_base, cpath(src)), false)?;
-        let dst = self.resolve(&absolute(dst_base, cpath(dst)), false)?;
+        let src = self.resolve(&joined(src_base, cpath(src)), false)?;
+        let dst = self.resolve(&joined(dst_base, cpath(dst)), false)?;
         let ino = self.lookup(&src).ok_or_else(|| errno(libc::ENOENT))?;
         if self.lookup(&dst).is_some() {
             return Err(errno(libc::EEXIST));
@@ -152,7 +152,7 @@ impl Fs {
         link: &CStr,
         now: Duration,
     ) -> io::Result<()> {
-        let link = self.resolve(&absolute(base, cpath(link)), false)?;
+        let link = self.resolve(&joined(base, cpath(link)), false)?;
         if self.lookup(&link).is_some() {
             return Err(errno(libc::EEXIST));
         }

@@ -278,3 +278,19 @@ async fn open_rw_result(path: &str) -> std::io::Result<File> {
         .open(path)
         .await
 }
+
+#[test]
+fn a_latent_error_takes_any_range() {
+    run(0, async |disk| {
+        let file = durable_file(disk).await;
+        // A range past the end leaves the data readable.
+        disk.latent_error("/data/f", u64::MAX, 2).unwrap();
+        disk.latent_error("/data/f", u64::MAX - 1, u64::MAX)
+            .unwrap();
+        assert_eq!(read(&file).await.unwrap(), b"old");
+        // A range to the largest offset covers the whole file.
+        disk.latent_error("/data/f", 0, u64::MAX).unwrap();
+        let err = read(&file).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EIO));
+    });
+}

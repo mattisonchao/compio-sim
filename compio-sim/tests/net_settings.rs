@@ -133,11 +133,12 @@ fn the_builder_sets_the_default_buffers() {
     });
 }
 
-/// Without settings, sockets report Linux's TCP defaults.
+/// Without settings, sockets report Linux's defaults: TCP's own, and
+/// `net.core`'s for UDP.
 #[compio_sim::test]
-async fn the_default_buffers_are_linux_tcp_defaults() {
+async fn the_default_buffers_are_linux_defaults() {
     let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    assert_eq!(buffers(socket2::SockRef::from(&udp)), (16384, 131_072));
+    assert_eq!(buffers(socket2::SockRef::from(&udp)), (212_992, 212_992));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap())
         .await
@@ -201,7 +202,7 @@ fn default_settings_change_nothing() {
                 builder
                     .ephemeral_ports(32768..=60999)
                     .tcp_buffers(16384, 131_072)
-                    .udp_buffers(16384, 131_072);
+                    .udp_buffers(212_992, 212_992);
             }
             let mut sim = builder.build().unwrap();
             sim.block_on(async {

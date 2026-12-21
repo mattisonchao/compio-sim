@@ -44,7 +44,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   `net::set_ephemeral_ports` set the range a machine picks ephemeral
   ports from (Linux's `32768..=60999` by default), so tests can run it
   out of ports; `Builder::tcp_buffers` and `Builder::udp_buffers` set the
-  default send and receive buffer sizes of new sockets; and
+  default send and receive buffer sizes of new sockets (Linux's 16384 and
+  131072 for TCP, and 212992 each way for UDP); and
   `net::established` counts the established TCP connections of a group
   of machines. Defaults are unchanged, so seeds replay as before (#96).
 
@@ -70,6 +71,45 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   long exchange that closes none makes no `fstat` call, and a close makes
   the next driver poll look at the placeholders. The binary counts the
   driver's `fstat` calls with hooks of its own.
+
+## 0.4.3 (unreleased)
+
+### Fixed
+
+- A UDP datagram larger than one IP packet carries (65507 bytes over IPv4,
+  65527 over IPv6) fails with `EMSGSIZE` instead of being sent (#98).
+- libc `sendmsg` reads a `msg_namelen` of 0 as no destination and clamps a
+  longer one than a `sockaddr_storage`, and a datagram destination too
+  short for its family fails with `EINVAL`, as on Linux (#99).
+- libc `readv` and `writev` on a simulated socket fail with `EINVAL` for a
+  negative count or one past 1024, instead of reading it as 0 (#100).
+- A send with a destination on a Unix stream fails with `EISCONN` (or
+  `EOPNOTSUPP` when not connected) instead of ignoring it (#101).
+- `setsockopt` checks and normalizes values as Linux does: switches read
+  back as 0 or 1, a socket, TCP or IPv6 option shorter than an int fails
+  with `EINVAL`, `IP_TTL` takes 1 to 255 or -1 for the default, and
+  `SO_LINGER` keeps `l_onoff` as 0 or 1 (#102).
+- UDP and Unix sockets start with Linux's default buffer sizes, 212992
+  bytes each way, instead of TCP's 16384 and 131072. Unix streams size
+  their flow control from these, so they hold more in flight (#108).
+- `shutdown(SHUT_RD)` on a TCP listener frees its address for another
+  socket, as on Linux, instead of keeping it bound (#109).
+- `Disk::boot` leaves out image entries under a missing directory, as
+  `Disk::snapshot` does, instead of keeping them where a new directory of
+  that name would show them (#110).
+
+### Changed
+
+- Seeds that make large Unix-stream writes can replay differently than in
+  0.4.2: the larger default buffers let more bytes be in flight (#108).
+- Tooling: `just sim-test`, and so `just release-check`, runs each test's
+  seeds in parallel, one per CPU, with the simulated I/O backend
+  (`COMPIO_SIM_JOBS=0`; a `COMPIO_SIM_JOBS` already set wins). It builds
+  with a new `sim` profile: optimized, with debug assertions and overflow
+  checks. `just sim-replay` builds with the same profile, so a failing
+  seed replays as it ran in the sweep. The sweep raises the soft limit
+  on open files to the hard limit, since each simulated socket holds a
+  real placeholder fd and many seeds at once can pass 1024.
 
 ## 0.4.2 (2026-12-21)
 

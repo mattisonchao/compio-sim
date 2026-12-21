@@ -48,24 +48,35 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
     Ok(())
 }
 
-/// Listener `h` stops listening and keeps its address: the connections
-/// nobody accepted are reset, and waiting accepts fail with `EINVAL`.
+/// Listener `h` stops listening: the connections nobody accepted are reset,
+/// waiting accepts fail with `EINVAL`, and, as on Linux, its address is
+/// free for another socket (a TCP one; a Unix one keeps its name).
+/// Listening again binds a TCP listener to a new port.
 fn stop_listening(st: &mut State, h: SimHandle) {
     let Ok(socket) = st.socket_mut(h) else {
         return;
     };
     let (host, unix) = (socket.host, socket.is_unix());
-    let local = socket.local.clone();
     let SocketState::Listening { queue, accepts } =
         std::mem::replace(&mut socket.state, SocketState::Idle)
     else {
         return;
     };
     accepts.wake_all();
-    if let Some(local) = local
-        && st.net.listeners.get(&(host, local.clone())) == Some(&h)
-    {
-        st.net.listeners.remove(&(host, local));
+    // A TCP listener gives its port up; a Unix one keeps its name.
+    let local = if unix {
+        socket.local.clone()
+    } else {
+        socket.local.take()
+    };
+    if let Some(local) = local {
+        if unix {
+            if st.net.listeners.get(&(host, local.clone())) == Some(&h) {
+                st.net.listeners.remove(&(host, local));
+            }
+        } else {
+            st.net.unbind(Kind::Stream, host, &local, h);
+        }
     }
     for (conn, _) in queue {
         if let Some(Object::Socket(s)) = st.remove_object(conn) {

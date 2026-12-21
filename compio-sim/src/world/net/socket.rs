@@ -124,7 +124,9 @@ impl Socket {
             }
             key => match self.options.get(&key) {
                 Some(v) => v.clone(),
-                None => default_option(key).ok_or_else(|| errno(libc::ENOPROTOOPT))?,
+                None => self
+                    .default_option(key)
+                    .ok_or_else(|| errno(libc::ENOPROTOOPT))?,
             },
         };
         let n = value.len().min(buf.len());
@@ -228,10 +230,36 @@ impl Socket {
             (libc::IPPROTO_IPV6, libc::IPV6_V6ONLY) if self.local.is_some() => {
                 return Err(errno(libc::EINVAL));
             }
-            // `struct linger`: `l_onoff`, then `l_linger`.
+            // `struct linger`: `l_onoff`, then `l_linger`. Linux keeps the
+            // switch as 0 or 1, and takes the time only when it turns
+            // lingering on.
             (libc::SOL_SOCKET, libc::SO_LINGER) => match value.get(..8) {
-                Some(linger) => linger.to_vec(),
+                Some(linger) => {
+                    let on = int_of(&linger[..4]) != 0;
+                    let time = if on {
+                        int_of(&linger[4..])
+                    } else {
+                        self.options
+                            .get(&(level, name))
+                            .and_then(|old| old.get(4..8))
+                            .map_or(0, int_of)
+                    };
+                    [i32::from(on).to_ne_bytes(), time.to_ne_bytes()].concat()
+                }
                 None => return Err(errno(libc::EINVAL)),
+            },
+            // Linux keeps a switch as 0 or 1.
+            key if is_switch(key) => i32::from(option_int(level, value)? != 0)
+                .to_ne_bytes()
+                .to_vec(),
+            // 1 to 255, or -1 for the default.
+            (libc::IPPROTO_IP, libc::IP_TTL) => match option_int(level, value)? {
+                -1 => {
+                    self.options.remove(&(level, name));
+                    return Ok(());
+                }
+                ttl @ 1..=255 => ttl.to_ne_bytes().to_vec(),
+                _ => return Err(errno(libc::EINVAL)),
             },
             _ => value.to_vec(),
         };
@@ -245,7 +273,7 @@ impl Socket {
         self.options
             .get(&key)
             .cloned()
-            .or_else(|| default_option(key))
+            .or_else(|| self.default_option(key))
             .and_then(|v| v.try_into().ok())
             .map_or(0, |v| i32::from_ne_bytes(v).max(0) as usize)
     }
@@ -266,8 +294,58 @@ fn buffer_size(name: i32, value: &[u8]) -> io::Result<i32> {
     Ok((requested.clamp(0, MAX) * 2).max(min))
 }
 
-/// What Linux reports for an option that was never set.
-pub(super) fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
+/// Whether the option `key` is a switch, which Linux keeps as 0 or 1.
+fn is_switch(key: (i32, i32)) -> bool {
+    matches!(
+        key,
+        (
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR | libc::SO_REUSEPORT | libc::SO_KEEPALIVE | libc::SO_BROADCAST
+        ) | (libc::IPPROTO_TCP, libc::TCP_NODELAY)
+            | (
+                libc::IPPROTO_IP,
+                libc::IP_PKTINFO | libc::IP_RECVTOS | libc::IP_MULTICAST_LOOP
+            )
+            | (
+                libc::IPPROTO_IPV6,
+                libc::IPV6_V6ONLY | libc::IPV6_RECVPKTINFO | libc::IPV6_RECVTCLASS
+            )
+    )
+}
+
+/// The int value of an option set at `level`: Linux needs a whole int,
+/// except at the IPv4 level, which takes a single byte too.
+fn option_int(level: i32, value: &[u8]) -> io::Result<i32> {
+    match value.len() {
+        4.. => Ok(int_of(&value[..4])),
+        1.. if level == libc::IPPROTO_IP => Ok(i32::from(value[0])),
+        _ => Err(errno(libc::EINVAL)),
+    }
+}
+
+fn int_of(bytes: &[u8]) -> i32 {
+    i32::from_ne_bytes(bytes.try_into().expect("four bytes"))
+}
+
+impl Socket {
+    /// What Linux reports for an option of this socket that was never set:
+    /// TCP has buffer sizes of its own, every other socket starts with
+    /// `net.core.wmem_default` and `rmem_default`.
+    pub(super) fn default_option(&self, key: (i32, i32)) -> Option<Vec<u8>> {
+        const CORE_DEFAULT: i32 = 212_992;
+        let tcp = self.kind == Kind::Stream && !self.is_unix();
+        match key {
+            (libc::SOL_SOCKET, libc::SO_SNDBUF | libc::SO_RCVBUF) if !tcp => {
+                Some(CORE_DEFAULT.to_ne_bytes().to_vec())
+            }
+            _ => default_option(key),
+        }
+    }
+}
+
+/// What Linux reports for an option that was never set, the same for every
+/// socket; see [`Socket::default_option`].
+fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
     let int = |v: i32| Some(v.to_ne_bytes().to_vec());
     match key {
         (libc::SOL_SOCKET, libc::SO_LINGER) => Some(vec![0; 8]),

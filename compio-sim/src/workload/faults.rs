@@ -2,8 +2,9 @@
 //! from.
 //!
 //! Each fault workload injects faults in the start phase only, with every
-//! choice drawn from the seed, and the run undoes them at quiescence. They
-//! are plain [`Workload`]s, so a test can write its own the same way.
+//! choice drawn from the seed, and the run undoes them at quiescence, except
+//! that clock skews stay into the check phase (see [`ClockSkew`]). They are
+//! plain [`Workload`]s, so a test can write its own the same way.
 //!
 //! | Workload | Faults |
 //! |---|---|

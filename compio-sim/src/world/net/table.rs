@@ -118,7 +118,9 @@ impl Net {
                 let Addr::Inet(b) = b else { return false };
                 *k == kind && *o == host && overlaps(*a, dual, *b, self.dual_stack.contains(h))
             }),
-            Addr::Unix(_) => self.bound.contains_key(&(kind, host, addr.clone())),
+            Addr::Unix(_) | Addr::Abstract(_) => {
+                self.bound.contains_key(&(kind, host, addr.clone()))
+            }
         }
     }
 

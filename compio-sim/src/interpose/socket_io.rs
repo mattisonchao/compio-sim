@@ -11,7 +11,8 @@
 //!   `World::run_blocking`). If it would still block, only another task could
 //!   unblock it, and none runs while the thread is blocked: the call is an
 //!   escape named after it, whose report says to hand the socket to compio
-//!   with `from_std`. With `MSG_DONTWAIT` it fails with `EAGAIN` instead.
+//!   with `from_std`. With `MSG_DONTWAIT`, or on a socket open with
+//!   `O_NONBLOCK`, it fails with `EAGAIN` instead.
 //! - `shutdown` goes to the world.
 //! - `accept` and `accept4` take a connection the listener has queued, and
 //!   block the same way while one is on the network. The new socket gets a
@@ -47,13 +48,15 @@ use crate::world::World;
 enum Wait {
     /// It blocks until it completes, as a call on a blocking socket does.
     Block,
-    /// It fails with `EAGAIN` instead (`MSG_DONTWAIT`).
+    /// It fails with `EAGAIN` instead: `MSG_DONTWAIT`, or a socket open with
+    /// `O_NONBLOCK`.
     Never,
 }
 
 impl Wait {
-    fn of(flags: c_int) -> Self {
-        if flags & libc::MSG_DONTWAIT != 0 {
+    /// How a call with `flags` on `fd` waits.
+    fn of(fd: c_int, flags: c_int) -> Self {
+        if flags & libc::MSG_DONTWAIT != 0 || is_nonblocking(fd) {
             Wait::Never
         } else {
             Wait::Block
@@ -225,7 +228,7 @@ fn send_on(
     to: impl Fn() -> std::io::Result<Option<SockAddr>>,
     flags: c_int,
 ) -> Option<std::io::Result<usize>> {
-    serve(call, fd, Wait::of(flags), |world, h, cx| {
+    serve(call, fd, Wait::of(fd, flags), |world, h, cx| {
         let to = to()?;
         SimWorld::send_msg(world, cx, h, bufs, control, to.as_ref(), send_flags(flags))
     })
@@ -239,7 +242,7 @@ fn recv_on(
     control: &mut [u8],
     flags: c_int,
 ) -> Option<std::io::Result<RecvMeta>> {
-    serve(call, fd, Wait::of(flags), |world, h, cx| {
+    serve(call, fd, Wait::of(fd, flags), |world, h, cx| {
         SimWorld::recv_msg(world, cx, h, bufs, control, recv_flags(flags))
     })
 }

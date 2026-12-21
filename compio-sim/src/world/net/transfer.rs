@@ -13,11 +13,27 @@ use super::arrive::{named_by, read_by_peer, stream_mut};
 use super::bind::{autobind, source_ip};
 use super::packet::transmit;
 use super::socket::recv_control;
+use super::waiters;
 use super::{Addr, Packet, SocketState};
 use crate::Stream as RandomStream;
 use crate::world::{State, errno};
 
 pub(crate) fn send(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+    bufs: &[IoSlice<'_>],
+    control: &[u8],
+    addr: Option<&SockAddr>,
+) -> Poll<io::Result<usize>> {
+    let poll = poll_send(st, cx, h, bufs, control, addr);
+    if poll.is_ready() {
+        waiters::done(st, h, cx.id());
+    }
+    poll
+}
+
+fn poll_send(
     st: &mut State,
     cx: &mut OpCx<'_>,
     h: SimHandle,
@@ -45,7 +61,7 @@ pub(crate) fn send(
         let room = capacity.saturating_sub(stream.unread);
         if room < len.min(capacity / 2).max(1) {
             if let Some(s) = stream_mut(st, h) {
-                s.writer = Some(cx.waker().clone());
+                s.writers.wait(cx);
             }
             return Poll::Pending;
         }
@@ -69,6 +85,10 @@ fn send_now(
 ) -> io::Result<usize> {
     let socket = st.socket(h)?;
     let unix = socket.is_unix();
+    if let Some(code) = unreported_reset(st, h, unix) {
+        return Err(errno(code));
+    }
+    let socket = st.socket(h)?;
     match &socket.state {
         SocketState::Dgram(_) => {
             let dest = match addr {
@@ -91,7 +111,9 @@ fn send_now(
                     let ip = source_ip(&st.net, socket.host, local.as_ref(), d);
                     Addr::Inet(SocketAddr::new(ip, port))
                 }
-                (local, Addr::Unix(_)) => local.clone().unwrap_or(Addr::Unix(None)),
+                (local, Addr::Unix(_) | Addr::Abstract(_)) => {
+                    local.clone().unwrap_or(Addr::Unix(None))
+                }
             };
             // A rebound NAT sends what leaves the machine from its own address.
             let from = match from {
@@ -155,7 +177,40 @@ fn send_now(
     }
 }
 
+/// The error a reset left on stream `h` that no call has reported yet, which
+/// the next write returns, as the next read would: `ECONNRESET`, or
+/// `ETIMEDOUT` when keep-alive gave up. Writes after it fail with `EPIPE`.
+/// A reset after the peer's FIN (CLOSE_WAIT) leaves `EPIPE` too, as on
+/// Linux, and a Unix stream whose peer is gone always gives `EPIPE`.
+fn unreported_reset(st: &mut State, h: SimHandle, unix: bool) -> Option<i32> {
+    let s = stream_mut(st, h)?;
+    if unix || !s.reset || s.reset_reported || s.eof || s.write_shut {
+        return None;
+    }
+    s.reset_reported = true;
+    Some(if s.timed_out {
+        libc::ETIMEDOUT
+    } else {
+        libc::ECONNRESET
+    })
+}
+
 pub(crate) fn recv(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+    bufs: &mut [&mut [u8]],
+    control: &mut [u8],
+    flags: RecvFlags,
+) -> Poll<io::Result<RecvMeta>> {
+    let poll = poll_recv(st, cx, h, bufs, control, flags);
+    if poll.is_ready() {
+        waiters::done(st, h, cx.id());
+    }
+    poll
+}
+
+fn poll_recv(
     st: &mut State,
     cx: &mut OpCx<'_>,
     h: SimHandle,
@@ -216,7 +271,7 @@ pub(crate) fn recv(
             if stream.eof || stream.read_shut || stream.reset {
                 return Poll::Ready(Ok(RecvMeta::new(0)));
             }
-            stream.reader = Some(cx.waker().clone());
+            stream.readers.wait(cx);
             Poll::Pending
         }
         SocketState::Dgram(dgram) => {
@@ -228,7 +283,7 @@ pub(crate) fn recv(
             } else {
                 dgram.inbox.pop_front()
             }) else {
-                dgram.reader = Some(cx.waker().clone());
+                dgram.readers.wait(cx);
                 return Poll::Pending;
             };
             let data = &received.data;

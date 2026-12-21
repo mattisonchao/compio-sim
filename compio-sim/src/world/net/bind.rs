@@ -127,6 +127,15 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
             Addr::Unix(Some(path))
         }
         Addr::Unix(None) => Addr::Unix(None),
+        // An abstract name lives in the machine's own namespace, not in
+        // the file system.
+        Addr::Abstract(name) => {
+            let addr = Addr::Abstract(name);
+            if st.net.in_use(kind, host, &addr, false) {
+                return Err(errno(libc::EADDRINUSE));
+            }
+            addr
+        }
     };
     st.net.bound.insert((kind, host, addr.clone()), h);
     st.socket_mut(h)?.local = Some(addr);
@@ -161,5 +170,40 @@ pub(super) fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io:
     let addr = Addr::Inet(SocketAddr::new(ip, port));
     st.net.bound.insert((kind, host, addr.clone()), h);
     st.socket_mut(h)?.local = Some(addr);
+    Ok(())
+}
+
+/// A datagram socket bound to a wildcard address and connected to `dest`
+/// takes the source address of the route to it, keeping its port, as on
+/// Linux: `getsockname` reports it, and only datagrams to it arrive. A
+/// socket that shares its address through `SO_REUSEPORT`, or whose new
+/// address is taken, keeps the wildcard.
+pub(super) fn bind_to_route(st: &mut State, h: SimHandle, dest: &Addr) -> io::Result<()> {
+    let socket = st.socket(h)?;
+    let (Addr::Inet(d), Some(Addr::Inet(local))) = (dest, socket.local.clone()) else {
+        return Ok(());
+    };
+    let (kind, host, family) = (socket.kind, socket.host, socket.family);
+    let old = (kind, host, Addr::Inet(local));
+    let same_family = match family {
+        libc::AF_INET => d.is_ipv4(),
+        _ => d.is_ipv6() || st.net.dual_stack.contains(&h),
+    };
+    if !local.ip().is_unspecified()
+        || !same_family
+        || st.net.bound.get(&old) != Some(&h)
+        || st.net.reuse.contains_key(&h)
+    {
+        return Ok(());
+    }
+    let ip = source_ip(&st.net, host, None, d);
+    let new = (kind, host, Addr::Inet(SocketAddr::new(ip, local.port())));
+    if st.net.bound.contains_key(&new) {
+        return Ok(());
+    }
+    st.net.bound.remove(&old);
+    st.net.dual_stack.remove(&h);
+    st.socket_mut(h)?.local = Some(new.2.clone());
+    st.net.bound.insert(new, h);
     Ok(())
 }

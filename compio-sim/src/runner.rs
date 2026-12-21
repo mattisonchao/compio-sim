@@ -75,6 +75,10 @@ where
 /// the test's name.
 type ReplayHint = Arc<dyn Fn(u64, &str) -> String + Send + Sync>;
 
+/// Adjusts every test's [`Builder`] before the test's own
+/// [`Test::configure`].
+type Configure = Arc<dyn Fn(&mut Builder) + Send + Sync>;
+
 /// Which seeds a test runs and how.
 ///
 /// The settings that say which seeds run, and which of them are checked for
@@ -96,6 +100,7 @@ pub struct Config {
     jobs: usize,
     env_prefix: String,
     replay_hint: Option<ReplayHint>,
+    configure: Option<Configure>,
 }
 
 impl Default for Config {
@@ -110,6 +115,7 @@ impl Default for Config {
             jobs: DEFAULT_JOBS,
             env_prefix: DEFAULT_ENV_PREFIX.to_owned(),
             replay_hint: None,
+            configure: None,
         }
     }
 }
@@ -124,31 +130,37 @@ impl Debug for Config {
             .field("jobs", &self.jobs)
             .field("env_prefix", &self.env_prefix)
             .field("replay_hint", &self.replay_hint.as_ref().map(|_| "custom"))
+            .field("configure", &self.configure.as_ref().map(|_| "custom"))
             .finish()
     }
 }
 
 impl PartialEq for Config {
     /// Two configurations are equal when they run the same seeds the same
-    /// way. Two custom replay hints are equal only if they are the same
-    /// closure.
+    /// way. Two custom replay hints, or two custom builder defaults, are
+    /// equal only if they are the same closure.
     fn eq(&self, other: &Self) -> bool {
-        let same_hint = match (&self.replay_hint, &other.replay_hint) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
         self.seeds == other.seeds
             && self.check_determinism == other.check_determinism
             && self.check_determinism_seeds == other.check_determinism_seeds
             && self.check_coverage == other.check_coverage
             && self.jobs == other.jobs
             && self.env_prefix == other.env_prefix
-            && same_hint
+            && same_closure(&self.replay_hint, &other.replay_hint)
+            && same_closure(&self.configure, &other.configure)
     }
 }
 
 impl Eq for Config {}
+
+/// Whether two optional closures are both unset or the same closure.
+fn same_closure<T: ?Sized>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
 
 impl Config {
     /// Reads the configuration from the environment:
@@ -216,6 +228,7 @@ impl Config {
             }),
             env_prefix: prefix.to_owned(),
             replay_hint: None,
+            configure: None,
         }
     }
 
@@ -308,6 +321,22 @@ impl Config {
         self
     }
 
+    /// Sets defaults for every test's simulation: `f` adjusts the [`Builder`]
+    /// of each seed before the test's own [`Test::configure`], so a setting
+    /// the test makes itself wins. Use it for settings a whole project shares,
+    /// such as [`Builder::time_limit`] or [`Builder::livelock_limit`]. It applies
+    /// to [`Config::run_once`] too. Each call replaces the previous `f`.
+    ///
+    /// The seed is the runner's to set: one that `f` sets is replaced.
+    #[must_use]
+    pub fn configure<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&mut Builder) + Send + Sync + 'static,
+    {
+        self.configure = Some(Arc::new(f));
+        self
+    }
+
     /// The line that tells how to replay `seed` of the test `name`, naming
     /// the determinism check if `determinism` says it failed.
     fn replay_line(&self, seed: u64, name: &str, determinism: Determinism) -> String {
@@ -348,9 +377,13 @@ impl Config {
     /// the seed and how to replay it, and is then resumed.
     pub fn run_test<T: Test + Sync + ?Sized>(&self, name: &str, test: &T) {
         let mut sweep = coverage::Report::default();
+        let test = WithDefaults {
+            defaults: self.configure.as_deref(),
+            test,
+        };
         // Seeds end in seed order up to the first failure, which ends the
         // sweep.
-        for end in self.sweep(name, test) {
+        for end in self.sweep(name, &test) {
             match end {
                 SeedEnd::Passed(report) => sweep.merge(&report),
                 SeedEnd::Panicked(payload) => resume_unwind(payload),
@@ -421,6 +454,10 @@ impl Config {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let mut builder = Builder::new();
             builder.seed(seed);
+            if let Some(defaults) = &self.configure {
+                defaults(&mut builder);
+                builder.seed(seed);
+            }
             let mut sim = builder
                 .build()
                 .expect("compio-sim: failed to build the runtime");
@@ -470,6 +507,25 @@ where
 {
     fn run(&self, sim: &mut Sim) -> Result<(), Error> {
         sim.block_on(async { (self.0)().await.check() })
+    }
+}
+
+/// A test with [`Config::configure`]'s defaults applied before its own.
+struct WithDefaults<'a, T: ?Sized> {
+    defaults: Option<&'a (dyn Fn(&mut Builder) + Send + Sync)>,
+    test: &'a T,
+}
+
+impl<T: Test + ?Sized> Test for WithDefaults<'_, T> {
+    fn configure(&self, builder: &mut Builder) {
+        if let Some(defaults) = self.defaults {
+            defaults(builder);
+        }
+        self.test.configure(builder);
+    }
+
+    fn run(&self, sim: &mut Sim) -> Result<(), Error> {
+        self.test.run(sim)
     }
 }
 
@@ -1142,5 +1198,72 @@ mod tests {
                 && message.ends_with("\nreplay with MYAPP_SIM_SEED=4 cargo test stuck"),
             "unexpected message: {message}"
         );
+    }
+
+    /// A test that sleeps two seconds of virtual time, with a time limit of
+    /// its own if `limit` holds one.
+    struct Naps {
+        limit: Option<Option<Duration>>,
+    }
+
+    impl Test for Naps {
+        fn configure(&self, builder: &mut Builder) {
+            if let Some(limit) = self.limit {
+                builder.time_limit(limit);
+            }
+        }
+
+        fn run(&self, sim: &mut Sim) -> Result<(), Error> {
+            sim.block_on(async { compio::time::sleep(Duration::from_secs(2)).await })
+        }
+    }
+
+    /// A configuration whose default time limit is one second.
+    fn one_second_limit() -> Config {
+        Config::default().seeds(0..2).configure(|builder| {
+            builder.time_limit(Duration::from_secs(1));
+        })
+    }
+
+    #[test]
+    fn builder_defaults_apply_to_every_test() {
+        let config = one_second_limit();
+        #[allow(clippy::disallowed_methods, reason = "checks the failure message")]
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            config.run_test("naps", &Naps { limit: None });
+        }))
+        .expect_err("the default time limit stops the nap");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .expect("the runner panics with a String");
+        assert!(
+            message.contains("`naps` failed with seed 0: "),
+            "unexpected message: {message}"
+        );
+        #[allow(clippy::disallowed_methods, reason = "checks the failure")]
+        let once = catch_unwind(AssertUnwindSafe(|| {
+            config.run_once("nap", || compio::time::sleep(Duration::from_secs(2)));
+        }));
+        assert!(once.is_err(), "run_once takes the defaults too");
+        // Without the defaults the nap passes.
+        Config::default().run_test("naps", &Naps { limit: None });
+    }
+
+    #[test]
+    fn a_tests_own_configure_wins_over_the_defaults() {
+        one_second_limit().run_test("naps", &Naps { limit: Some(None) });
+    }
+
+    #[test]
+    fn builder_defaults_keep_the_seed() {
+        let test = FailsFrom::new(u64::MAX);
+        Config::default()
+            .seeds(3..5)
+            .configure(|builder| {
+                builder.seed(99);
+            })
+            .run_test("passes", &test);
+        assert_eq!(test.seeds(), [3, 4]);
     }
 }

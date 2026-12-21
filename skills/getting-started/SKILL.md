@@ -104,6 +104,14 @@ config.run("leader_moves", || async { /* ... */ });
 
 The fields `config.seeds`, `config.check_determinism` and `config.check_determinism_seeds` show what the environment selected. `Config::run_once(name, body)` runs a body once, under the first of those seeds, and returns its value; a failure prints the same replay line as a sweep.
 
+Settings every test of a project shares go in `Config::configure`, which adjusts each seed's `Builder` before the test's own `Test::configure`, so a test can still override them:
+
+```rust
+let config = Config::from_env_with_prefix("MYAPP_SIM").configure(|builder| {
+    builder.time_limit(Duration::from_secs(600));
+});
+```
+
 In this repository, `just sim-test 1000` runs 1000 seeds with the determinism check, and `just sim-replay 17 gives_up` replays one seed.
 
 If the determinism check fails, the test reads something the simulation does not control. Typical causes are `std::time::Instant`, `SystemTime`, a thread-local RNG, `HashMap` iteration order, or state left over from an earlier run. The message names the first step where the two runs differ.

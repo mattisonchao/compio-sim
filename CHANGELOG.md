@@ -18,6 +18,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - `Config::run_once(name, body)` runs a body once under the first configured
   seed and returns its value, with the same seed variables and replay line
   as a sweep (#20).
+- `Config::configure(f)` sets `Builder` defaults for every test of a
+  configuration. They apply before a test's own `Test::configure`, so the
+  test's settings win (#21).
 
 ## 0.3.2
 

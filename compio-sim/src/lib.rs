@@ -80,6 +80,8 @@
 //!
 //! [compio]: https://docs.rs/compio
 
+#[cfg(compio_sim)]
+pub mod barrier;
 pub mod buggify;
 mod clock;
 mod cluster;

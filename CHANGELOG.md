@@ -7,6 +7,12 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Added
 
+- Barriers: `compio_sim_buggify::barrier("name").await` marks a point
+  where a test can pause the code under test. `compio_sim::barrier::Barrier`
+  registers one; `wait` hands the test each task that reaches it, in
+  order, and the test resumes it, fails it with an error, or lets it go
+  on after a delay. An unregistered barrier returns at once and draws
+  nothing, so seeds replay unchanged (#92).
 - `net::hold` and `net::hold_oneway` queue every message between two
   groups of machines, TCP segments and UDP datagrams (and so QUIC), until
   `net::release` sends them in their original order with a fresh latency.

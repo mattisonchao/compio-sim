@@ -138,6 +138,8 @@ fn enter_time_wait(st: &mut State, h: SimHandle, socket: &Socket) {
         dual: st.net.dual_stack.contains(&h),
         reuse_addr: socket.reuse_addr(),
         reuse_port: socket.reuse_port(),
+        peer: socket.peer.clone(),
+        connect_bound: st.net.connect_bound.contains_key(&h),
         conn: h,
         fin_received: stream.eof,
         until: st.now

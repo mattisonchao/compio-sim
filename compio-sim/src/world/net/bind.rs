@@ -7,7 +7,7 @@ use compio::driver::sim::SimHandle;
 use socket2::SockAddr;
 
 use super::table::overlaps;
-use super::{Addr, Kind, Net, Socket, SocketState};
+use super::{Addr, EPHEMERAL_PORTS, Kind, Net, Socket, SocketState};
 use crate::world::{Host, Object, State, errno};
 
 /// Whether a connection holds the TCP address `addr` of `host` against
@@ -162,13 +162,24 @@ pub(super) fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io:
     };
     let dual = ip.is_unspecified() && ip.is_ipv6() && socket.dual_stack();
     st.net.expire_time_wait(st.now);
-    let port = st.net.ephemeral_port(kind, host, ip, dual)?;
+    let port = match dest {
+        Some(Addr::Inet(d)) if kind == Kind::Stream => connect_port(st, host, ip, d)?,
+        _ => st.net.ephemeral_port(kind, host, ip, dual)?,
+    };
     st.net.picked_port.insert(h);
     if dual {
         st.net.dual_stack.insert(h);
     }
-    let addr = Addr::Inet(SocketAddr::new(ip, port));
-    st.net.bound.insert((kind, host, addr.clone()), h);
+    let local = SocketAddr::new(ip, port);
+    let addr = Addr::Inet(local);
+    if matches!(dest, Some(Addr::Inet(_))) && kind == Kind::Stream {
+        // Connections to other peers may hold the port too: the table
+        // keeps the first.
+        st.net.connect_bound.insert(h, (host, local));
+        st.net.bound.entry((kind, host, addr.clone())).or_insert(h);
+    } else {
+        st.net.bound.insert((kind, host, addr.clone()), h);
+    }
     st.socket_mut(h)?.local = Some(addr);
     Ok(())
 }
@@ -206,4 +217,52 @@ pub(super) fn bind_to_route(st: &mut State, h: SimHandle, dest: &Addr) -> io::Re
     st.socket_mut(h)?.local = Some(new.2.clone());
     st.net.bound.insert(new, h);
     Ok(())
+}
+
+/// The port a connect of `host` from `ip` to `dest` picks. As on Linux, the
+/// connection's four-tuple must be unique, not its address: a port that
+/// other connects picked is free for a connect to another peer, even while
+/// one of them waits in TIME_WAIT, but a port bound any other way is taken.
+/// Out of ports, the connect fails with `EADDRNOTAVAIL`.
+fn connect_port(st: &mut State, host: Host, ip: IpAddr, dest: &SocketAddr) -> io::Result<u16> {
+    let peer = Addr::Inet(*dest);
+    let span = EPHEMERAL_PORTS.end() - EPHEMERAL_PORTS.start() + 1;
+    for _ in 0..span {
+        let next = st.net.next_port.entry(host).or_default();
+        let port = EPHEMERAL_PORTS.start() + *next % span;
+        *next = next.wrapping_add(1);
+        if !taken_for(st, host, SocketAddr::new(ip, port), &peer) {
+            return Ok(port);
+        }
+    }
+    Err(errno(libc::EADDRNOTAVAIL))
+}
+
+/// Whether a connect of `host` from `local` to `peer` may not take
+/// `local`'s port.
+fn taken_for(st: &State, host: Host, local: SocketAddr, peer: &Addr) -> bool {
+    let net = &st.net;
+    let bound = net.bound.iter().any(|((kind, other_host, addr), other)| {
+        let Addr::Inet(addr) = addr else {
+            return false;
+        };
+        *kind == Kind::Stream
+            && *other_host == host
+            && !net.connect_bound.contains_key(other)
+            && overlaps(local, false, *addr, net.dual_stack.contains(other))
+    });
+    bound
+        || net.connect_bound.iter().any(|(other, (other_host, addr))| {
+            *other_host == host
+                && *addr == local
+                && st
+                    .socket(*other)
+                    .is_ok_and(|s| s.peer.as_ref() == Some(peer))
+        })
+        || net.time_wait.iter().any(|t| {
+            t.host == host
+                && t.until > st.now
+                && overlaps(local, false, t.addr, t.dual)
+                && !(t.connect_bound && t.peer.as_ref() != Some(peer))
+        })
 }

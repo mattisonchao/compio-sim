@@ -11,16 +11,22 @@ use compio::time::timeout;
 use compio_sim_conformance::conformance;
 use socket2::SockRef;
 
+/// The groups the cases use, one each: cases run at once on one kernel, and
+/// with `IP_MULTICAST_ALL` a socket would take a group another case joined.
+const LOOP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 42, 1);
+const LEAVE_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 42, 2);
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 42, 99);
 const ANY: Ipv4Addr = Ipv4Addr::UNSPECIFIED;
 
 /// A socket bound to the wildcard address on a port of its own, joined to
-/// `GROUP`.
-async fn member() -> UdpSocket {
+/// `group`. With `IP_MULTICAST_ALL` off it takes only the groups it joined
+/// itself, not those other sockets of the host (other cases running at
+/// once, other programs) joined.
+async fn member(group: Ipv4Addr) -> UdpSocket {
     let socket = UdpSocket::bind((ANY, 0)).await.unwrap();
-    SockRef::from(&socket)
-        .join_multicast_v4(&GROUP, &ANY)
-        .unwrap();
+    let s = SockRef::from(&socket);
+    s.set_multicast_all_v4(false).unwrap();
+    s.join_multicast_v4(&group, &ANY).unwrap();
     socket
 }
 
@@ -39,21 +45,21 @@ async fn received(socket: &UdpSocket) -> Option<Vec<u8>> {
 conformance! {
     /// Pins: with IP_MULTICAST_LOOP off on the sender, a member on its host gets nothing.
     async fn multicast_loop_off_keeps_it_away() {
-        let member = member().await;
+        let member = member(LOOP_GROUP).await;
         let port = member.local_addr().unwrap().port();
         let sender = UdpSocket::bind((ANY, 0)).await.unwrap();
         SockRef::from(&sender).set_multicast_loop_v4(false).unwrap();
-        sender.send_to(b"not looped".to_vec(), (GROUP, port)).await.0.unwrap();
+        sender.send_to(b"not looped".to_vec(), (LOOP_GROUP, port)).await.0.unwrap();
         assert_eq!(received(&member).await, None);
     }
 
     /// Pins: after IP_DROP_MEMBERSHIP, a socket no longer receives its group.
     async fn leaving_stops_delivery() {
-        let member = member().await;
+        let member = member(LEAVE_GROUP).await;
         let port = member.local_addr().unwrap().port();
-        SockRef::from(&member).leave_multicast_v4(&GROUP, &ANY).unwrap();
+        SockRef::from(&member).leave_multicast_v4(&LEAVE_GROUP, &ANY).unwrap();
         let sender = UdpSocket::bind((ANY, 0)).await.unwrap();
-        sender.send_to(b"gone".to_vec(), (GROUP, port)).await.0.unwrap();
+        sender.send_to(b"gone".to_vec(), (LEAVE_GROUP, port)).await.0.unwrap();
         assert_eq!(received(&member).await, None);
     }
 

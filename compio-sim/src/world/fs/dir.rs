@@ -131,9 +131,10 @@ impl Fs {
         dst_base: &Path,
         dst: &CStr,
     ) -> io::Result<()> {
+        // As Linux, the source must exist before the destination is looked at.
         let src = self.resolve(&joined(src_base, cpath(src)), false)?;
-        let dst = self.resolve(&joined(dst_base, cpath(dst)), false)?;
         let ino = self.lookup(&src).ok_or_else(|| errno(libc::ENOENT))?;
+        let dst = self.resolve(&joined(dst_base, cpath(dst)), false)?;
         if self.lookup(&dst).is_some() {
             return Err(errno(libc::EEXIST));
         }

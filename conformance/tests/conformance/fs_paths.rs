@@ -62,3 +62,13 @@ conformance! {
         assert_eq!(err.kind(), ErrorKind::PermissionDenied);
     }
 }
+
+conformance! {
+    /// Pins: a hard link checks its source before its destination: a missing source fails with ENOENT even when the destination's path loops.
+    async fn a_hard_link_checks_its_source_first() {
+        let dir = Scratch::new();
+        fs::symlink(dir.join("loop"), dir.join("loop")).await.unwrap();
+        let err = fs::hard_link(dir.join("missing"), dir.join("loop/x")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOENT));
+    }
+}

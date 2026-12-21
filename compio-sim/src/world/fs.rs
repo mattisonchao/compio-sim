@@ -133,6 +133,18 @@ impl Inode {
         self.dirty_seq += 1;
     }
 
+    /// Cut or extend the file to `len`. A latent error past the new end goes
+    /// with the bytes it was on.
+    fn set_len(&mut self, len: usize) {
+        self.data.resize(len, 0);
+        self.bad = std::mem::take(&mut self.bad)
+            .into_iter()
+            .map(|(s, e)| (s, e.min(len)))
+            .filter(|(s, e)| s < e)
+            .collect();
+        self.push_dirty(Dirty::SetLen(len));
+    }
+
     fn wake_lock_waiters(&mut self) {
         for w in self.lock_waiters.drain(..) {
             w.wake();

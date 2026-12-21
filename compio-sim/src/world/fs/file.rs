@@ -56,8 +56,7 @@ impl Fs {
                 }
                 if write && flags.contains(OFlags::TRUNC) {
                     let inode = self.inodes.get_mut(&ino).expect("inode");
-                    inode.data.clear();
-                    inode.push_dirty(Dirty::SetLen(0));
+                    inode.set_len(0);
                     inode.mtime = now;
                 }
                 ino
@@ -192,8 +191,7 @@ impl Fs {
             return Err(errno(libc::EINVAL));
         }
         let inode = self.inodes.get_mut(&file.ino).expect("inode");
-        inode.data.resize(size as usize, 0);
-        inode.push_dirty(Dirty::SetLen(size as usize));
+        inode.set_len(size as usize);
         inode.mtime = now;
         Ok(())
     }

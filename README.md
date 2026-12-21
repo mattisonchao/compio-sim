@@ -83,7 +83,7 @@ compio = { version = "0.19.2", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
 compio = { package = "compio-dst", version = "=0.19.2-dst.3", features = ["time"] }
-compio-sim = "0.3.2"
+compio-sim = "0.4.0"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }

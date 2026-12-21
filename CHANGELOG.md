@@ -45,6 +45,11 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Changed
 
+- Hash-map keys that an earlier simulation on the same thread made from
+  its seed no longer fail the determinism check with
+  `Error::StaleHashKeys`: they warn once per thread, since the
+  simulations on the thread replay together. Keys the thread took from
+  the OS before the simulation still fail it, as before (#37).
 - Tooling: `just sim-test`, and so `just release-check`, runs each test's
   seeds in parallel, one per CPU, with the simulated I/O backend
   (`COMPIO_SIM_JOBS=0`; a `COMPIO_SIM_JOBS` already set wins). It builds
@@ -53,6 +58,13 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   seed replays as it ran in the sweep. The sweep raises the soft limit
   on open files to the hard limit, since each simulated socket holds a
   real placeholder fd and many seeds at once can pass 1024.
+
+### Tests
+
+- `tests/placeholder_fstat.rs` pins #35: with 128 simulated sockets open, a
+  long exchange that closes none makes no `fstat` call, and a close makes
+  the next driver poll look at the placeholders. The binary counts the
+  driver's `fstat` calls with hooks of its own.
 
 ## 0.4.3 (unreleased)
 

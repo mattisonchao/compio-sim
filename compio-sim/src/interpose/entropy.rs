@@ -23,6 +23,24 @@ thread_local! {
     // The seed this thread's hash keys were made from, if `make_hash_keys`
     // made them.
     static KEYS_SEED: Cell<Option<u64>> = const { Cell::new(None) };
+    // Whether a simulation being built on this thread made its hash keys,
+    // from its seed; see `hash_keys`.
+    static KEYS_FROM_SIMULATION: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Where the hash keys a simulation being built finds on its thread came
+/// from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HashKeys {
+    /// Made now, from this simulation's seed, or made from the same seed by
+    /// the runner before the build.
+    ThisSeed,
+    /// Made by an earlier simulation on the thread, from its seed: the
+    /// sequence of simulations on the thread replays, but this one does not
+    /// alone.
+    EarlierSimulation,
+    /// Made outside any simulation, from the OS.
+    Os,
 }
 
 pub(super) struct Probe;
@@ -95,16 +113,30 @@ pub unsafe extern "C" fn getentropy(buf: *mut c_void, len: size_t) -> c_int {
     unsafe { real(buf, len) }
 }
 
-/// Whether this thread's `std` hash-map keys were made before now.
+/// Where this thread's `std` hash-map keys come from, for the simulation
+/// of `seed` being built.
 ///
 /// `RandomState` asks the OS for keys the first time a thread makes one,
 /// and derives later keys from them. Making one here and watching for that
-/// request tells whether they already existed. Call it inside a simulation
-/// being built, so that keys made here come from the seed.
-pub(crate) fn hash_keys_were_made() -> bool {
-    let _probe = Probe::start();
+/// request tells whether they already existed. Call it inside the
+/// simulation being built, so that keys made here come from its seed.
+pub(crate) fn hash_keys(seed: u64) -> HashKeys {
+    let probe = Probe::start();
     let _ = std::hash::RandomState::new();
-    Probe::calls() == 0
+    let made_now = Probe::calls() > 0;
+    drop(probe);
+    if made_now {
+        KEYS_FROM_SIMULATION.with(|keys| keys.set(true));
+        return HashKeys::ThisSeed;
+    }
+    let keys_seed = KEYS_SEED.with(Cell::get);
+    if keys_seed == Some(seed) {
+        HashKeys::ThisSeed
+    } else if keys_seed.is_some() || KEYS_FROM_SIMULATION.with(Cell::get) {
+        HashKeys::EarlierSimulation
+    } else {
+        HashKeys::Os
+    }
 }
 
 /// Fills `len` bytes at `buf` from the entropy `make_hash_keys` set up.
@@ -146,9 +178,4 @@ pub(crate) fn make_hash_keys(seed: u64) {
     }
     drop(probe);
     SEEDING.with(|seeding| *seeding.borrow_mut() = None);
-}
-
-/// Whether `make_hash_keys` made this thread's hash keys from `seed`.
-pub(crate) fn hash_keys_are_from(seed: u64) -> bool {
-    KEYS_SEED.with(Cell::get) == Some(seed)
 }

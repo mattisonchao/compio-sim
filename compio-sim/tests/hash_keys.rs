@@ -100,3 +100,44 @@ fn the_runner_checks_determinism_on_fresh_threads() {
         .check_determinism(true)
         .run("hash_keys_runner", sleep_in_map_order);
 }
+
+/// Case B of #37: keys an earlier simulation on the thread made from its
+/// seed only warn, even under the check.
+#[test]
+fn keys_from_an_earlier_simulation_pass_the_check() {
+    compio_sim::on_fresh_thread(|| {
+        run_here(true).expect("the first simulation makes the keys");
+        run_here(true).expect("keys from an earlier simulation only warn");
+        run_here(true).expect("keys from an earlier simulation only warn");
+    });
+}
+
+/// The simulations on one thread replay together: the same sequence on
+/// another fresh thread gives the same traces, in order.
+#[test]
+fn the_simulations_on_a_thread_replay_together() {
+    let sequence = || {
+        compio_sim::on_fresh_thread(|| {
+            let first = run_here(true).unwrap();
+            let second = run_here(true).unwrap();
+            (advances(&first), advances(&second))
+        })
+    };
+    let (a_first, a_second) = sequence();
+    let (b_first, b_second) = sequence();
+    assert_eq!(a_first, b_first);
+    assert_eq!(a_second, b_second);
+}
+
+/// Case A of #37 stays case A: keys the thread took from the OS fail the
+/// check in every simulation after them, not only the first.
+#[test]
+fn keys_from_the_os_fail_every_checked_simulation() {
+    compio_sim::on_fresh_thread(|| {
+        let _ = RandomState::new();
+        for _ in 0..2 {
+            let error = run_here(true).expect_err("OS keys predate the simulation");
+            assert!(matches!(error, Error::StaleHashKeys), "{error}");
+        }
+    });
+}

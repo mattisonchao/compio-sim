@@ -111,7 +111,9 @@ fn send_now(
                     let ip = source_ip(&st.net, socket.host, local.as_ref(), d);
                     Addr::Inet(SocketAddr::new(ip, port))
                 }
-                (local, Addr::Unix(_)) => local.clone().unwrap_or(Addr::Unix(None)),
+                (local, Addr::Unix(_) | Addr::Abstract(_)) => {
+                    local.clone().unwrap_or(Addr::Unix(None))
+                }
             };
             // A rebound NAT sends what leaves the machine from its own address.
             let from = match from {

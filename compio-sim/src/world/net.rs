@@ -11,8 +11,10 @@
 //! connection resets, and datagram loss, duplication and reordering.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::OsStr;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::task::Waker;
 use std::time::Duration;
@@ -59,6 +61,9 @@ pub(crate) enum Addr {
     Inet(SocketAddr),
     /// A Unix socket path; `None` is an unnamed socket.
     Unix(Option<PathBuf>),
+    /// A Unix socket name in Linux's abstract namespace, without its
+    /// leading NUL byte: no file system entry, one namespace per machine.
+    Abstract(Vec<u8>),
 }
 
 impl Addr {
@@ -69,7 +74,10 @@ impl Addr {
         if let Some(a) = addr.as_socket() {
             Ok(Self::Inet(unmapped(a)))
         } else if addr.is_unix() {
-            Ok(Self::Unix(addr.as_pathname().map(PathBuf::from)))
+            match addr.as_abstract_namespace() {
+                Some(name) => Ok(Self::Abstract(name.to_vec())),
+                None => Ok(Self::Unix(addr.as_pathname().map(PathBuf::from))),
+            }
         } else {
             Err(errno(libc::EAFNOSUPPORT))
         }
@@ -80,6 +88,19 @@ impl Addr {
             Self::Inet(a) => SockAddr::from(*a),
             Self::Unix(Some(p)) => SockAddr::unix(p).expect("valid unix path"),
             Self::Unix(None) => unnamed_unix(),
+            Self::Abstract(name) => {
+                let mut path = vec![0];
+                path.extend_from_slice(name);
+                SockAddr::unix(OsStr::from_bytes(&path)).expect("valid abstract name")
+            }
+        }
+    }
+
+    /// Whether this is a Unix address, named or not.
+    fn is_unix(&self) -> bool {
+        match self {
+            Self::Unix(_) | Self::Abstract(_) => true,
+            Self::Inet(_) => false,
         }
     }
 }

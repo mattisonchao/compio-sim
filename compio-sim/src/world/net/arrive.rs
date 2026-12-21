@@ -55,7 +55,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 .copied()
                 .or_else(|| match &to {
                     Addr::Inet(_) => st.net.lookup(Kind::Stream, to_host, &to),
-                    Addr::Unix(_) => None,
+                    Addr::Unix(_) | Addr::Abstract(_) => None,
                 });
             // A `SO_REUSEPORT` group spreads connections over its listening
             // sockets: by its program, run on the SYN's (empty) payload, or
@@ -88,7 +88,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 Some(l) => {
                     let local = match (&to, st.socket(l).ok().and_then(|s| s.local.clone())) {
                         (Addr::Inet(dialed), _) => Addr::Inet(*dialed),
-                        (Addr::Unix(_), local) => local.unwrap_or(Addr::Unix(None)),
+                        (Addr::Unix(_) | Addr::Abstract(_), local) => {
+                            local.unwrap_or(Addr::Unix(None))
+                        }
                     };
                     let server = Socket {
                         host: to_host,
@@ -124,7 +126,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 None => Err(errno(libc::ECONNREFUSED)),
             };
             let server = result.as_ref().ok().copied();
-            let unix = matches!(to, Addr::Unix(_));
+            let unix = to.is_unix();
             let at = transmit_from(
                 st,
                 to_host,
@@ -276,7 +278,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         (to_host, to)
                     }
                 }
-                Addr::Unix(_) => (to_host, to),
+                Addr::Unix(_) | Addr::Abstract(_) => (to_host, to),
             };
             let Some(receiver) = st.net.lookup(Kind::Dgram, to_host, &to) else {
                 // Port unreachable: only a connected sender hears about it.

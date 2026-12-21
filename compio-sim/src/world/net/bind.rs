@@ -127,6 +127,15 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
             Addr::Unix(Some(path))
         }
         Addr::Unix(None) => Addr::Unix(None),
+        // An abstract name lives in the machine's own namespace, not in
+        // the file system.
+        Addr::Abstract(name) => {
+            let addr = Addr::Abstract(name);
+            if st.net.in_use(kind, host, &addr, false) {
+                return Err(errno(libc::EADDRINUSE));
+            }
+            addr
+        }
     };
     st.net.bound.insert((kind, host, addr.clone()), h);
     st.socket_mut(h)?.local = Some(addr);

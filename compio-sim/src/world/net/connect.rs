@@ -99,12 +99,14 @@ pub(crate) fn connect(
         SocketState::Listening { .. } => Poll::Ready(Err(errno(libc::EINVAL))),
         SocketState::Idle => {
             if socket.is_unix() {
-                let Addr::Unix(Some(path)) = &dest else {
-                    return Poll::Ready(Err(errno(libc::EINVAL)));
-                };
-                // Missing path: ENOENT now, as the kernel resolves it at once.
-                if !st.fs().exists(path) {
-                    return Poll::Ready(Err(errno(libc::ENOENT)));
+                match &dest {
+                    // Missing path: ENOENT now, as the kernel resolves it at once.
+                    Addr::Unix(Some(path)) if !st.fs().exists(path) => {
+                        return Poll::Ready(Err(errno(libc::ENOENT)));
+                    }
+                    // An abstract name nobody listens on is refused on arrival.
+                    Addr::Unix(Some(_)) | Addr::Abstract(_) => {}
+                    _ => return Poll::Ready(Err(errno(libc::EINVAL))),
                 }
             }
             autobind(st, h, Some(&dest))?;

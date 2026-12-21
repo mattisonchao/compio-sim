@@ -20,6 +20,9 @@ use crate::{Scheduling, context};
 use super::Error;
 use super::Sim;
 
+#[cfg(compio_sim)]
+mod network;
+
 /// How long, in real time, an idle simulation waits for real I/O by default.
 const DEFAULT_IO_GRACE: Duration = Duration::from_millis(100);
 
@@ -52,18 +55,9 @@ pub struct Builder {
     clock_spin: Option<crate::time::ClockSpin>,
     wall_clock: SystemTime,
     escapes: Escapes,
+    // The settings of the simulated network and disks.
     #[cfg(compio_sim)]
-    udp_loss: f64,
-    #[cfg(compio_sim)]
-    cancelled_accept_lands: f64,
-    #[cfg(compio_sim)]
-    max_read_chunk: usize,
-    #[cfg(compio_sim)]
-    net_latency: (Duration, Duration),
-    #[cfg(compio_sim)]
-    connect_timeout: Option<Duration>,
-    #[cfg(compio_sim)]
-    time_wait: Option<Duration>,
+    world: world::Config,
     scheduling: Scheduling,
     buggify: crate::buggify::Plan,
     check_determinism: bool,
@@ -89,17 +83,7 @@ impl Builder {
             wall_clock: SystemTime::UNIX_EPOCH + DEFAULT_WALL_EPOCH,
             escapes: Escapes::default(),
             #[cfg(compio_sim)]
-            udp_loss: 0.0,
-            #[cfg(compio_sim)]
-            cancelled_accept_lands: 0.0,
-            #[cfg(compio_sim)]
-            max_read_chunk: usize::MAX,
-            #[cfg(compio_sim)]
-            net_latency: world::Config::default().net_latency,
-            #[cfg(compio_sim)]
-            connect_timeout: None,
-            #[cfg(compio_sim)]
-            time_wait: world::Config::default().time_wait,
+            world: world::Config::default(),
             scheduling: Scheduling::Random,
             buggify: crate::buggify::Plan::default(),
             check_determinism: false,
@@ -177,93 +161,6 @@ impl Builder {
     /// run fails. See [`escape`](crate::escape).
     pub fn escapes(&mut self, escapes: Escapes) -> &mut Self {
         self.escapes = escapes;
-        self
-    }
-
-    /// Loses each UDP datagram on the simulated network with probability `p`
-    /// (`--cfg compio_sim` only). Which datagrams are lost follows from the
-    /// seed. Off by default.
-    #[cfg(compio_sim)]
-    pub fn udp_loss(&mut self, p: f64) -> &mut Self {
-        self.udp_loss = p;
-        self
-    }
-
-    /// Makes a cancelled accept still take a connection with probability `p`
-    /// (`--cfg compio_sim` only). On io_uring an accept can complete in the
-    /// kernel just as it is cancelled; the driver then closes the
-    /// connection it got, so its client sees the connection reset or closed
-    /// although no accept returned it. With this fault, when an accept that
-    /// waits on a listener is cancelled (its future dropped, or its process
-    /// killed) while a connection is queued, the head of the queue is taken
-    /// and closed with probability `p`. Off by default, so seeds without it
-    /// draw nothing more.
-    ///
-    /// [`net::set_cancelled_accept_lands`](crate::net::set_cancelled_accept_lands)
-    /// changes it while the simulation runs.
-    #[cfg(compio_sim)]
-    pub fn cancelled_accept_lands(&mut self, p: f64) -> &mut Self {
-        self.cancelled_accept_lands = p;
-        self
-    }
-
-    /// Caps how many bytes one read of a simulated TCP or Unix stream returns
-    /// (`--cfg compio_sim` only). Below the cap, a read returns between one
-    /// byte and what has arrived, as much as the buffer holds; the amount
-    /// follows from the seed. Unlimited by default; zero counts as one.
-    ///
-    /// Small caps exercise code that must cope with short reads.
-    #[cfg(compio_sim)]
-    pub fn max_read_chunk(&mut self, bytes: usize) -> &mut Self {
-        self.max_read_chunk = bytes;
-        self
-    }
-
-    /// Sets the range the one-way delay of each packet on the simulated
-    /// network is drawn from (`--cfg compio_sim` only). Defaults to 50 µs to
-    /// 2 ms. Equal bounds give every packet the same delay, and zero
-    /// delivers packets at once. Unix sockets never have a delay, and
-    /// [`net::add_latency`](crate::net::add_latency) adds to this.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `min` is greater than `max`.
-    #[cfg(compio_sim)]
-    pub fn net_latency(&mut self, min: Duration, max: Duration) -> &mut Self {
-        assert!(
-            min <= max,
-            "compio-sim: net_latency min {min:?} is greater than max {max:?}"
-        );
-        self.net_latency = (min, max);
-        self
-    }
-
-    /// Sets how long a TCP connect on the simulated network waits for its
-    /// handshake before it fails with
-    /// [`TimedOut`](std::io::ErrorKind::TimedOut) (`--cfg compio_sim`
-    /// only), as the kernel gives up after its SYN retries.
-    ///
-    /// `None`, the default, waits as long as it takes: a connect across a
-    /// [partition](crate::net::partition) completes once it heals. A refused
-    /// connect fails at once either way.
-    #[cfg(compio_sim)]
-    pub fn connect_timeout(&mut self, timeout: impl Into<Option<Duration>>) -> &mut Self {
-        self.connect_timeout = timeout.into();
-        self
-    }
-
-    /// Sets how long a TCP connection on the simulated network stays in
-    /// TIME_WAIT after the side that closes first closes it (`--cfg
-    /// compio_sim` only). Meanwhile its address stays held: a `bind` to it
-    /// fails with [`AddrInUse`](std::io::ErrorKind::AddrInUse) unless both
-    /// sockets set `SO_REUSEADDR` (or both `SO_REUSEPORT`), as on Linux.
-    ///
-    /// Defaults to 60 seconds of virtual time, Linux's `TCP_TIMEWAIT_LEN`.
-    /// `None` turns TIME_WAIT off; open connections still hold their
-    /// address.
-    #[cfg(compio_sim)]
-    pub fn time_wait(&mut self, duration: impl Into<Option<Duration>>) -> &mut Self {
-        self.time_wait = duration.into();
         self
     }
 
@@ -400,16 +297,7 @@ impl Builder {
         let stale_hash_keys = stale_hash_keys(self.seed, self.check_determinism);
         #[cfg(compio_sim)]
         let (world, context) = {
-            let config = world::Config {
-                udp_loss: self.udp_loss,
-                cancelled_accept_lands: self.cancelled_accept_lands,
-                max_read_chunk: self.max_read_chunk,
-                net_latency: self.net_latency,
-                connect_timeout: self.connect_timeout,
-                time_wait: self.time_wait,
-                ..world::Config::default()
-            };
-            let world = Rc::new(World::new(shared.clone(), config));
+            let world = Rc::new(World::new(shared.clone(), self.world.clone()));
             shared.set_world(&world);
             let context = compio::driver::sim::SimContext::new(world.clone())?;
             // The interposed `close` reports every close of a placeholder, so

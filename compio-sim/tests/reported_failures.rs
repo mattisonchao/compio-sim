@@ -2,6 +2,10 @@
 //! compare-and-sets explained by an open write, a start phase with faults
 //! but no workload, and hash maps a spec builds.
 #![cfg(all(compio_sim, target_os = "linux"))]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "checks that a panic fails the run"
+)]
 
 use std::cell::Cell;
 use std::collections::HashMap;

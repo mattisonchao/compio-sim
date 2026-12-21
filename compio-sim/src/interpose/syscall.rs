@@ -3,7 +3,7 @@
 //!
 //! - `SYS_getrandom`, as aws-lc and older versions of the `getrandom` crate
 //!   issue it, gets bytes from the simulation's entropy stream (see
-//!   [`entropy`](super::entropy)).
+//!   [`entropy`]).
 //! - `SYS_io_uring_setup` would make a real io_uring, as the `io-uring` crate
 //!   does for a copy of compio that is not the simulated one. Inside a
 //!   simulation it is an escape named `io_uring_setup`. A ring made inside

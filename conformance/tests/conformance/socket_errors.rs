@@ -149,3 +149,34 @@ conformance! {
         assert_eq!(from.as_socket(), Some(client.local_addr().unwrap()));
     }
 }
+
+conformance! {
+    /// Pins: shutdown(SHUT_RD) on a Unix listener refuses new connections, even after another listen, but the one already queued is still accepted, unreset, and the name stays bound.
+    async fn a_shut_down_unix_listener_keeps_its_queue_and_name() {
+        use std::io::{Read, Write};
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::{SocketAddr as UnixAddr, UnixListener, UnixStream};
+        // An abstract name of this backend's own: the backends run at once.
+        let thread = std::thread::current();
+        let name = format!("compio-sim-conformance-{}-{}", std::process::id(), thread.name().unwrap_or("unix-shutdown"));
+        let addr = UnixAddr::from_abstract_name(name).unwrap();
+        let listener = UnixListener::bind_addr(&addr).unwrap();
+        let mut queued = UnixStream::connect_addr(&addr).unwrap();
+        SockRef::from(&listener).shutdown(std::net::Shutdown::Read).unwrap();
+
+        let err = UnixStream::connect_addr(&addr).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ConnectionRefused);
+        let err = UnixListener::bind_addr(&addr).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+
+        let (mut accepted, _) = listener.accept().unwrap();
+        queued.write_all(b"hi").unwrap();
+        let mut buf = [0u8; 2];
+        accepted.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"hi");
+
+        SockRef::from(&listener).listen(4).unwrap();
+        let err = UnixStream::connect_addr(&addr).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ConnectionRefused);
+    }
+}

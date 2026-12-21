@@ -12,6 +12,10 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - `getsockopt` answers options never set as Linux does, among them
   `SO_RCVTIMEO`, `SO_SNDTIMEO` and `SO_ACCEPTCONN`, instead of failing
   with `ENOPROTOOPT`; so do `read_timeout()` and `is_listener()` (#133).
+- `check_kv` no longer reports a violation for a linearizable history in
+  which an open write is seen only through an open compare-and-set that
+  expects its value; it kept the compare-and-set but left the write out
+  (#136).
 
 ## 0.4.4 (2026-12-21)
 

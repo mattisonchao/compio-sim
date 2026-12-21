@@ -1,0 +1,45 @@
+//! Path resolution: symlink loops, and the errors of renames, hard links
+//! and opens that a path's kind refuses.
+
+use std::io::ErrorKind;
+
+use compio::fs::{self, OpenOptions};
+use compio_sim_conformance::{Scratch, conformance};
+
+async fn write(path: &std::path::Path, data: &[u8]) {
+    fs::write(path, data.to_vec()).await.0.unwrap();
+}
+
+conformance! {
+    /// Pins: two symlinks pointing at each other fail with ELOOP; O_NOFOLLOW on a symlink fails with ELOOP; O_DIRECTORY on a file fails with ENOTDIR.
+    async fn symlink_loops_and_open_flags() {
+        let dir = Scratch::new();
+        fs::symlink(dir.join("b"), dir.join("a")).await.unwrap();
+        fs::symlink(dir.join("a"), dir.join("b")).await.unwrap();
+        let err = fs::read(dir.join("a")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+
+        write(&dir.join("f"), b"x").await;
+        fs::symlink(dir.join("f"), dir.join("to_f")).await.unwrap();
+        let err = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(dir.join("to_f")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+        let err = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(dir.join("f")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOTDIR));
+    }
+
+    /// Pins: renaming a directory into itself fails with EINVAL, a directory over a file with ENOTDIR, a file over a directory with EISDIR; a hard link to a directory fails with EPERM.
+    async fn renames_and_links_a_kind_refuses() {
+        let dir = Scratch::new();
+        fs::create_dir(dir.join("d")).await.unwrap();
+        fs::create_dir(dir.join("e")).await.unwrap();
+        write(&dir.join("f"), b"x").await;
+        let err = fs::rename(dir.join("d"), dir.join("d/inside")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+        let err = fs::rename(dir.join("d"), dir.join("f")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOTDIR));
+        let err = fs::rename(dir.join("f"), dir.join("e")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EISDIR));
+        let err = fs::hard_link(dir.join("d"), dir.join("d2")).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    }
+}

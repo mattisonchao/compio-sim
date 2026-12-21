@@ -13,8 +13,19 @@ use crate::world::{Host, Object, State, errno};
 
 pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Result<()> {
     let socket = st.socket_mut(h)?;
-    let SocketState::Stream(stream) = &mut socket.state else {
-        return Err(errno(libc::ENOTCONN));
+    let stream = match &mut socket.state {
+        SocketState::Stream(stream) => stream,
+        // As on Linux, shutting down a listener's read side stops it
+        // listening; its write side has nothing to shut.
+        SocketState::Listening { .. } => {
+            if matches!(how, Shutdown::Read | Shutdown::Both) {
+                stop_listening(st, h);
+            }
+            return Ok(());
+        }
+        // A connected datagram socket has a peer to shut down towards.
+        SocketState::Dgram(_) if socket.peer.is_some() => return Ok(()),
+        _ => return Err(errno(libc::ENOTCONN)),
     };
     if matches!(how, Shutdown::Read | Shutdown::Both) {
         stream.read_shut = true;
@@ -35,6 +46,32 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
         }
     }
     Ok(())
+}
+
+/// Listener `h` stops listening and keeps its address: the connections
+/// nobody accepted are reset, and waiting accepts fail with `EINVAL`.
+fn stop_listening(st: &mut State, h: SimHandle) {
+    let Ok(socket) = st.socket_mut(h) else {
+        return;
+    };
+    let (host, unix) = (socket.host, socket.is_unix());
+    let local = socket.local.clone();
+    let SocketState::Listening { queue, accepts } =
+        std::mem::replace(&mut socket.state, SocketState::Idle)
+    else {
+        return;
+    };
+    accepts.wake_all();
+    if let Some(local) = local
+        && st.net.listeners.get(&(host, local.clone())) == Some(&h)
+    {
+        st.net.listeners.remove(&(host, local));
+    }
+    for (conn, _) in queue {
+        if let Some(Object::Socket(s)) = st.remove_object(conn) {
+            close_stream(st, host, unix, s.state, true);
+        }
+    }
 }
 
 /// Drop a socket without telling anyone, as on a power loss: its address is

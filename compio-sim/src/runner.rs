@@ -23,6 +23,9 @@ pub const SEEDS_ENV: &str = "COMPIO_SIM_SEEDS";
 pub const FIRST_SEED_ENV: &str = "COMPIO_SIM_FIRST_SEED";
 /// Set to `1` to run every seed twice and compare the traces.
 pub const CHECK_DETERMINISM_ENV: &str = "COMPIO_SIM_CHECK_DETERMINISM";
+/// With the determinism check on, how many seeds, from the first, it covers;
+/// see [`Config::check_determinism_seeds`].
+pub const CHECK_DETERMINISM_SEEDS_ENV: &str = "COMPIO_SIM_CHECK_DETERMINISM_SEEDS";
 /// Set to `1` to print the coverage of `sometimes!`, `always!` and `buggify!`
 /// after the seeds, and to fail if a `sometimes!` was reached but never true.
 pub const COVERAGE_ENV: &str = "COMPIO_SIM_COVERAGE";
@@ -73,10 +76,22 @@ where
 type ReplayHint = Arc<dyn Fn(u64, &str) -> String + Send + Sync>;
 
 /// Which seeds a test runs and how.
+///
+/// The settings that say which seeds run, and which of them are checked for
+/// determinism, can be read back as fields, so code that takes the
+/// configuration from the environment sees what it selected. Each is set
+/// with the setter of the same name.
 #[derive(Clone)]
 pub struct Config {
-    seeds: Range<u64>,
-    check_determinism: bool,
+    /// The seeds to run; see [`Config::seeds`](Config#method.seeds).
+    pub seeds: Range<u64>,
+    /// Whether each seed checked runs twice; see
+    /// [`Config::check_determinism`](Config#method.check_determinism).
+    pub check_determinism: bool,
+    /// How many seeds, from the first, the determinism check covers, or
+    /// `None` for all of them; see
+    /// [`Config::check_determinism_seeds`](Config#method.check_determinism_seeds).
+    pub check_determinism_seeds: Option<u64>,
     check_coverage: bool,
     jobs: usize,
     env_prefix: String,
@@ -90,6 +105,7 @@ impl Default for Config {
         Self {
             seeds: 0..DEFAULT_SEEDS,
             check_determinism: false,
+            check_determinism_seeds: None,
             check_coverage: false,
             jobs: DEFAULT_JOBS,
             env_prefix: DEFAULT_ENV_PREFIX.to_owned(),
@@ -103,6 +119,7 @@ impl Debug for Config {
         f.debug_struct("Config")
             .field("seeds", &self.seeds)
             .field("check_determinism", &self.check_determinism)
+            .field("check_determinism_seeds", &self.check_determinism_seeds)
             .field("check_coverage", &self.check_coverage)
             .field("jobs", &self.jobs)
             .field("env_prefix", &self.env_prefix)
@@ -123,6 +140,7 @@ impl PartialEq for Config {
         };
         self.seeds == other.seeds
             && self.check_determinism == other.check_determinism
+            && self.check_determinism_seeds == other.check_determinism_seeds
             && self.check_coverage == other.check_coverage
             && self.jobs == other.jobs
             && self.env_prefix == other.env_prefix
@@ -139,6 +157,8 @@ impl Config {
     /// - Otherwise `COMPIO_SIM_SEEDS` seeds run (default 4), starting at
     ///   `COMPIO_SIM_FIRST_SEED` (default 0).
     /// - `COMPIO_SIM_CHECK_DETERMINISM=1` runs each seed twice and compares.
+    /// - `COMPIO_SIM_CHECK_DETERMINISM_SEEDS=<n>` limits that check to the
+    ///   first `n` seeds; see [`Config::check_determinism_seeds`].
     /// - `COMPIO_SIM_COVERAGE=1` checks the coverage of the sweep; see
     ///   [`Config::check_coverage`].
     /// - `COMPIO_SIM_JOBS=<n>` runs up to `n` seeds at once, or one per CPU
@@ -155,7 +175,8 @@ impl Config {
     /// Reads the configuration from variables named after `prefix`, for a
     /// project that names its own. With the prefix `MYAPP_SIM` it reads
     /// `MYAPP_SIM_SEED`, `MYAPP_SIM_SEEDS`, `MYAPP_SIM_FIRST_SEED`,
-    /// `MYAPP_SIM_CHECK_DETERMINISM`, `MYAPP_SIM_COVERAGE` and `MYAPP_SIM_JOBS`,
+    /// `MYAPP_SIM_CHECK_DETERMINISM`, `MYAPP_SIM_CHECK_DETERMINISM_SEEDS`,
+    /// `MYAPP_SIM_COVERAGE` and `MYAPP_SIM_JOBS`,
     /// with the meanings [`Config::from_env`] gives the `COMPIO_SIM_` ones, and
     /// a failed seed prints `replay with MYAPP_SIM_SEED=<seed> cargo test <name>`.
     ///
@@ -188,6 +209,7 @@ impl Config {
         Self {
             seeds,
             check_determinism: flag("CHECK_DETERMINISM"),
+            check_determinism_seeds: number("CHECK_DETERMINISM_SEEDS"),
             check_coverage: flag("COVERAGE"),
             jobs: number("JOBS").map_or(DEFAULT_JOBS, |n| {
                 jobs_for(usize::try_from(n).unwrap_or(usize::MAX))
@@ -210,6 +232,32 @@ impl Config {
     pub fn check_determinism(mut self, check: bool) -> Self {
         self.check_determinism = check;
         self
+    }
+
+    /// Limits the determinism check to the first `n` seeds of the range; the
+    /// rest run once. `None`, the default, checks every seed. A divergence
+    /// usually shows on any seed, so a long sweep can check a few seeds and
+    /// run the rest at half the cost.
+    ///
+    /// A range of one seed, such as a replay with `<PREFIX>_SEED`, is always
+    /// checked, whatever `n` is. Without [`Config::check_determinism`] this
+    /// has no effect.
+    #[must_use]
+    pub fn check_determinism_seeds(mut self, n: impl Into<Option<u64>>) -> Self {
+        self.check_determinism_seeds = n.into();
+        self
+    }
+
+    /// Whether `seed` runs twice to check that it replays.
+    fn checks_determinism_of(&self, seed: u64) -> bool {
+        if !self.check_determinism {
+            return false;
+        }
+        let Some(sample) = self.check_determinism_seeds else {
+            return true;
+        };
+        let single = self.seeds.end.saturating_sub(self.seeds.start) == 1;
+        single || seed.saturating_sub(self.seeds.start) < sample
     }
 
     /// Sets whether the sweep checks its coverage: after the last seed it
@@ -319,6 +367,74 @@ impl Config {
                 never.is_empty(),
                 "compio-sim: `{name}` never made these `sometimes!` true: {never:?}"
             );
+        }
+    }
+
+    /// Runs the async `body` once, under a fresh simulation with the first
+    /// seed of [`Config::seeds`](Config#structfield.seeds), and returns its
+    /// value. Use it for code that needs a simulation's result rather than a
+    /// pass or a failure, such as a body that takes ownership of what it uses.
+    ///
+    /// The seed is chosen as for a sweep, so `<PREFIX>_SEED=<n>` runs it with
+    /// seed `n`, and a failure prints the usual replay line. `body` runs once,
+    /// so the determinism check does not apply, and the coverage check does
+    /// not either. Like each seed of a sweep, it runs on a thread of its own.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the simulation cannot finish, such as on a deadlock, or if a
+    /// forced `buggify!` failpoint is never reached. A panic of `body` is
+    /// printed by the panic hook as usual, followed by the seed and how to
+    /// replay it, and is then resumed.
+    pub fn run_once<F, Fut>(&self, name: &str, body: F) -> Fut::Output
+    where
+        F: FnOnce() -> Fut + Send,
+        Fut: Future,
+        Fut::Output: Send,
+    {
+        let seed = self.seeds.start;
+        let replay = self.replay_line(seed, name, Determinism::Unchecked);
+        let mut spawner = thread::Builder::new();
+        if let Some(thread_name) = thread::current().name() {
+            spawner = spawner.name(thread_name.to_owned());
+        }
+        let outcome = thread::scope(|scope| {
+            spawner
+                .spawn_scoped(scope, || self.run_once_here(name, seed, &replay, body))
+                .expect("compio-sim: failed to start a thread for the seed")
+                .join()
+        });
+        match outcome {
+            Ok(value) => value,
+            Err(payload) => resume_unwind(payload),
+        }
+    }
+
+    /// Runs `body` once on this thread for [`Config::run_once`].
+    fn run_once_here<F, Fut>(&self, name: &str, seed: u64, replay: &str, body: F) -> Fut::Output
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future,
+    {
+        // Catch the panic to report the seed that failed, then re-raise it.
+        #[allow(clippy::disallowed_methods, reason = "reports the failing seed")]
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let mut builder = Builder::new();
+            builder.seed(seed);
+            let mut sim = builder
+                .build()
+                .expect("compio-sim: failed to build the runtime");
+            let value = sim.block_on(body())?;
+            sim.check_forced()?;
+            Ok::<_, Error>(value)
+        }));
+        match outcome {
+            Ok(Ok(value)) => value,
+            Ok(Err(e)) => panic!("compio-sim: `{name}` failed with seed {seed}: {e}\n{replay}"),
+            Err(payload) => {
+                eprintln!("compio-sim: `{name}` failed with seed {seed}\n{replay}");
+                resume_unwind(payload)
+            }
         }
     }
 }
@@ -517,7 +633,7 @@ impl Config {
             Ok(run) => run,
             Err(payload) => return SeedEnd::Panicked(payload),
         };
-        if self.check_determinism {
+        if self.checks_determinism_of(seed) {
             let (second, second_datagrams, _) = match run_seed(name, seed, test, &replay) {
                 Ok(run) => run,
                 Err(payload) => return SeedEnd::Panicked(payload),
@@ -865,5 +981,166 @@ mod tests {
         let config = Config::from_lookup("MYAPP_SIM", lookup(&[]));
         assert_eq!(config.jobs, 1);
         assert_eq!(Config::default().jobs, 1);
+    }
+
+    #[test]
+    fn the_seeds_read_back_from_each_form() {
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_SEED", "7")]));
+        assert_eq!(config.seeds, 7..8);
+        let config = Config::from_lookup(
+            "MYAPP_SIM",
+            lookup(&[("MYAPP_SIM_SEEDS", "10"), ("MYAPP_SIM_FIRST_SEED", "5")]),
+        );
+        assert_eq!(config.seeds, 5..15);
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_FIRST_SEED", "5")]));
+        assert_eq!(config.seeds, 5..9);
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[]));
+        assert_eq!(config.seeds, 0..4);
+        assert!(!config.check_determinism);
+        assert_eq!(config.check_determinism_seeds, None);
+        assert_eq!(Config::default().seeds(2..6).seeds, 2..6);
+        assert!(Config::default().check_determinism(true).check_determinism);
+    }
+
+    #[test]
+    fn a_sample_of_seeds_checks_determinism() {
+        let config = Config::from_lookup(
+            "MYAPP_SIM",
+            lookup(&[
+                ("MYAPP_SIM_SEEDS", "8"),
+                ("MYAPP_SIM_CHECK_DETERMINISM", "1"),
+                ("MYAPP_SIM_CHECK_DETERMINISM_SEEDS", "1"),
+            ]),
+        );
+        assert_eq!(config.check_determinism_seeds, Some(1));
+        let test = FailsFrom::new(u64::MAX);
+        config.run_test("passes", &test);
+        assert_eq!(test.seeds(), [0, 0, 1, 2, 3, 4, 5, 6, 7]);
+
+        // In parallel too, counted from the first seed of the range.
+        let test = FailsFrom::new(u64::MAX);
+        Config::default()
+            .seeds(10..20)
+            .jobs(4)
+            .check_determinism(true)
+            .check_determinism_seeds(3)
+            .run_test("passes", &test);
+        let expected: Vec<u64> = [10, 10, 11, 11, 12, 12].into_iter().chain(13..20).collect();
+        assert_eq!(test.seeds(), expected);
+    }
+
+    #[test]
+    fn the_sample_is_ignored_without_the_check() {
+        let test = FailsFrom::new(u64::MAX);
+        Config::default()
+            .seeds(0..4)
+            .check_determinism_seeds(2)
+            .run_test("passes", &test);
+        assert_eq!(test.seeds(), [0, 1, 2, 3]);
+    }
+
+    /// A test whose second and later runs draw one more random number than
+    /// its first, so every seed's two runs differ.
+    #[derive(Default)]
+    struct DrawsMoreEachRun {
+        runs: AtomicUsize,
+    }
+
+    impl Test for DrawsMoreEachRun {
+        fn run(&self, sim: &mut Sim) -> Result<(), Error> {
+            let extra = self.runs.fetch_add(1, Ordering::AcqRel) > 0;
+            sim.block_on(async move {
+                if extra {
+                    let _ = crate::rand::u64();
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn a_checked_seed_still_catches_a_divergence() {
+        let test = DrawsMoreEachRun::default();
+        #[allow(clippy::disallowed_methods, reason = "checks the failure message")]
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            Config::default()
+                .seeds(0..8)
+                .check_determinism(true)
+                .check_determinism_seeds(1)
+                .run_test("diverges", &test);
+        }))
+        .expect_err("seed 0's runs differ");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .expect("the runner panics with a String");
+        assert!(
+            message.contains("is not deterministic with seed 0"),
+            "unexpected message: {message}"
+        );
+    }
+
+    #[test]
+    fn a_single_seed_is_always_checked() {
+        let config = Config::from_lookup(
+            "MYAPP_SIM",
+            lookup(&[
+                ("MYAPP_SIM_SEED", "5"),
+                ("MYAPP_SIM_CHECK_DETERMINISM", "1"),
+                ("MYAPP_SIM_CHECK_DETERMINISM_SEEDS", "0"),
+            ]),
+        );
+        let test = FailsFrom::new(u64::MAX);
+        config.run_test("passes", &test);
+        assert_eq!(test.seeds(), [5, 5]);
+        // A sample of none checks no seed of a longer range.
+        let test = FailsFrom::new(u64::MAX);
+        config.seeds(5..7).run_test("passes", &test);
+        assert_eq!(test.seeds(), [5, 6]);
+    }
+
+    #[test]
+    fn run_once_returns_the_value_under_the_first_seed() {
+        let owned = String::from("moved in");
+        let (seed, text) = Config::default()
+            .seeds(9..12)
+            .run_once("once", move || async move { (crate::seed(), owned) });
+        assert_eq!(seed, Some(9));
+        assert_eq!(text, "moved in");
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_SEED", "21")]));
+        assert_eq!(
+            config.run_once("once", || async { crate::seed() }),
+            Some(21)
+        );
+    }
+
+    #[test]
+    fn run_once_runs_the_body_once() {
+        let runs = AtomicUsize::new(0);
+        let counter = &runs;
+        Config::default()
+            .check_determinism(true)
+            .run_once("once", move || async move {
+                counter.fetch_add(1, Ordering::AcqRel)
+            });
+        assert_eq!(runs.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn run_once_prints_the_replay_hint_on_failure() {
+        let config = Config::from_lookup("MYAPP_SIM", lookup(&[("MYAPP_SIM_FIRST_SEED", "4")]));
+        #[allow(clippy::disallowed_methods, reason = "checks the failure message")]
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            config.run_once("stuck", std::future::pending::<()>);
+        }))
+        .expect_err("the body deadlocks");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .expect("the runner panics with a String");
+        assert!(
+            message.contains("`stuck` failed with seed 4: ")
+                && message.ends_with("\nreplay with MYAPP_SIM_SEED=4 cargo test stuck"),
+            "unexpected message: {message}"
+        );
     }
 }

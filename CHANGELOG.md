@@ -3,6 +3,22 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.0 (unreleased)
+
+### Added
+
+- `runner::Config` shows the seeds it will run and whether it checks
+  determinism as the public fields `seeds`, `check_determinism` and
+  `check_determinism_seeds`, so code that reads the configuration from the
+  environment sees what it selected (#20, #26).
+- `Config::check_determinism_seeds(n)` and
+  `COMPIO_SIM_CHECK_DETERMINISM_SEEDS=<n>` limit the determinism check to the
+  first `n` seeds of a sweep and run the rest once. A single-seed replay is
+  always checked (#26).
+- `Config::run_once(name, body)` runs a body once under the first configured
+  seed and returns its value, with the same seed variables and replay line
+  as a sweep (#20).
+
 ## 0.3.2
 
 ### Fixed

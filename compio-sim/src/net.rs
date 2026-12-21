@@ -24,6 +24,46 @@
 //! # }).unwrap();
 //! ```
 //!
+//! # Multicast and broadcast
+//!
+//! UDP sockets join multicast groups with `IP_ADD_MEMBERSHIP` or
+//! `IPV6_ADD_MEMBERSHIP` (`socket2`'s `join_multicast_v4` and
+//! `join_multicast_v6`) and leave them as on Linux. Each datacenter is one
+//! IPv4 subnet, `10.<dc>.0.0/16`, and the code outside any process is on
+//! datacenter 0's. A multicast datagram goes to every machine with a
+//! member of its group: only the sender's with a TTL (hop limit) of 0, the
+//! sender's subnet with 1 (the default), and every datacenter with more;
+//! the sender's machine gets a copy unless `IP_MULTICAST_LOOP` is off. On
+//! each machine it reaches every UDP socket bound to its port and to the
+//! wildcard or the group, as Linux delivers it (a socket with
+//! `IP_MULTICAST_ALL` off takes only the groups it joined itself).
+//! Sending to `255.255.255.255`, the sender's subnet, or to
+//! `10.<dc>.255.255`, a datacenter's, needs `SO_BROADCAST` and otherwise
+//! fails with `EACCES`, as does a connect to one. Each copy travels its
+//! own link: loss, duplication, reordering, partitions, holds, latency
+//! and the message log apply to it as to any datagram.
+//!
+//! ```no_run
+//! use std::net::Ipv4Addr;
+//!
+//! use compio::net::UdpSocket;
+//! use compio_sim::{machine, process};
+//!
+//! # compio_sim::Builder::new().build().unwrap().block_on(async {
+//! let group = Ipv4Addr::new(239, 1, 2, 3);
+//! let m = machine::add("listener", machine::add_datacenter());
+//! process::spawn_on(m, "listener", move || async move {
+//!     let socket = UdpSocket::bind("0.0.0.0:5000").await.unwrap();
+//!     socket2::SockRef::from(&socket)
+//!         .join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED)
+//!         .unwrap();
+//!     let _ = socket.recv_from(Vec::with_capacity(64)).await;
+//! });
+//! let sender = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+//! sender.send_to(b"hello".to_vec(), (group, 5000)).await.0.unwrap();
+//! # }).unwrap();
+//! ```
+//!
 //! # Message log
 //!
 //! Set `COMPIO_SIM_NET_LOG=1` to print one line to stderr for each thing
@@ -52,19 +92,19 @@
 //! compio-sim net 0.006032999s receive   tcp 5 bytes, server 10.1.2.1:80 <- 10.1.1.1:32768
 //! ```
 
-use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::time::Duration;
 
 use crate::context;
-use crate::machine::{Datacenter, Machine};
-use crate::world::{Host, State, net as world};
+use crate::world::{State, net as world};
 
+mod group;
 mod in_flight;
 mod latency;
 mod settings;
 mod tcp_failure;
 
+pub use self::group::Group;
 pub use self::in_flight::{InFlight, MessageId, Protocol};
 pub use self::latency::{Latency, LatencyDistribution, set_latency, set_latency_between};
 pub(crate) use self::settings::check_ports;
@@ -92,111 +132,6 @@ pub fn add_host(name: &str, ip: IpAddr) {
 /// Panics when called outside a simulation.
 pub fn remove_host(name: &str) {
     with(|st| st.net.remove_host(name));
-}
-
-/// A set of machines that network faults apply to: machines, whole
-/// datacenters, and the code outside any process.
-///
-/// Converts from a [`Machine`], a [`Datacenter`], and arrays, slices and
-/// vectors of machines.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Group {
-    machines: BTreeSet<Machine>,
-    datacenters: BTreeSet<Datacenter>,
-    outside: bool,
-    all: bool,
-}
-
-impl Group {
-    /// The code outside any process: the test body and the workloads that
-    /// run on it.
-    #[must_use]
-    pub fn outside() -> Self {
-        Self {
-            outside: true,
-            ..Self::default()
-        }
-    }
-
-    /// Every machine, those added later included, and the code outside any
-    /// process.
-    #[must_use]
-    pub fn all() -> Self {
-        Self {
-            outside: true,
-            all: true,
-            ..Self::default()
-        }
-    }
-
-    /// This group and `other`.
-    #[must_use]
-    pub fn and(mut self, other: impl Into<Group>) -> Self {
-        let other = other.into();
-        self.machines.extend(other.machines);
-        self.datacenters.extend(other.datacenters);
-        self.outside |= other.outside;
-        self.all |= other.all;
-        self
-    }
-
-    fn hosts(&self) -> BTreeSet<Host> {
-        context::with(|shared| {
-            let mut machines = self.machines.clone();
-            for dc in &self.datacenters {
-                machines.extend(shared.cluster.borrow().machines_of(*dc));
-            }
-            let mut hosts: BTreeSet<Host> = machines.into_iter().map(Host::of).collect();
-            if self.all {
-                shared
-                    .world()
-                    .with_state(|st| hosts.extend(st.net.machine_hosts()));
-            }
-            if self.outside {
-                hosts.insert(Host::ROOT);
-            }
-            hosts
-        })
-    }
-}
-
-impl From<Machine> for Group {
-    fn from(machine: Machine) -> Self {
-        Self {
-            machines: [machine].into(),
-            ..Self::default()
-        }
-    }
-}
-
-impl From<Datacenter> for Group {
-    fn from(datacenter: Datacenter) -> Self {
-        Self {
-            datacenters: [datacenter].into(),
-            ..Self::default()
-        }
-    }
-}
-
-impl From<&[Machine]> for Group {
-    fn from(machines: &[Machine]) -> Self {
-        Self {
-            machines: machines.iter().copied().collect(),
-            ..Self::default()
-        }
-    }
-}
-
-impl From<Vec<Machine>> for Group {
-    fn from(machines: Vec<Machine>) -> Self {
-        machines.as_slice().into()
-    }
-}
-
-impl<const N: usize> From<[Machine; N]> for Group {
-    fn from(machines: [Machine; N]) -> Self {
-        machines.as_slice().into()
-    }
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {

@@ -9,7 +9,7 @@ use std::task::{Poll, Waker};
 use compio::driver::sim::{OpCx, OpId, SimHandle};
 use socket2::SockAddr;
 
-use super::bind::{autobind, bind_to_route};
+use super::bind::{autobind, bind_to_route, forget_route};
 use super::packet::transmit;
 use super::waiters::{self, Waiters};
 use super::{Addr, Kind, Packet, Socket, SocketState};
@@ -208,7 +208,10 @@ pub(crate) fn connect_timed_out(st: &mut State, h: SimHandle) {
     {
         *result = Some(errno(libc::ETIMEDOUT));
         waker.wake_by_ref();
+    } else {
+        return;
     }
+    forget_route(st, h);
 }
 
 pub(crate) fn cancel(st: &mut State, op: OpId) {

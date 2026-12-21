@@ -40,6 +40,8 @@ impl Socket {
             kind,
             protocol,
             local: None,
+            stale_name: None,
+            addr_locked: false,
             peer: None,
             options: BTreeMap::new(),
             state: match kind {
@@ -67,7 +69,8 @@ impl Socket {
     }
 
     pub(crate) fn local_addr(&self) -> SockAddr {
-        self.name(&self.local.clone().unwrap_or_else(|| self.unspecified()))
+        let local = self.local.clone().or_else(|| self.stale_name.clone());
+        self.name(&local.unwrap_or_else(|| self.unspecified()))
     }
 
     /// The peer's address. As on Linux, an IP peer on port 0 (a datagram
@@ -75,6 +78,8 @@ impl Socket {
     pub(crate) fn peer_addr(&self) -> io::Result<SockAddr> {
         match (&self.peer, &self.state) {
             (Some(Addr::Inet(a)), _) if a.port() == 0 => Err(errno(libc::ENOTCONN)),
+            // A reset connection is closed: it has no peer any more.
+            (_, SocketState::Stream(s)) if s.reset => Err(errno(libc::ENOTCONN)),
             (Some(peer), SocketState::Stream(_) | SocketState::Dgram(_)) => Ok(self.name(peer)),
             _ => Err(errno(libc::ENOTCONN)),
         }

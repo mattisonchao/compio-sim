@@ -148,6 +148,12 @@ pub(crate) struct Socket {
     kind: Kind,
     protocol: i32,
     local: Option<Addr>,
+    // What `getsockname` still reports of a port a failed connect gave
+    // back, as Linux keeps it: the socket is unbound.
+    stale_name: Option<Addr>,
+    // Whether the program ever bound a specific address: from then on, as on
+    // Linux, a failed connect never gives the address back.
+    addr_locked: bool,
     peer: Option<Addr>,
     options: BTreeMap<(i32, i32), Vec<u8>>,
     state: SocketState,

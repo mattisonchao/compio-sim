@@ -145,7 +145,10 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
         }
     };
     st.net.bound.insert((kind, host, addr.clone()), h);
-    st.socket_mut(h)?.local = Some(addr);
+    let locked = matches!(&addr, Addr::Inet(a) if !a.ip().is_unspecified());
+    let socket = st.socket_mut(h)?;
+    socket.addr_locked |= locked;
+    socket.local = Some(addr);
     Ok(())
 }
 
@@ -177,7 +180,13 @@ pub(super) fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io:
         return Ok(());
     }
     let (kind, host) = (socket.kind, socket.host);
+    // An address the program bound stays after its port was given back.
+    let kept = match (&socket.stale_name, socket.addr_locked) {
+        (Some(Addr::Inet(a)), true) => Some(a.ip()),
+        _ => None,
+    };
     let ip = match dest {
+        _ if kept.is_some() => kept.expect("checked"),
         // A connected stream reports the address its peers see.
         Some(Addr::Inet(d)) if kind == Kind::Stream => source_ip(&st.net, host, None, d),
         _ => match socket.family {
@@ -242,6 +251,75 @@ pub(super) fn bind_to_route(st: &mut State, h: SimHandle, dest: &Addr) -> io::Re
     st.socket_mut(h)?.local = Some(new.2.clone());
     st.net.bound.insert(new, h);
     Ok(())
+}
+
+/// The connect of stream `h` failed. As on Linux: a port the system picked
+/// is given back (the socket is unbound, though `getsockname` still reports
+/// it), and a port the program chose stays bound; an address the route
+/// chose goes back to the unspecified one, and an address the program bound
+/// stays.
+pub(super) fn forget_route(st: &mut State, h: SimHandle) {
+    let picked = st.net.picked_port.contains(&h);
+    let Ok(socket) = st.socket(h) else {
+        return;
+    };
+    let (kind, host, reset_ip) = (socket.kind, socket.host, !socket.addr_locked);
+    let Some(Addr::Inet(old)) = socket.local.clone() else {
+        return;
+    };
+    let ip = if reset_ip {
+        unspecified(old.ip())
+    } else {
+        old.ip()
+    };
+    let name = Addr::Inet(SocketAddr::new(ip, old.port()));
+    if picked {
+        st.net.unbind(kind, host, &Addr::Inet(old), h);
+        if let Ok(socket) = st.socket_mut(h) {
+            socket.local = None;
+            socket.stale_name = Some(name);
+        }
+        return;
+    }
+    let new = (kind, host, name);
+    if !reset_ip || old.ip().is_unspecified() || st.net.bound.contains_key(&new) {
+        return;
+    }
+    st.net.unbind(kind, host, &Addr::Inet(old), h);
+    st.net.bound.insert(new.clone(), h);
+    if let Ok(socket) = st.socket_mut(h) {
+        socket.local = Some(new.2);
+    }
+}
+
+/// Stream `h` reached the closed state without the program closing it: a
+/// reset, or keep-alive gave up. As on Linux, a port the system picked is
+/// given back (the socket is unbound), though `getsockname` still reports
+/// the address.
+pub(super) fn release_port(st: &mut State, h: SimHandle) {
+    if !st.net.picked_port.contains(&h) {
+        return;
+    }
+    let Ok(socket) = st.socket(h) else {
+        return;
+    };
+    let (kind, host) = (socket.kind, socket.host);
+    let Some(old) = socket.local.clone() else {
+        return;
+    };
+    st.net.unbind(kind, host, &old, h);
+    if let Ok(socket) = st.socket_mut(h) {
+        socket.local = None;
+        socket.stale_name = Some(old);
+    }
+}
+
+/// The unspecified address of `ip`'s family.
+fn unspecified(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+    }
 }
 
 /// The port a connect of `host` from `ip` to `dest` picks. As on Linux, the

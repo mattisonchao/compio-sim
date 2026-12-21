@@ -7,6 +7,7 @@ use std::time::Duration;
 use compio::driver::sim::SimHandle;
 
 use super::arrive::{arrive, stream_mut, wake_writer};
+use super::bind::release_port;
 use super::{Packet, Socket, SocketState, Stream};
 use crate::world::{Event, State, bpf, errno};
 
@@ -223,6 +224,7 @@ pub(crate) fn keepalive_due(st: &mut State, h: SimHandle) {
         s.peer_closed = true;
         s.readers.wake_all();
         wake_writer(s);
+        release_port(st, h);
         return;
     }
     match probe(st, h) {

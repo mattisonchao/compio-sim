@@ -11,6 +11,18 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   bound to the wildcard connects from the route's address (as the server
   sees it), and a UDP socket connected to port 0 has no peer, as on Linux
   (#146).
+- A refused, timed-out or reset TCP connection gives back a port the
+  system picked and an address a route chose, as on Linux, though
+  `getsockname` still reports them; a reset connection fails `getpeername`
+  and `shutdown` with `ENOTCONN`; a shut-down listener keeps a port the
+  program chose (#147).
+
+### Changed
+
+- Seeds whose code connects to `0.0.0.0` or `::`, connects a TCP socket
+  bound to the wildcard, or binds again after a failed connect can replay
+  differently than in 0.4.6: their sockets now get the addresses and ports
+  Linux gives them (#146, #147).
 
 ## 0.4.6 (2026-12-21)
 

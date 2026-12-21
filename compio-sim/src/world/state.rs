@@ -2,20 +2,22 @@
 
 use std::collections::BTreeMap;
 use std::io::{self};
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::task::{Poll, Waker};
+use std::task::Waker;
 use std::time::Duration;
 
-use compio::driver::op::Stat;
-use compio::driver::sim::{OpCx, SimDirEntry, SimHandle};
+use compio::driver::sim::SimHandle;
 
-use super::disk::{Admit, Disk, DiskOp, Gate};
-use super::fs::{Fs, OpenFile};
+use super::disk::Disk;
+use super::fs::OpenFile;
+use super::net;
 use super::net::Socket;
-use super::{fs, net};
 use crate::Stream;
 use crate::context::Shared;
+
+mod disk_ops;
+
+pub(super) use self::disk_ops::OpDesc;
 
 /// Latency ranges of the world.
 #[derive(Debug, Clone)]
@@ -306,211 +308,9 @@ impl State {
         p > 0.0 && ((self.shared.draw(stream) >> 11) as f64) * (1.0 / (1u64 << 53) as f64) < p
     }
 
-    /// A disk op was cancelled before it completed. A write may still land,
-    /// as the kernel may already have taken it: for sure when
-    /// `land_cancelled_at` chose it, else with the disk's probability.
-    pub(super) fn cancel_disk_op(&mut self, gate: Gate) {
-        let p = self.disk_mut().faults.cancelled_write_lands;
-        let result = match gate.landing {
-            Some(landing) if gate.land || self.chance(Stream::Disk, p) => {
-                let now = self.now;
-                self.fs()
-                    .write_at(&landing.file, landing.offset, &landing.data, now)
-                    .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
-            }
-            _ => Err(libc::ECANCELED),
-        };
-        self.disk_mut().finish(gate.entry, result);
-    }
-
-    /// The extra latency of a disk op, when the disk is slow.
-    pub(super) fn slow_disk(&mut self) -> Duration {
-        let (p, max) = {
-            let faults = &self.disk_mut().faults;
-            (faults.slow, faults.slow_latency)
-        };
-        if self.chance(Stream::Disk, p) {
-            self.draw(Stream::Disk, (Duration::ZERO, max))
-        } else {
-            Duration::ZERO
-        }
-    }
-
     pub(super) fn net_delay(&mut self) -> Duration {
         let latency = self.config.net_latency;
         self.draw(Stream::Net, latency)
-    }
-
-    /// The disk of the machine ops run on.
-    pub(crate) fn disk_mut(&mut self) -> &mut Disk {
-        self.disks.entry(self.host).or_insert_with(Disk::new)
-    }
-
-    pub(crate) fn fs(&mut self) -> &mut Fs {
-        &mut self.disk_mut().fs
-    }
-
-    /// Lose power on the disk: unsynced state is lost or torn, from the seed.
-    pub(crate) fn power_loss(&mut self) {
-        let shared = self.shared.clone();
-        self.fs().power_loss(|| shared.draw(Stream::Disk));
-    }
-
-    /// A power loss from `crash_at`: the disk fails every op until restart.
-    pub(super) fn crash(&mut self) {
-        self.power_loss();
-        self.disk_mut().crashed = true;
-    }
-
-    /// Bring the disk back after a crash, or onto a new image: every open
-    /// file of it is gone, and it serves ops again.
-    pub(crate) fn restart(&mut self, image: Option<&fs::DiskImage>) {
-        let host = self.host;
-        let files: Vec<_> = self
-            .objects
-            .iter()
-            .filter(|(h, o)| {
-                matches!(o, Object::File(_)) && self.owners.get(h).map(|o| o.host) == Some(host)
-            })
-            .map(|(h, _)| *h)
-            .collect();
-        for h in files {
-            self.remove_object(h);
-        }
-        let disk = self.disk_mut();
-        disk.crashed = false;
-        disk.gates.clear();
-        if let Some(image) = image {
-            disk.fs.boot(image);
-        }
-    }
-
-    /// Run a disk op: count it, apply the disk's controls and latency, run
-    /// `f` once the latency is over, and trace the result. `f` may return
-    /// `Pending` (after storing the waker) to wait without being counted
-    /// again.
-    pub(super) fn disk_op<T>(
-        &mut self,
-        cx: &OpCx<'_>,
-        desc: OpDesc,
-        f: impl FnOnce(&mut State) -> Poll<io::Result<T>>,
-    ) -> Poll<io::Result<T>>
-    where
-        T: OpSize,
-    {
-        let id = cx.id();
-        let gate = match self.disk_mut().gates.get(&id).cloned() {
-            Some(gate) => gate,
-            None => {
-                if self.disk_mut().crashed {
-                    return Poll::Ready(Err(errno(libc::EIO)));
-                }
-                let now = self.now;
-                let (entry, admit) = self.disk_mut().admit(
-                    desc.kind,
-                    desc.paths,
-                    desc.offset,
-                    desc.len,
-                    desc.advice,
-                    now,
-                );
-                match admit {
-                    Admit::Fail(e) => {
-                        self.disk_mut().finish(entry, Err(e));
-                        return Poll::Ready(Err(errno(e)));
-                    }
-                    Admit::CrashBefore => {
-                        self.crash();
-                        self.disk_mut().finish(entry, Err(libc::EIO));
-                        return Poll::Ready(Err(errno(libc::EIO)));
-                    }
-                    Admit::Run {
-                        extra,
-                        crash_after,
-                        land,
-                    } => {
-                        let latency = self.config.disk_latency;
-                        let slow = self.slow_disk();
-                        let ready_at = now + self.draw(Stream::Disk, latency) + extra + slow;
-                        self.disk_mut().gates.insert(
-                            id,
-                            Gate {
-                                ready_at,
-                                entry,
-                                crash_after,
-                                landing: None,
-                                land,
-                            },
-                        );
-                        self.schedule(ready_at, Event::Wake(cx.waker().clone()));
-                        return Poll::Pending;
-                    }
-                }
-            }
-        };
-        if gate.ready_at > self.now {
-            return Poll::Pending;
-        }
-        self.disk_mut().gates.remove(&id);
-        if self.disk_mut().crashed {
-            self.disk_mut().finish(gate.entry, Err(libc::EIO));
-            return Poll::Ready(Err(errno(libc::EIO)));
-        }
-        let res = match f(self) {
-            Poll::Pending => {
-                // Waiting (for a lock): keep the admission.
-                self.disk_mut().gates.insert(id, gate);
-                return Poll::Pending;
-            }
-            Poll::Ready(res) => res,
-        };
-        let traced = res
-            .as_ref()
-            .map(OpSize::size)
-            .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
-        self.disk_mut().finish(gate.entry, traced);
-        if gate.crash_after {
-            self.crash();
-        }
-        Poll::Ready(res)
-    }
-
-    /// A disk op that completes in the call: counted and traced, without
-    /// latency. `pause_at` does not apply.
-    pub(super) fn disk_op_now<T: OpSize>(
-        &mut self,
-        desc: OpDesc,
-        f: impl FnOnce(&mut State) -> io::Result<T>,
-    ) -> io::Result<T> {
-        if self.disk_mut().crashed {
-            return Err(errno(libc::EIO));
-        }
-        let now = self.now;
-        let (entry, admit) = self.disk_mut().admit(
-            desc.kind,
-            desc.paths,
-            desc.offset,
-            desc.len,
-            desc.advice,
-            now,
-        );
-        let (res, crash_after) = match admit {
-            Admit::Fail(e) => (Err(errno(e)), false),
-            Admit::CrashBefore => {
-                self.crash();
-                (Err(errno(libc::EIO)), false)
-            }
-            Admit::Run { crash_after, .. } => (f(self), crash_after),
-        };
-        let traced = res
-            .as_ref()
-            .map(OpSize::size)
-            .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
-        self.disk_mut().finish(entry, traced);
-        if crash_after {
-            self.crash();
-        }
-        res
     }
 
     pub(super) fn socket_mut(&mut self, h: SimHandle) -> io::Result<&mut Socket> {
@@ -548,59 +348,4 @@ impl State {
 
 pub(crate) fn errno(code: i32) -> io::Error {
     io::Error::from_raw_os_error(code)
-}
-
-/// What an op names, for the disk's controls and trace.
-pub(super) struct OpDesc {
-    pub(super) kind: DiskOp,
-    pub(super) paths: Vec<PathBuf>,
-    pub(super) offset: Option<u64>,
-    pub(super) len: Option<usize>,
-    pub(super) advice: Option<i32>,
-}
-
-impl OpDesc {
-    pub(super) fn new(kind: DiskOp, path: PathBuf) -> Self {
-        Self {
-            kind,
-            paths: vec![path],
-            offset: None,
-            len: None,
-            advice: None,
-        }
-    }
-
-    pub(super) fn and(mut self, path: PathBuf) -> Self {
-        self.paths.push(path);
-        self
-    }
-
-    pub(super) fn range(mut self, offset: u64, len: usize) -> Self {
-        self.offset = Some(offset);
-        self.len = Some(len);
-        self
-    }
-}
-
-/// The byte count an op result shows in the trace.
-pub(super) trait OpSize {
-    fn size(&self) -> usize {
-        0
-    }
-}
-
-impl OpSize for usize {
-    fn size(&self) -> usize {
-        *self
-    }
-}
-
-impl OpSize for () {}
-impl OpSize for SimHandle {}
-impl OpSize for Stat {}
-
-impl OpSize for Vec<SimDirEntry> {
-    fn size(&self) -> usize {
-        self.len()
-    }
 }

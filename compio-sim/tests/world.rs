@@ -257,10 +257,11 @@ fn a_writer_blocked_on_full_buffers_fails_when_the_peer_closes() {
                 compio::runtime::spawn(async move { client.write_all(vec![0u8; 1 << 20]).await.0 });
             compio::time::sleep(Duration::from_millis(100)).await;
             assert!(!writer.is_finished(), "nobody reads, so the write waits");
-            // Closing with unread data resets the connection.
+            // Closing with unread data resets the connection, and the reset
+            // is what the blocked write reports.
             drop(server);
             let err = writer.await.unwrap().unwrap_err();
-            assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+            assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset);
         })
         .unwrap();
 }

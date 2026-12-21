@@ -1,8 +1,10 @@
 //! Power loss and the other disk faults: latent errors, failed syncs and the space files use.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::{Change, Dirty, Fs, Inode, Kind, OpenFile, apply};
+use super::namespace::tree_of;
+use super::{Change, Dirty, Fs, Inode, Kind, OpenFile};
 
 impl Fs {
     /// Lose power. `draw` is the seeded random stream.
@@ -32,14 +34,12 @@ impl Fs {
             inode.wake_lock_waiters();
         }
         for change in &kept {
-            apply(&mut self.durable, &change.op);
+            change.op.apply(&mut self.durable);
         }
         // A name whose directory did not reach the disk is lost with it.
-        self.durable = self
-            .reachable(&self.durable)
-            .map(|(path, ino)| (path.clone(), *ino))
-            .collect();
-        self.entries = self.durable.clone();
+        self.entries = self.durable_paths();
+        self.durable = tree_of(&self.entries);
+        self.collect();
     }
 
     /// Give `len` bytes of `file` from `offset` a latent error: reads that
@@ -63,12 +63,14 @@ impl Fs {
         }
     }
 
-    /// The bytes all regular files hold.
+    /// The bytes the regular files hold that have a name or an open handle.
+    /// An unlinked file still waiting for its directory sync takes no space.
     pub(crate) fn used(&self) -> u64 {
+        let named: BTreeSet<u64> = self.entries.values().copied().collect();
         self.inodes
-            .values()
-            .filter(|i| i.kind == Kind::File)
-            .map(|i| i.data.len() as u64)
+            .iter()
+            .filter(|(ino, i)| i.kind == Kind::File && (i.opens > 0 || named.contains(ino)))
+            .map(|(_, i)| i.data.len() as u64)
             .sum()
     }
 

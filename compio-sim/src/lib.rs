@@ -34,6 +34,14 @@
 //! `rand`, `getrandom`, TLS libraries) is seeded from the simulation. Calls
 //! that go around compio to the real machine are reported; see [`escape`].
 //!
+//! With `--cfg compio_sim`, a closure given to
+//! `compio::runtime::spawn_blocking` runs inline on the simulation thread,
+//! not on a pool of threads. No other task runs and virtual time does not
+//! move until it returns, so it must not wait on anything the simulation
+//! produces: a channel another task sends on, a socket's peer or a timer.
+//! Such a wait hangs the run, and the deadlock check does not see it. Keep
+//! work that needs other tasks in async code.
+//!
 //! # Hash maps and determinism
 //!
 //! `std`'s `HashMap` and `HashSet` hash with `RandomState`, whose keys come

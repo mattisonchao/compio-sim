@@ -7,7 +7,7 @@
 //! `listen` and `connect` on such an fd go to the world, with the same
 //! address rules as compio's ops. A socket can then be set up through libc
 //! (`SO_REUSEPORT`, `IPV6_V6ONLY`, a reuseport program; see
-//! [`fds`](super::fds)) and handed to compio with `from_std`.
+//! [`fds`]) and handed to compio with `from_std`.
 //!
 //! Any other kind of socket (`AF_NETLINK`, `SOCK_RAW`, ...) would reach the
 //! kernel, and is an escape as before. So are `bind` and `connect` on a real

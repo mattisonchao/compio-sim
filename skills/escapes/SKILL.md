@@ -35,7 +35,7 @@ compio-sim: `open` ("/etc/hosts") reached the real machine from inside the simul
              at ./src/config.rs:40:5
 ```
 
-Fix it by using compio's API (`compio::fs`, `compio::net`, `compio::runtime::spawn_blocking`), which the simulation serves. If the call is really wanted, allow it or only warn:
+Fix it by using compio's API (`compio::fs`, `compio::net`, `compio::runtime::spawn_blocking`), which the simulation serves. Under `--cfg compio_sim` a `spawn_blocking` closure runs inline on the simulation thread, so it must not wait on other tasks, sockets or timers: the run would hang. If the call is really wanted, allow it or only warn:
 
 ```rust
 let mut builder = compio_sim::Builder::new();

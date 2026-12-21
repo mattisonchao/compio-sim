@@ -3,6 +3,89 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.1
+
+### Fixed
+
+- Several operations waiting on one socket (accepts, reads, writes,
+  receives) all complete; the earlier one no longer hangs (#38).
+- libc `read`, `write`, `send` and `recv` on a socket with `O_NONBLOCK`
+  fail with `EAGAIN` instead of reporting an escape (#39).
+- `listen` on a connected socket fails with `EINVAL` and leaves the
+  connection alone (#40).
+- The first read or write after a reset of an established connection fails
+  with `ECONNRESET`; later writes fail with `EPIPE` (#41).
+- Unix sockets bind and connect to abstract names (#42).
+- A UDP socket bound to a wildcard address reports the route's source
+  address once connected (#43).
+- A cross-directory rename no longer lets a later change to the same name
+  become durable first, so a reused name stays put and an unlinked file
+  does not come back (#44).
+- A change under a directory that is later renamed becomes durable when the
+  renamed directory is synced (#45).
+- With `RenameOrdering::Lenient`, a rename made durable by a directory sync
+  keeps the whole file across a power loss (#46).
+- Deleted files free their inodes and space; an unlinked, closed file no
+  longer counts against the disk's capacity (#47).
+- Renaming a file onto another hard link of itself does nothing, as on
+  Linux (#48).
+- `Disk::restart()` closes its open files and releases their locks (#49).
+- Truncating a file clears latent read errors past the new end (#50).
+- `fdatasync` makes a shrink durable, as on Linux (#57).
+- `dup2`/`dup3` onto a simulated socket's last fd frees its address with
+  compio-dst 0.19.2-dst.4, whose driver no longer maps a reused fd number
+  to the replaced socket.
+- `just sim-test` and `just sim-replay` build with `--cfg compio_sim` on
+  Linux. The CI seed sweep, `release-check` and the nightly sweep ran none
+  of the simulated-I/O tests before (#62).
+- Docs: under `--cfg compio_sim`, a `spawn_blocking` closure runs inline on
+  the simulation thread and must not wait on anything the simulation
+  produces (#60).
+- A panic in a task nobody awaits now fails the run: a task that was
+  detached, or whose `JoinHandle` was dropped unread, in a process or in the
+  test body. Its panic used to be printed and then lost, so the seed passed.
+  A panic the program awaits and handles still does not fail the run (#52).
+- A panic in a process's main task is no longer lost when the same poll
+  woke the test body and the body then finished (#51).
+- A `TestSpec` with no workloads now runs its start phase, and so its fault
+  workloads, for the whole duration. The phase used to end as soon as it
+  began, and no fault ever fired (#53).
+- A spec function or `Config::configure` closure that makes a `HashMap` no
+  longer fails every seed with `Error::StaleHashKeys`. The runner now makes
+  each seed's hash-map keys from the seed before the test configures its
+  builder (#54).
+- `linearizability::check_kv` no longer reports a violation when a failed
+  compare-and-set is explained by a write whose outcome is unknown (#55).
+- `#[compio_sim::test]` no longer hides a helper named `spec` or `body` in
+  the test's module. A spec test that called its own `spec()` used to recurse
+  until its stack overflowed (#56).
+- Docs: clock skews from `ClockSkew` stay through quiescence into the check
+  phase; the fault workloads' module doc said every fault is undone.
+
+### Changed
+
+- Dependencies: compio-sim takes `compio-dst` =0.19.2-dst.4, whose executor
+  reports panics that nobody reads (#52).
+- Seeds of a `TestSpec` with no workloads replay differently, as their start
+  phase now lasts its duration (#53).
+- Seeds that lose power after unlinking files draw differently, as a power
+  loss draws a fate only for inodes still in use (#47). Seeds that hit the
+  fixed directory-sync and lenient-rename paths keep different durable
+  outcomes (#44, #46).
+- Seeds that rebind a NAT in front of a connected, wildcard-bound UDP client
+  draw differently (#43).
+
+### Tests
+
+- Repros for each fix: conformance pins in `socket_waiters.rs` and
+  `fs_links.rs`, which pass on Linux with io_uring and polling, and sim tests
+  in `disk_namespace.rs`, `reported_failures.rs` and `attribute_helpers.rs`.
+- Pins changed to Linux's behaviour: `tests/disk.rs`
+  `sync_data_makes_a_shrink_durable_and_keeps_metadata_pending` (#57) and
+  `tests/world.rs`
+  `a_writer_blocked_on_full_buffers_fails_when_the_peer_closes`, which now
+  expects `ECONNRESET` (#41).
+
 ## 0.4.0
 
 ### Added

@@ -14,7 +14,7 @@
 
 use libc::c_int;
 
-use crate::interpose::fds::{forget, may_be_placeholder, simulated_socket};
+use crate::interpose::fds::{forget, may_be_placeholder, release_on_close, simulated_socket};
 use crate::interpose::real;
 
 /// Records `new`, which libc just made as a duplicate of `fd`, as another
@@ -44,22 +44,26 @@ pub unsafe extern "C" fn dup(fd: c_int) -> c_int {
 /// numbered `new`. A simulated socket that `new` named is closed first, as
 /// the interposed `close` closes it.
 fn dup_onto(fd: c_int, new: c_int, call: impl FnOnce() -> c_int) -> c_int {
-    // Decided before the call: afterwards `new` names `fd`'s pipe.
+    // Decided before the call: afterwards `new` names `fd`'s pipe, and the
+    // driver no longer takes it for the socket it replaced.
     let replaced = new != fd && may_be_placeholder(new);
+    // The socket `new` named loses its address unless another fd still
+    // refers to it.
+    let last_fd_of = if replaced {
+        simulated_socket(new, |_, h| {
+            Ok((h, compio::driver::sim::has_other_fds(new)?))
+        })
+        .and_then(Result::ok)
+        .and_then(|(h, others)| (!others).then_some(h))
+    } else {
+        None
+    };
     let result = call();
     if result < 0 {
         return result;
     }
-    if replaced {
-        // Until the driver hears of the duplicate, `new` still stands for the
-        // socket it replaced, whose address goes now unless another fd still
-        // refers to it.
-        let _ = simulated_socket(new, |world, h| {
-            if !compio::driver::sim::has_other_fds(new)? {
-                world.release_on_close(h);
-            }
-            Ok(())
-        });
+    if let Some(handle) = last_fd_of {
+        release_on_close(handle);
     }
     forget(new);
     duplicated(fd, result);

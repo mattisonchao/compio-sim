@@ -123,6 +123,7 @@ impl Config {
         // Catch the panic to report the seed that failed, then re-raise it.
         #[allow(clippy::disallowed_methods, reason = "reports the failing seed")]
         let outcome = catch_unwind(AssertUnwindSafe(|| {
+            seed_hash_keys(seed);
             let mut builder = Builder::new();
             builder.seed(seed);
             if let Some(defaults) = &self.configure {
@@ -327,6 +328,7 @@ fn run_seed_here<T: Test + ?Sized>(
     // Catch the panic to report the seed that failed, then re-raise it.
     #[allow(clippy::disallowed_methods, reason = "reports the failing seed")]
     let outcome = catch_unwind(AssertUnwindSafe(|| {
+        seed_hash_keys(seed);
         let mut builder = Builder::new();
         builder.seed(seed);
         test.configure(&mut builder);
@@ -357,4 +359,14 @@ fn run_seed_here<T: Test + ?Sized>(
             resume_unwind(payload)
         }
     }
+}
+
+/// Makes this fresh thread's hash-map keys from `seed` before any code of
+/// the test runs, so that a hash map made while the test configures its
+/// builder (in a spec function, say) does not take the keys from the OS.
+fn seed_hash_keys(seed: u64) {
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    crate::interpose::entropy::make_hash_keys(seed);
+    #[cfg(not(all(compio_sim, target_os = "linux")))]
+    let _ = seed;
 }

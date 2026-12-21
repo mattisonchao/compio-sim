@@ -186,7 +186,7 @@ pub fn __always(cond: bool, name: &str) {
 ///
 /// It never fails a run. Over a sweep the runner adds up the counts per
 /// `name`; with `COMPIO_SIM_COVERAGE=1` the sweep fails if a `name` was
-/// reached but never true, and prints the [`Report`](crate::coverage::Report).
+/// reached but never true, and prints the [`Report`].
 /// Outside a simulation it does nothing.
 #[macro_export]
 macro_rules! sometimes {

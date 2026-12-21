@@ -11,7 +11,10 @@ use crate::workload::{Workload, WorkloadCx, WorkloadResult};
 ///
 /// Every interval it sets the skew of a random machine of the cluster to a
 /// value drawn up to the maximum either way. Monotonic time is not skewed.
-/// The skews stay after the start phase.
+/// The skews stay after the start phase: quiescence does not reset them, so
+/// the check phase runs on skewed wall clocks too. A check that needs true
+/// time can set each machine's skew back to zero first with
+/// [`set_clock_skew`](crate::time::set_clock_skew).
 #[derive(Debug, Clone)]
 pub struct ClockSkew {
     interval: (Duration, Duration),

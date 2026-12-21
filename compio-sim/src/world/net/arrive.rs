@@ -26,9 +26,7 @@ pub(super) fn read_by_peer(st: &mut State, sender: Option<SimHandle>, n: usize) 
 }
 
 pub(super) fn wake_writer(s: &mut Stream) {
-    if let Some(w) = s.writer.take() {
-        w.wake();
-    }
+    s.writers.wake_all();
 }
 
 pub(super) fn stream_mut(st: &mut State, h: SimHandle) -> Option<&mut Stream> {
@@ -57,7 +55,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 .copied()
                 .or_else(|| match &to {
                     Addr::Inet(_) => st.net.lookup(Kind::Stream, to_host, &to),
-                    Addr::Unix(_) => None,
+                    Addr::Unix(_) | Addr::Abstract(_) => None,
                 });
             // A `SO_REUSEPORT` group spreads connections over its listening
             // sockets: by its program, run on the SYN's (empty) payload, or
@@ -90,7 +88,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 Some(l) => {
                     let local = match (&to, st.socket(l).ok().and_then(|s| s.local.clone())) {
                         (Addr::Inet(dialed), _) => Addr::Inet(*dialed),
-                        (Addr::Unix(_), local) => local.unwrap_or(Addr::Unix(None)),
+                        (Addr::Unix(_) | Addr::Abstract(_), local) => {
+                            local.unwrap_or(Addr::Unix(None))
+                        }
                     };
                     let server = Socket {
                         host: to_host,
@@ -114,21 +114,19 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     st.inherit_owner(conn, l);
                     arm_keepalive(st, conn);
                     if let Ok(Socket {
-                        state: SocketState::Listening { queue, waker, .. },
+                        state: SocketState::Listening { queue, accepts },
                         ..
                     }) = st.socket_mut(l)
                     {
                         queue.push_back((conn, from));
-                        if let Some(w) = waker.take() {
-                            w.wake();
-                        }
+                        accepts.wake_all();
                     }
                     Ok(conn)
                 }
                 None => Err(errno(libc::ECONNREFUSED)),
             };
             let server = result.as_ref().ok().copied();
-            let unix = matches!(to, Addr::Unix(_));
+            let unix = to.is_unix();
             let at = transmit_from(
                 st,
                 to_host,
@@ -207,9 +205,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     let len = data.len();
                     s.counters.received(len);
                     s.inbox.extend(data);
-                    if let Some(w) = s.reader.take() {
-                        w.wake();
-                    }
+                    s.readers.wake_all();
                     // The receiver hears its peer, and its ACK tells the sender
                     // it is alive.
                     heard(st, to);
@@ -239,9 +235,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             if let Some(s) = stream_mut(st, to) {
                 s.eof = true;
                 s.peer_closed |= closed;
-                if let Some(w) = s.reader.take() {
-                    w.wake();
-                }
+                s.readers.wake_all();
             } else {
                 peer_fin_after_close(st, to);
             }
@@ -253,9 +247,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             if let Some(s) = stream_mut(st, to) {
                 s.reset = true;
                 s.peer_closed = true;
-                if let Some(w) = s.reader.take() {
-                    w.wake();
-                }
+                s.readers.wake_all();
                 wake_writer(s);
             } else {
                 abort_after_close(st, to, Late::Reset);
@@ -286,7 +278,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         (to_host, to)
                     }
                 }
-                Addr::Unix(_) => (to_host, to),
+                Addr::Unix(_) | Addr::Abstract(_) => (to_host, to),
             };
             let Some(receiver) = st.net.lookup(Kind::Dgram, to_host, &to) else {
                 // Port unreachable: only a connected sender hears about it.
@@ -298,9 +290,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     && *peer == to
                 {
                     d.error = Some(libc::ECONNREFUSED);
-                    if let Some(w) = d.reader.take() {
-                        w.wake();
-                    }
+                    d.readers.wake_all();
                 }
                 return;
             };
@@ -328,9 +318,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     to,
                     tos,
                 });
-                if let Some(w) = d.reader.take() {
-                    w.wake();
-                }
+                d.readers.wake_all();
             }
         }
     }

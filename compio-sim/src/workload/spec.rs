@@ -260,7 +260,9 @@ impl TestSpec {
         self
     }
 
-    /// Sets how long the start phase lasts at most. 30 s by default.
+    /// Sets how long the start phase lasts at most. 30 s by default. The
+    /// phase ends early once every workload's `start` has returned; with no
+    /// workloads, it lasts the whole duration, so the faults run for it.
     #[must_use]
     pub fn duration(mut self, duration: Duration) -> Self {
         self.duration = duration;

@@ -60,10 +60,12 @@ fn configs(transport: Option<TransportConfig>, alpn: &[&str]) -> (ServerConfig, 
     (server, client)
 }
 
-/// aws-lc probes the OS random source once per process, on first use. Do it
-/// outside any simulation, so that no run depends on which test came first,
-/// and on a thread of its own: aws-lc also seeds a generator per thread, and
-/// the test's thread must seed its own from the simulation.
+/// Makes one key outside any simulation, on a thread of its own, so that
+/// whatever the crypto library sets up once per process on first use does
+/// not happen inside whichever test runs first. The certificates come from
+/// rcgen's ring backend, which draws every random value from `getrandom`,
+/// so the simulation seeds them. (aws-lc on x86_64 also mixes in the CPU's
+/// RDRAND, which no simulation can seed.)
 fn warm_up() {
     static WARM_UP: Once = Once::new();
     WARM_UP.call_once(|| {

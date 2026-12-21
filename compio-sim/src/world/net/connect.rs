@@ -8,8 +8,9 @@ use std::task::{Poll, Waker};
 use compio::driver::sim::{OpCx, OpId, SimHandle};
 use socket2::SockAddr;
 
-use super::bind::autobind;
+use super::bind::{autobind, bind_to_route};
 use super::packet::transmit;
+use super::waiters::{self, Waiters};
 use super::{Addr, Kind, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
 use crate::world::{Event, Object, State, errno};
@@ -19,8 +20,13 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
     if socket.kind != Kind::Stream {
         return Err(errno(libc::EOPNOTSUPP));
     }
-    if matches!(socket.state, SocketState::Listening { .. }) {
-        return Ok(());
+    match socket.state {
+        SocketState::Listening { .. } => return Ok(()),
+        // Only a socket that is neither connected nor connecting may listen.
+        SocketState::Connecting { .. } | SocketState::Stream(_) => {
+            return Err(errno(libc::EINVAL));
+        }
+        SocketState::Idle | SocketState::Dgram(_) => {}
     }
     autobind(st, h, None)?;
     let socket = st.socket_mut(h)?;
@@ -28,8 +34,7 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
     let host = socket.host;
     socket.state = SocketState::Listening {
         queue: VecDeque::new(),
-        waker: None,
-        accept: None,
+        accepts: Waiters::default(),
     };
     if !st.net.is_member(h) {
         st.net.listeners.insert((host, local), h);
@@ -43,23 +48,17 @@ pub(crate) fn accept(
     h: SimHandle,
 ) -> Poll<io::Result<(SimHandle, SockAddr)>> {
     let socket = st.socket_mut(h)?;
-    let SocketState::Listening {
-        queue,
-        waker,
-        accept,
-    } = &mut socket.state
-    else {
+    let SocketState::Listening { queue, accepts } = &mut socket.state else {
         return Poll::Ready(Err(errno(libc::EINVAL)));
     };
     match queue.pop_front() {
         Some((conn, from)) => {
-            *accept = None;
+            accepts.remove(cx.id());
             let name = st.socket(h)?.name(&from);
             Poll::Ready(Ok((conn, name)))
         }
         None => {
-            *waker = Some(cx.waker().clone());
-            *accept = Some(cx.id());
+            accepts.wait(cx);
             Poll::Pending
         }
     }
@@ -77,6 +76,7 @@ pub(crate) fn connect(
         SocketState::Dgram(_) => {
             // A datagram connect only sets the default peer.
             autobind(st, h, Some(&dest))?;
+            bind_to_route(st, h, &dest)?;
             st.socket_mut(h)?.peer = Some(dest);
             Poll::Ready(Ok(()))
         }
@@ -100,12 +100,14 @@ pub(crate) fn connect(
         SocketState::Listening { .. } => Poll::Ready(Err(errno(libc::EINVAL))),
         SocketState::Idle => {
             if socket.is_unix() {
-                let Addr::Unix(Some(path)) = &dest else {
-                    return Poll::Ready(Err(errno(libc::EINVAL)));
-                };
-                // Missing path: ENOENT now, as the kernel resolves it at once.
-                if !st.fs().exists(path) {
-                    return Poll::Ready(Err(errno(libc::ENOENT)));
+                match &dest {
+                    // Missing path: ENOENT now, as the kernel resolves it at once.
+                    Addr::Unix(Some(path)) if !st.fs().exists(path) => {
+                        return Poll::Ready(Err(errno(libc::ENOENT)));
+                    }
+                    // An abstract name nobody listens on is refused on arrival.
+                    Addr::Unix(Some(_)) | Addr::Abstract(_) => {}
+                    _ => return Poll::Ready(Err(errno(libc::EINVAL))),
                 }
             }
             autobind(st, h, Some(&dest))?;
@@ -190,7 +192,9 @@ pub(crate) fn cancel(st: &mut State, op: OpId) {
         };
         clear_connect_timeout(st, h);
     }
-    cancel_accept(st, op);
+    if let Some(listener) = waiters::cancelled(st, op) {
+        cancel_accept(st, listener);
+    }
 }
 
 /// A cancelled accept may still take a connection, as on io_uring when one
@@ -199,26 +203,14 @@ pub(crate) fn cancel(st: &mut State, op: OpId) {
 /// [`Builder::cancelled_accept_lands`](crate::Builder::cancelled_accept_lands),
 /// the head of the queue is taken and closed. Draws only when the queue
 /// holds a connection and the fault is on.
-fn cancel_accept(st: &mut State, op: OpId) {
-    let listener = st.objects.iter_mut().find_map(|(h, o)| match o {
-        Object::Socket(Socket {
-            state:
-                SocketState::Listening {
-                    queue,
-                    waker,
-                    accept,
-                },
+fn cancel_accept(st: &mut State, h: SimHandle) {
+    let queued = matches!(
+        st.socket(h),
+        Ok(Socket {
+            state: SocketState::Listening { queue, .. },
             ..
-        }) if *accept == Some(op) => {
-            *accept = None;
-            *waker = None;
-            Some((*h, !queue.is_empty()))
-        }
-        _ => None,
-    });
-    let Some((h, queued)) = listener else {
-        return;
-    };
+        }) if !queue.is_empty()
+    );
     let p = st
         .net
         .faults

@@ -34,13 +34,16 @@
 //! [`Process::stop_core`] ends one core while the others keep running.
 //!
 //! A panic in a process fails the whole simulation, like a panic of the
-//! future given to [`Sim::block_on`](crate::Sim::block_on).
+//! future given to [`Sim::block_on`](crate::Sim::block_on). So does a panic
+//! in any task, of a process or of the test body, whose result nobody reads:
+//! a detached task, or one whose `JoinHandle` is dropped unread. A panic the
+//! program reads by awaiting the `JoinHandle` is the program's to handle.
 //!
 //! The functions panic when called outside a simulation.
 
 use std::any::Any;
 
-use compio::runtime::{JoinError, Runtime, RuntimeBuilder, TaskTag};
+use compio::runtime::{PanicHandler, Runtime, RuntimeBuilder, TaskTag};
 
 use crate::cluster::{self, Main};
 use crate::context::{self, Shared};
@@ -105,8 +108,10 @@ impl Process {
     ///
     /// Every task of the process on that core is dropped before any other
     /// task runs, including the calling task if it runs there; whoever awaits
-    /// one of them gets [`JoinError::Cancelled`]. With `--cfg compio_sim`, the
-    /// sockets the core holds close as if their process had died, so peers
+    /// one of them gets
+    /// [`JoinError::Cancelled`](compio::runtime::JoinError::Cancelled). With
+    /// `--cfg compio_sim`, the sockets the core holds close as if their
+    /// process had died, so peers
     /// see EOF or a reset: those it opened or accepted, and those handed over
     /// to it and used there. Its listeners leave their `SO_REUSEPORT` groups,
     /// whose new connections go to the other cores. Its
@@ -206,7 +211,7 @@ impl Process {
 ///
 /// The tasks are dropped before any other task runs, including the calling
 /// task if it belongs to `process`. Whoever awaits one of them gets
-/// [`JoinError::Cancelled`].
+/// [`JoinError::Cancelled`](compio::runtime::JoinError::Cancelled).
 pub fn kill(process: Process) {
     let killed = context::with(|shared| {
         let mut cluster = shared.cluster.borrow_mut();
@@ -295,16 +300,22 @@ pub(crate) fn boot(process: Process) {
 }
 
 fn boot_on(rt: &Runtime, tag: TaskTag, main: Main) {
-    let task = rt.with_tag(tag, || compio::runtime::spawn(main()));
-    // The watcher belongs to no process, so that it outlives a crash.
-    rt.with_tag(TaskTag::NONE, || {
-        compio::runtime::spawn(async move {
-            if let Err(JoinError::Panicked(payload)) = task.await {
-                context::with(|shared| shared.fail(payload));
-            }
-        })
+    // Nobody awaits `main`: a panic in it reaches the simulation through the
+    // runtime's unread-panic handler, in the tick it happens in.
+    rt.with_tag(tag, || compio::runtime::spawn(main())).detach();
+}
+
+/// The handler every runtime of a simulation gets for the panic of a task
+/// whose result nobody reads: a detached task, or one whose `JoinHandle` was
+/// dropped unread. The panic fails the simulation.
+pub(crate) fn unread_panic_handler() -> PanicHandler {
+    PanicHandler::new(|_task, payload| {
+        // This runs inside a tick or a `JoinHandle`'s drop, where a panic
+        // would abort the process: only record the panic, never panic.
+        if let Some(shared) = context::current() {
+            shared.fail(payload);
+        }
     })
-    .detach();
 }
 
 /// The runtimes of the cores of `process`, built at its first boot.
@@ -323,7 +334,10 @@ fn runtimes_of(shared: &Shared, process: Process) -> Vec<Runtime> {
             let mut builder = RuntimeBuilder::new();
             // One poll per tick, so that the run loop can interleave cores
             // and processes at every await.
-            builder.clock(shared.clock.clone()).event_interval(1);
+            builder
+                .clock(shared.clock.clone())
+                .event_interval(1)
+                .on_unobserved_panic(unread_panic_handler());
             let runtime = traced.then_some(Some((process, core)));
             if let Some(factory) = shared.scheduling.factory(runtime) {
                 builder.scheduler(factory);

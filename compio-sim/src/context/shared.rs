@@ -90,7 +90,7 @@ impl Shared {
             clock,
             streams: RefCell::new(Stream::ALL.map(|s| Rng::new(seed ^ s.salt()))),
             entropy: RefCell::new(Rng::new(seed ^ ENTROPY_STREAM)),
-            setup_entropy: RefCell::new(Rng::new(seed ^ SETUP_ENTROPY_STREAM)),
+            setup_entropy: RefCell::new(setup_entropy(seed)),
             in_setup: Cell::new(false),
             trace: RefCell::new(Trace::default()),
             wall_epoch: Cell::new(DEFAULT_WALL_EPOCH),
@@ -429,6 +429,11 @@ pub(crate) const DEFAULT_WALL_EPOCH: Duration = Duration::from_secs(1_735_689_60
 const ENTROPY_STREAM: u64 = 0x656e_7472_6f70_7931;
 /// A salt for the entropy handed out while a simulation is built.
 const SETUP_ENTROPY_STREAM: u64 = 0x7365_7475_705f_6531;
+
+/// The entropy a simulation of `seed` hands out while it is built.
+pub(crate) fn setup_entropy(seed: u64) -> Rng {
+    Rng::new(seed ^ SETUP_ENTROPY_STREAM)
+}
 
 /// Restores the root runtime from before [`Shared::root_guard`].
 pub(crate) struct RootGuard<'a> {

@@ -11,8 +11,10 @@
 //! connection resets, and datagram loss, duplication and reordering.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::OsStr;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::task::Waker;
 use std::time::Duration;
@@ -33,6 +35,9 @@ mod packet;
 mod socket;
 mod table;
 mod transfer;
+mod waiters;
+
+use self::waiters::Waiters;
 
 pub(crate) use self::arrive::arrive;
 pub(crate) use self::bind::bind;
@@ -56,6 +61,9 @@ pub(crate) enum Addr {
     Inet(SocketAddr),
     /// A Unix socket path; `None` is an unnamed socket.
     Unix(Option<PathBuf>),
+    /// A Unix socket name in Linux's abstract namespace, without its
+    /// leading NUL byte: no file system entry, one namespace per machine.
+    Abstract(Vec<u8>),
 }
 
 impl Addr {
@@ -66,7 +74,10 @@ impl Addr {
         if let Some(a) = addr.as_socket() {
             Ok(Self::Inet(unmapped(a)))
         } else if addr.is_unix() {
-            Ok(Self::Unix(addr.as_pathname().map(PathBuf::from)))
+            match addr.as_abstract_namespace() {
+                Some(name) => Ok(Self::Abstract(name.to_vec())),
+                None => Ok(Self::Unix(addr.as_pathname().map(PathBuf::from))),
+            }
         } else {
             Err(errno(libc::EAFNOSUPPORT))
         }
@@ -77,6 +88,19 @@ impl Addr {
             Self::Inet(a) => SockAddr::from(*a),
             Self::Unix(Some(p)) => SockAddr::unix(p).expect("valid unix path"),
             Self::Unix(None) => unnamed_unix(),
+            Self::Abstract(name) => {
+                let mut path = vec![0];
+                path.extend_from_slice(name);
+                SockAddr::unix(OsStr::from_bytes(&path)).expect("valid abstract name")
+            }
+        }
+    }
+
+    /// Whether this is a Unix address, named or not.
+    fn is_unix(&self) -> bool {
+        match self {
+            Self::Unix(_) | Self::Abstract(_) => true,
+            Self::Inet(_) => false,
         }
     }
 }
@@ -131,10 +155,8 @@ enum SocketState {
     Idle,
     Listening {
         queue: VecDeque<(SimHandle, Addr)>,
-        waker: Option<Waker>,
-        // The accept op waiting on the queue, if any, so that its cancel can
-        // find it.
-        accept: Option<OpId>,
+        // The accept ops waiting on the queue.
+        accepts: Waiters,
     },
     Connecting {
         op: OpId,
@@ -149,7 +171,7 @@ enum SocketState {
 struct Stream {
     peer: Option<SimHandle>,
     inbox: VecDeque<u8>,
-    reader: Option<Waker>,
+    readers: Waiters,
     // The peer sent FIN: reads return 0 once the inbox is empty.
     eof: bool,
     // The peer closed its socket (not just its write half).
@@ -166,7 +188,7 @@ struct Stream {
     // inbox. They fill this socket's send buffer and the peer's receive
     // buffer; a write waits while both are full.
     unread: usize,
-    writer: Option<Waker>,
+    writers: Waiters,
     // When the last packet towards the peer arrives, so that bytes stay in
     // order.
     last_arrival: Duration,
@@ -214,7 +236,7 @@ struct Received {
 #[derive(Default)]
 struct Dgram {
     inbox: VecDeque<Received>,
-    reader: Option<Waker>,
+    readers: Waiters,
     error: Option<i32>,
     last_arrival: Duration,
 }

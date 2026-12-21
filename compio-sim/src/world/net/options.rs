@@ -222,9 +222,7 @@ pub(crate) fn keepalive_due(st: &mut State, h: SimHandle) {
         s.reset = true;
         s.timed_out = true;
         s.peer_closed = true;
-        if let Some(w) = s.reader.take() {
-            w.wake();
-        }
+        s.readers.wake_all();
         wake_writer(s);
         return;
     }

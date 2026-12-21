@@ -30,6 +30,9 @@ pub(crate) fn expand(input: ItemFn) -> syn::Result<proc_macro2::TokenStream> {
         ));
     }
 
+    // The inner function holding the test's body takes a name no test
+    // uses, so it does not hide a helper of the test's module: hygiene
+    // does not reach items.
     let name = &sig.ident;
     let output = &sig.output;
     if sig.asyncness.is_none() {
@@ -37,8 +40,8 @@ pub(crate) fn expand(input: ItemFn) -> syn::Result<proc_macro2::TokenStream> {
             #[::core::prelude::v1::test]
             #(#attrs)*
             #vis fn #name() {
-                fn spec() #output #block
-                ::compio_sim::runner::run_spec(::core::stringify!(#name), spec);
+                fn compio_sim_test_spec() #output #block
+                ::compio_sim::runner::run_spec(::core::stringify!(#name), compio_sim_test_spec);
             }
         });
     }
@@ -46,8 +49,8 @@ pub(crate) fn expand(input: ItemFn) -> syn::Result<proc_macro2::TokenStream> {
         #[::core::prelude::v1::test]
         #(#attrs)*
         #vis fn #name() {
-            async fn body() #output #block
-            ::compio_sim::runner::run(::core::stringify!(#name), body);
+            async fn compio_sim_test_body() #output #block
+            ::compio_sim::runner::run(::core::stringify!(#name), compio_sim_test_body);
         }
     })
 }

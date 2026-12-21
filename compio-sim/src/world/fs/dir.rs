@@ -92,7 +92,8 @@ impl Fs {
         let new = self.resolve(&absolute(new_base, cpath(new)), false)?;
         let ino = self.lookup(&old).ok_or_else(|| errno(libc::ENOENT))?;
         self.check_parent(&new)?;
-        if old == new {
+        // Two names of one file: rename(2) does nothing and keeps both.
+        if old == new || self.lookup(&new) == Some(ino) {
             return Ok(());
         }
         let is_dir = self.inodes[&ino].kind == Kind::Dir;

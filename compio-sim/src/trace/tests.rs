@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 fn trace(events: &[Event]) -> Trace {

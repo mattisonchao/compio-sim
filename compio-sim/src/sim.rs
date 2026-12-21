@@ -18,6 +18,7 @@ use crate::trace::{Actor, Trace};
 use crate::world::World;
 
 mod builder;
+mod deadline;
 mod error;
 mod root_wake;
 
@@ -172,6 +173,17 @@ impl Sim {
     /// Resumes a panic of `future`; tasks still alive are dropped first and
     /// the simulation cannot be used again. Also panics if called after that.
     pub fn block_on<F: Future>(&mut self, future: F) -> Result<F::Output, Error> {
+        self.block_on_until(future, None)
+            .map(|output| output.expect("without a deadline the future runs to completion"))
+    }
+
+    /// Runs `future` as [`block_on`](Self::block_on) does, but stops when
+    /// the next timer or event falls after `deadline`: `None` then.
+    pub(crate) fn block_on_until<F: Future>(
+        &mut self,
+        future: F,
+        deadline: Option<Duration>,
+    ) -> Result<Option<F::Output>, Error> {
         if self.stale_hash_keys.take() {
             return Err(Error::StaleHashKeys);
         }
@@ -190,7 +202,7 @@ impl Sim {
             reason = "tears the runtime down, then re-raises"
         )]
         let result = catch_unwind(AssertUnwindSafe(|| {
-            runtime.enter(|| self.drive(runtime, future))
+            runtime.enter(|| self.drive(runtime, future, deadline))
         }));
         // A clock spin past its limit ends the run, by a panic out of the
         // clock read or after code caught that panic.
@@ -234,7 +246,12 @@ impl Sim {
         drop(self.runtime.take());
     }
 
-    fn drive<F: Future>(&self, runtime: &Runtime, future: F) -> Result<F::Output, Error> {
+    fn drive<F: Future>(
+        &self,
+        runtime: &Runtime,
+        future: F,
+        deadline: Option<Duration>,
+    ) -> Result<Option<F::Output>, Error> {
         let root = Arc::new(RootWake {
             woken: AtomicBool::new(true),
             driver: runtime.waker(),
@@ -265,7 +282,7 @@ impl Sim {
                 && let Poll::Ready(output) = self.poll_root(future.as_mut(), &mut cx)
             {
                 self.tick(None, runtime);
-                return Ok(output);
+                return Ok(Some(output));
             }
             // As after a tick: reap what the future just cancelled.
             #[cfg(compio_sim)]
@@ -273,7 +290,7 @@ impl Sim {
                 runtime.poll_with(Some(Duration::ZERO));
             }
             let runtimes = self.runtimes(runtime);
-            if self.step(&runtimes) || root.is_woken() {
+            if self.tick_ready(&runtimes) || root.is_woken() {
                 continue;
             }
             // Nothing is queued. Pick up finished I/O, expired timers,
@@ -329,6 +346,9 @@ impl Sim {
                         }
                     },
                 };
+                if self.stop_before(deadline, next) {
+                    return Ok(None);
+                }
                 if let Some(limit) = self.time_limit
                     && self.elapsed() + next > limit
                 {
@@ -344,6 +364,9 @@ impl Sim {
             match timer {
                 Some(Duration::ZERO) => {}
                 Some(wait) => {
+                    if self.stop_before(deadline, wait) {
+                        return Ok(None);
+                    }
                     if let Some(limit) = self.time_limit
                         && self.elapsed() + wait > limit
                     {
@@ -397,7 +420,7 @@ impl Sim {
     /// Runs one tick of a runtime that has tasks queued, and returns whether
     /// there was one. With several, the choice follows the scheduling: drawn
     /// from the seed, or in turn.
-    fn step(&self, runtimes: &[(Active, Runtime)]) -> bool {
+    fn tick_ready(&self, runtimes: &[(Active, Runtime)]) -> bool {
         let ready: Vec<_> = runtimes
             .iter()
             .enumerate()

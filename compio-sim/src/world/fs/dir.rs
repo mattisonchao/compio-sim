@@ -8,7 +8,7 @@ use std::time::Duration;
 use compio::driver::op::Mode;
 use compio::driver::sim::SimDirEntry;
 
-use super::path::{cpath, joined};
+use super::path::{Dot, cpath, last_is_dot};
 use super::{ChangeOp, Fs, Kind, RenameOrdering, UMASK};
 use crate::world::errno;
 
@@ -20,7 +20,7 @@ impl Fs {
         mode: Mode,
         now: Duration,
     ) -> io::Result<()> {
-        let path = self.resolve(&joined(base, cpath(path)), false)?;
+        let path = self.resolve_path(base, path, false)?;
         if self.lookup(&path).is_some() {
             return Err(errno(libc::EEXIST));
         }
@@ -40,7 +40,7 @@ impl Fs {
     }
 
     pub(crate) fn read_dir(&self, base: &Path, path: &CStr) -> io::Result<Vec<SimDirEntry>> {
-        let path = self.resolve(&joined(base, cpath(path)), true)?;
+        let path = self.resolve_path(base, path, true)?;
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
         if self.inodes[&ino].kind != Kind::Dir {
             return Err(errno(libc::ENOTDIR));
@@ -61,7 +61,14 @@ impl Fs {
     }
 
     pub(crate) fn unlink(&mut self, base: &Path, path: &CStr, is_dir: bool) -> io::Result<()> {
-        let path = self.resolve(&joined(base, cpath(path)), false)?;
+        let dot = last_is_dot(path);
+        let path = self.resolve_path(base, path, false)?;
+        // As Linux: rmdir of `.` is invalid, and of `..` finds it not empty.
+        match (is_dir, dot) {
+            (true, Some(Dot::Current)) => return Err(errno(libc::EINVAL)),
+            (true, Some(Dot::Parent)) => return Err(errno(libc::ENOTEMPTY)),
+            _ => {}
+        }
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
         let kind = self.inodes[&ino].kind;
         if is_dir {
@@ -88,8 +95,13 @@ impl Fs {
         new_base: &Path,
         new: &CStr,
     ) -> io::Result<()> {
-        let old = self.resolve(&joined(old_base, cpath(old)), false)?;
-        let new = self.resolve(&joined(new_base, cpath(new)), false)?;
+        let dots = last_is_dot(old).is_some() || last_is_dot(new).is_some();
+        let old = self.resolve_path(old_base, old, false)?;
+        let new = self.resolve_path(new_base, new, false)?;
+        // As Linux: `.` or `..` can't be renamed, nor renamed over.
+        if dots {
+            return Err(errno(libc::EBUSY));
+        }
         let ino = self.lookup(&old).ok_or_else(|| errno(libc::ENOENT))?;
         self.check_parent(&new)?;
         // Two names of one file: rename(2) does nothing and keeps both.
@@ -99,6 +111,11 @@ impl Fs {
         let is_dir = self.inodes[&ino].kind == Kind::Dir;
         if is_dir && new.starts_with(&old) {
             return Err(errno(libc::EINVAL));
+        }
+        // As Linux: a destination that holds the source fails before its
+        // kind is looked at.
+        if old.starts_with(&new) {
+            return Err(errno(libc::ENOTEMPTY));
         }
         let mut ordered = None;
         if let Some(existing) = self.lookup(&new) {
@@ -131,9 +148,10 @@ impl Fs {
         dst_base: &Path,
         dst: &CStr,
     ) -> io::Result<()> {
-        let src = self.resolve(&joined(src_base, cpath(src)), false)?;
-        let dst = self.resolve(&joined(dst_base, cpath(dst)), false)?;
+        // As Linux, the source must exist before the destination is looked at.
+        let src = self.resolve_path(src_base, src, false)?;
         let ino = self.lookup(&src).ok_or_else(|| errno(libc::ENOENT))?;
+        let dst = self.resolve_path(dst_base, dst, false)?;
         if self.lookup(&dst).is_some() {
             return Err(errno(libc::EEXIST));
         }
@@ -152,7 +170,7 @@ impl Fs {
         link: &CStr,
         now: Duration,
     ) -> io::Result<()> {
-        let link = self.resolve(&joined(base, cpath(link)), false)?;
+        let link = self.resolve_path(base, link, false)?;
         if self.lookup(&link).is_some() {
             return Err(errno(libc::EEXIST));
         }

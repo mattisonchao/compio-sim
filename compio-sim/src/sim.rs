@@ -368,6 +368,9 @@ impl Builder {
             let world = Rc::new(World::new(shared.clone(), config));
             shared.set_world(&world);
             let context = compio::driver::sim::SimContext::new(world.clone())?;
+            // The interposed `close` reports every close of a placeholder, so
+            // the driver looks for closed ones only after a report.
+            context.closes_are_reported();
             (world, context)
         };
         // The runtime's driver keeps the context it is built in.

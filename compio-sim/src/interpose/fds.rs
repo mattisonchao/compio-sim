@@ -84,17 +84,26 @@ pub(super) fn io_allowed(call: &'static str, fd: c_int) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn close(fd: c_int) -> c_int {
     // A simulated socket's address goes before close returns, as Linux's
-    // does; the driver reports the rest of the close when it next runs.
-    if may_be_placeholder(fd) {
+    // does, unless another fd still refers to the socket; the driver reports
+    // the rest of the close when it next runs.
+    let placeholder = may_be_placeholder(fd);
+    if placeholder {
         let _ = simulated_socket(fd, |world, h| {
-            world.release_on_close(h);
+            if !compio::driver::sim::has_other_fds(fd)? {
+                world.release_on_close(h);
+            }
             Ok(())
         });
     }
     forget(fd);
     let real = real!(c"close" as unsafe extern "C" fn(c_int) -> c_int);
     // SAFETY: forwarded unchanged.
-    unsafe { real(fd) }
+    let result = unsafe { real(fd) };
+    if placeholder {
+        // The driver looks for closed placeholders only after a report.
+        compio::driver::sim::report_close();
+    }
+    result
 }
 
 /// Whether `fd` may be a placeholder of the simulation driver, which is the

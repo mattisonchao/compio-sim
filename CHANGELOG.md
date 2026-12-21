@@ -3,6 +3,19 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.6 (unreleased)
+
+### Fixed
+
+- A path whose last component is `.` or `..` is no longer taken as the
+  directory before it: rename fails with `EBUSY`, rmdir of `.` with
+  `EINVAL`, and a last `.` needs an existing directory before it, as on
+  Linux (#139).
+- `link` checks that its source exists before it looks at the
+  destination, so a missing source fails with `ENOENT` (#140).
+- A rename over a directory that holds the source fails with `ENOTEMPTY`,
+  as on Linux, instead of `EISDIR` or `ENOTDIR` (#141).
+
 ## 0.4.5 (2026-12-21)
 
 ### Fixed

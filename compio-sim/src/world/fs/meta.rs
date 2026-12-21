@@ -6,7 +6,6 @@ use std::path::Path;
 
 use compio::driver::op::Stat;
 
-use super::path::{cpath, joined};
 use super::{Fs, GID, Kind, UID};
 use crate::world::errno;
 
@@ -40,7 +39,7 @@ impl Fs {
     }
 
     pub(crate) fn path_stat(&self, base: &Path, path: &CStr, follow: bool) -> io::Result<Stat> {
-        let path = self.resolve(&joined(base, cpath(path)), follow)?;
+        let path = self.resolve_path(base, path, follow)?;
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
         Ok(self.stat_ino(ino))
     }
@@ -51,7 +50,7 @@ impl Fs {
         path: &CStr,
         mode: u32,
     ) -> io::Result<()> {
-        let path = self.resolve(&joined(base, cpath(path)), true)?;
+        let path = self.resolve_path(base, path, true)?;
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
         self.set_mode(ino, mode);
         Ok(())

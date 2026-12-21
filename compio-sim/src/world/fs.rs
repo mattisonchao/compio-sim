@@ -23,11 +23,13 @@ use std::time::Duration;
 
 use compio::driver::sim::{LockKind, SimHandle};
 
+use self::content::Content;
 use self::image::STANDARD_DIRS;
 use self::namespace::{Change, ChangeOp, Tree};
 use self::path::{absolute, parent};
 use super::errno;
 
+mod content;
 mod dir;
 mod faults;
 mod file;
@@ -100,8 +102,10 @@ struct Inode {
     kind: Kind,
     mode: u32,
     durable_mode: u32,
-    data: Vec<u8>,
-    durable: Vec<u8>,
+    // What reads see, and what a power loss now would keep: sparse, so a
+    // hole costs nothing.
+    data: Content,
+    durable: Content,
     // Unsynced changes in order, each with its number from `dirty_seq`.
     dirty: Vec<(u64, Dirty)>,
     dirty_seq: u64,
@@ -122,8 +126,8 @@ impl Inode {
             kind,
             mode,
             durable_mode: mode,
-            data: Vec::new(),
-            durable: Vec::new(),
+            data: Content::default(),
+            durable: Content::default(),
             dirty: Vec::new(),
             dirty_seq: 0,
             target: PathBuf::new(),
@@ -144,7 +148,7 @@ impl Inode {
     /// Cut or extend the file to `len`. A latent error past the new end goes
     /// with the bytes it was on.
     fn set_len(&mut self, len: usize) {
-        self.data.resize(len, 0);
+        self.data.set_len(len);
         self.bad = std::mem::take(&mut self.bad)
             .into_iter()
             .map(|(s, e)| (s, e.min(len)))
@@ -158,14 +162,8 @@ impl Inode {
         let split = self.dirty.partition_point(|(seq, _)| *seq < upto);
         for (_, dirty) in self.dirty.drain(..split) {
             match dirty {
-                Dirty::Write { offset, data } => {
-                    let end = offset + data.len();
-                    if self.durable.len() < end {
-                        self.durable.resize(end, 0);
-                    }
-                    self.durable[offset..end].copy_from_slice(&data);
-                }
-                Dirty::SetLen(len) => self.durable.resize(len, 0),
+                Dirty::Write { offset, data } => self.durable.write(offset, &data),
+                Dirty::SetLen(len) => self.durable.set_len(len),
             }
         }
     }

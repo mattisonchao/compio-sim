@@ -64,18 +64,20 @@ impl Fs {
         }
     }
 
-    /// The bytes the regular files hold that have a name or an open handle.
-    /// An unlinked file still waiting for its directory sync takes no space.
+    /// The bytes the regular files hold that have a name or an open handle:
+    /// the bytes written, not their holes. An unlinked file still waiting for
+    /// its directory sync takes no space.
     pub(crate) fn used(&self) -> u64 {
         let named: BTreeSet<u64> = self.entries.values().copied().collect();
         self.inodes
             .iter()
             .filter(|(ino, i)| i.kind == Kind::File && (i.opens > 0 || named.contains(ino)))
-            .map(|(_, i)| i.data.len() as u64)
+            .map(|(_, i)| i.data.stored() as u64)
             .sum()
     }
 
-    /// How many bytes writing `len` at `offset` of `file` adds to it.
+    /// How many bytes writing `len` at `offset` of `file` adds to it: what
+    /// lands past its end or in a hole.
     pub(crate) fn growth(&self, file: &OpenFile, offset: u64, len: usize) -> u64 {
         let Some(inode) = self.inodes.get(&file.ino) else {
             return 0;
@@ -84,7 +86,7 @@ impl Fs {
         let Ok(start) = write_start(inode.data.len(), file.append, offset, len) else {
             return 0;
         };
-        (start + len).saturating_sub(inode.data.len()) as u64
+        inode.data.unstored_in(start, start + len) as u64
     }
 
     /// The inode of the live file named `path`, if any.
@@ -160,7 +162,7 @@ impl Fate {
                 Dirty::SetLen(len) => {
                     live = len;
                     if forced || kept[0] {
-                        data.resize(len, 0);
+                        data.set_len(len);
                         size = len;
                     }
                 }
@@ -177,10 +179,7 @@ impl Fate {
                         }
                         let s = ((first + i) * sector).max(offset);
                         let e = ((first + i + 1) * sector).min(end);
-                        if data.len() < e {
-                            data.resize(e, 0);
-                        }
-                        data[s..e].copy_from_slice(&bytes[s - offset..e - offset]);
+                        data.write(s, &bytes[s - offset..e - offset]);
                     }
                     if forced {
                         size = live;
@@ -193,7 +192,7 @@ impl Fate {
         if live_len > size && self.grown {
             size = live_len;
         }
-        data.resize(size, 0);
+        data.set_len(size);
         inode.data = data.clone();
         inode.durable = data;
     }

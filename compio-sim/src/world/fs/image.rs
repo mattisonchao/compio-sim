@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::content::Content;
 use super::namespace::tree_of;
 use super::path::parent;
 use super::{Fs, Inode, Kind};
@@ -137,8 +138,8 @@ impl Fs {
             let mut inode = Inode::new(kind, mode, Duration::ZERO);
             match entry {
                 ImageEntry::File { data, .. } => {
-                    inode.data = data.clone();
-                    inode.durable = data.clone();
+                    inode.data = Content::from_vec(data.clone());
+                    inode.durable = inode.data.clone();
                 }
                 ImageEntry::Symlink { target } => inode.target = target.clone(),
                 ImageEntry::Dir { .. } => {}
@@ -204,8 +205,9 @@ impl Fs {
                 (&inode.data, inode.mode)
             };
             let entry = match inode.kind {
+                // An image holds each file whole, holes as zeros.
                 Kind::File => ImageEntry::File {
-                    data: data.clone(),
+                    data: data.to_vec(),
                     mode,
                 },
                 Kind::Dir => ImageEntry::Dir { mode },

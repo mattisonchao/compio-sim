@@ -33,8 +33,10 @@ use crate::machine::{Datacenter, Machine};
 use crate::world::{Host, State, net as world};
 
 mod in_flight;
+mod tcp_failure;
 
 pub use self::in_flight::{InFlight, MessageId, Protocol};
+pub use self::tcp_failure::{TcpFailure, set_tcp_failure, set_tcp_failure_between};
 
 /// Registers `ip` as an address of the host `name` for name resolution, as an
 /// entry in `/etc/hosts` would. `localhost` resolves to `127.0.0.1` unless
@@ -208,6 +210,8 @@ pub fn heal(a: impl Into<Group>, b: impl Into<Group>) {
 /// [`Builder::udp_loss`](crate::Builder::udp_loss) set, and cancelled
 /// accepts take connections only as
 /// [`Builder::cancelled_accept_lands`](crate::Builder::cancelled_accept_lands)
+/// set, broken links are repaired, and TCP connections break only as
+/// [`Builder::tcp_failure`](crate::Builder::tcp_failure)
 /// set.
 ///
 /// # Panics

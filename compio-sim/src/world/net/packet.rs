@@ -5,6 +5,7 @@ use std::time::Duration;
 use compio::driver::sim::SimHandle;
 
 use super::arrive::arrive;
+use super::failure::{breaks, fail};
 use super::{Addr, Flight, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
 use crate::world::{Event, Host, Object, State};
@@ -64,7 +65,8 @@ fn dest_host(st: &State, packet: &Packet) -> Option<Host> {
 /// return when it arrives (`after` if it does not). A Unix socket packet is
 /// local to the kernel: it arrives at once.
 ///
-/// The faults of the link apply here, to packets as they are sent: a
+/// The faults of the link apply here, to packets as they are sent: a TCP
+/// segment may break its connection; a
 /// partition holds stream packets until it heals and drops datagrams; a
 /// hold queues what survives loss until it is released; a clogged link
 /// delays delivery until the clog ends; extra latency adds to the drawn
@@ -86,6 +88,11 @@ pub(super) fn transmit_from(
     }
     let dst = dest_host(st, &packet).unwrap_or(src);
     let link = (src, dst);
+    // A TCP segment may break its connection as it leaves.
+    if breaks(st, link, &packet) {
+        fail(st, dst, packet);
+        return after;
+    }
     let datagram = matches!(packet, Packet::Datagram { .. });
     let flight = new_flight(st, link, packet);
     if src != dst && st.net.faults.blocked.contains(&link) {

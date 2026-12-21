@@ -85,4 +85,25 @@ impl Builder {
         self.world.time_wait = duration.into();
         self
     }
+
+    /// Breaks TCP connections between machines at random, as `failure`
+    /// says (`--cfg compio_sim` only): each segment breaks its connection
+    /// with its rate, and the broken link then refuses connections for its
+    /// repair time. See [`TcpFailure`](crate::net::TcpFailure). Off by
+    /// default, so seeds without it draw nothing more.
+    ///
+    /// [`net::set_tcp_failure`](crate::net::set_tcp_failure) and
+    /// [`net::set_tcp_failure_between`](crate::net::set_tcp_failure_between)
+    /// change it while the simulation runs.
+    ///
+    /// ```
+    /// use compio_sim::net::TcpFailure;
+    ///
+    /// let mut builder = compio_sim::Builder::new();
+    /// builder.tcp_failure(TcpFailure::new().rate(0.01));
+    /// ```
+    pub fn tcp_failure(&mut self, failure: crate::net::TcpFailure) -> &mut Self {
+        self.world.tcp_failure = failure;
+        self
+    }
 }

@@ -1,0 +1,193 @@
+//! The readable network message log (`COMPIO_SIM_NET_LOG`), with
+//! `--cfg compio_sim`. The log is read from the environment when a
+//! simulation is built, so each case runs this binary again as a child.
+#![cfg(all(compio_sim, target_os = "linux"))]
+
+use std::env;
+use std::net::SocketAddr;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+use compio::BufResult;
+use compio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use compio::net::{TcpListener, TcpStream, UdpSocket};
+use compio::time::sleep;
+use compio_sim::net::{self, Group};
+use compio_sim::{Builder, machine, process};
+
+/// Set in the child runs: what [`child`] does.
+const CHILD: &str = "COMPIO_SIM_TEST_NET_LOG_CHILD";
+
+/// The seed the failing child runs.
+const FAILING_SEED: u64 = 7;
+
+/// A TCP exchange with a machine named `echo`, a datagram a partition
+/// drops, and one a hold keeps until it is dropped.
+async fn exchange() {
+    let dc = machine::add_datacenter();
+    let m = machine::add("echo", dc);
+    process::spawn_on(m, "echo", || async {
+        let udp = UdpSocket::bind("0.0.0.0:53").await.unwrap();
+        compio::runtime::spawn(async move {
+            loop {
+                let BufResult(res, _) = udp.recv_from(Vec::with_capacity(64)).await;
+                res.unwrap();
+            }
+        })
+        .detach();
+        let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+        loop {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            compio::runtime::spawn(async move {
+                let BufResult(Ok(_), buf) = conn.read_to_end(Vec::new()).await else {
+                    return;
+                };
+                let _ = conn.write_all(buf).await;
+            })
+            .detach();
+        }
+    });
+    sleep(Duration::from_millis(1)).await;
+
+    let mut conn = TcpStream::connect("echo:80").await.unwrap();
+    conn.write_all(b"hello").await.unwrap();
+    conn.shutdown().await.unwrap();
+    let (_, reply) = conn.read_to_end(Vec::new()).await.unwrap();
+    assert_eq!(reply, b"hello");
+
+    let udp = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+    let to = SocketAddr::new(m.ip(), 53);
+    udp.send_to(b"ping".to_vec(), to).await.unwrap();
+    net::partition(Group::outside(), m);
+    udp.send_to(b"cut".to_vec(), to).await.unwrap();
+    net::heal_all();
+    net::hold(Group::outside(), m);
+    udp.send_to(b"held".to_vec(), to).await.unwrap();
+    let held = net::in_flight(Group::outside(), m)
+        .into_iter()
+        .find(|f| f.held)
+        .expect("the hold keeps the datagram");
+    assert!(net::drop_held(held.id));
+    net::release(Group::outside(), m);
+    sleep(Duration::from_millis(100)).await;
+}
+
+/// What a child run does, as [`CHILD`] says: print the digest of a run, or
+/// run a test that fails after the exchange.
+#[test]
+fn child() {
+    match env::var(CHILD).as_deref() {
+        Ok("digest") => {
+            let mut sim = Builder::new().seed(3).build().unwrap();
+            sim.block_on(exchange()).unwrap();
+            println!("digest {:x} {:?}", sim.trace().digest(), sim.elapsed());
+        }
+        Ok("fail") => compio_sim::runner::run("net_log_failing", || async {
+            exchange().await;
+            Err::<(), _>("the check after the exchange failed")
+        }),
+        _ => {}
+    }
+}
+
+/// Runs [`child`] in a child process with the given variables set, and the
+/// compio-sim variables of this run (seeds, the determinism check, the log)
+/// unset.
+fn run_child(vars: &[(&str, &str)]) -> Output {
+    let exe = env::current_exe().expect("the test binary has a path");
+    let mut cmd = Command::new(exe);
+    cmd.args(["child", "--exact", "--nocapture", "--test-threads=1"]);
+    for (name, _) in env::vars_os() {
+        if name.to_string_lossy().starts_with("COMPIO_SIM_") {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.envs(vars.iter().copied());
+    cmd.output().expect("the child runs")
+}
+
+/// The log lines of a child's stderr.
+fn log_lines(out: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter(|l| l.starts_with("compio-sim net "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The virtual time of a log line, in nanoseconds.
+fn time_of(line: &str) -> u128 {
+    let stamp = line
+        .split_whitespace()
+        .nth(2)
+        .and_then(|s| s.strip_suffix('s'))
+        .expect("a log line has a time");
+    let (secs, nanos) = stamp.split_once('.').expect("the time has a fraction");
+    secs.parse::<u128>().unwrap() * 1_000_000_000 + nanos.parse::<u128>().unwrap()
+}
+
+/// Replaying a failing seed with the log on prints its message history, in
+/// virtual-time order, before the failure.
+#[test]
+fn a_replayed_failing_seed_shows_its_message_history() {
+    let seed = FAILING_SEED.to_string();
+    let out = run_child(&[
+        (CHILD, "fail"),
+        ("COMPIO_SIM_SEED", &seed),
+        ("COMPIO_SIM_NET_LOG", "1"),
+    ]);
+    assert!(!out.status.success(), "the failing child passed");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!("failed with seed {FAILING_SEED}")),
+        "{stderr}"
+    );
+    let lines = log_lines(&out);
+    let has = |needle: &str| lines.iter().any(|l| l.contains(needle));
+    for needle in [
+        " send      ",
+        " deliver   ",
+        " receive   ",
+        "tcp syn 0 bytes, outside ",
+        "tcp data 5 bytes",
+        "-> echo ",
+        "udp datagram 3 bytes",
+        "(partition)",
+        "(hold)",
+        "(dropped while held)",
+    ] {
+        assert!(
+            has(needle),
+            "no `{needle}` in the log:\n{}",
+            lines.join("\n")
+        );
+    }
+    let times: Vec<u128> = lines.iter().map(|l| time_of(l)).collect();
+    assert!(
+        times.windows(2).all(|w| w[0] <= w[1]),
+        "the log is out of order:\n{}",
+        lines.join("\n")
+    );
+    // The history comes before the failure.
+    let last = stderr.rfind("compio-sim net ").unwrap();
+    assert!(last < stderr.find("failed with seed").unwrap(), "{stderr}");
+}
+
+/// The log changes nothing: the same seed gives the same trace with it on
+/// and off, and only the run with it on prints it.
+#[test]
+fn the_log_does_not_change_the_run() {
+    let on = run_child(&[(CHILD, "digest"), ("COMPIO_SIM_NET_LOG", "1")]);
+    let off = run_child(&[(CHILD, "digest")]);
+    let digest = |out: &Output| {
+        assert!(out.status.success(), "the child failed: {out:?}");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            // After libtest's `test child ... `, on the same line.
+            .find_map(|l| l.find("digest ").map(|at| l[at..].to_owned()))
+            .expect("the child prints its digest")
+    };
+    assert_eq!(digest(&on), digest(&off), "the log changed the run");
+    assert!(log_lines(&on).len() > 10, "{on:?}");
+    assert!(log_lines(&off).is_empty(), "{off:?}");
+}

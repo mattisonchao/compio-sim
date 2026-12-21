@@ -18,3 +18,15 @@ fn reports_truncation() {
     let (used, truncated) = write(&mut buf, &[(1, 2, &[0; 8])]);
     assert_eq!((used, truncated), (0, true));
 }
+
+#[test]
+fn a_last_message_fits_in_its_unpadded_length() {
+    // Linux's put_cmsg needs only CMSG_LEN for a message, not CMSG_SPACE:
+    // the padding after the last one may be cut.
+    let len = header_space() + 4;
+    assert_ne!(len, align(len), "the message needs padding");
+    let mut buf = vec![0u8; len];
+    let (used, truncated) = write(&mut buf, &[(1, 2, &[1, 2, 3, 4])]);
+    assert_eq!((used, truncated), (len, false));
+    assert_eq!(parse(&buf[..used]), vec![(1, 2, &[1, 2, 3, 4][..])]);
+}

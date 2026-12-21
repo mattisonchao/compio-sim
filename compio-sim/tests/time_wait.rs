@@ -240,3 +240,40 @@ fn fin_wait_gives_up_after_sixty_seconds() {
             .expect("no TIME_WAIT after a late FIN");
     });
 }
+
+#[test]
+fn ports_in_time_wait_to_one_server_stay_free_for_another() {
+    let test = WithTimeWait(Some(Duration::from_secs(3600)), || async {
+        let (first, second) = (listener(false).await, listener(false).await);
+        let to_first = first.local_addr().unwrap();
+        // Fill every ephemeral port with a connection to `first` that the
+        // client closed first, so the client's side waits in TIME_WAIT.
+        let mut failed = None;
+        for _ in 0..30_000 {
+            let client = match TcpStream::connect(to_first).await {
+                Ok(client) => client,
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            };
+            let (server, _) = first.accept().await.unwrap();
+            client.close().await.unwrap();
+            server.close().await.unwrap();
+            compio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Linux picks a port by the whole four-tuple: a connection to
+        // another server may take a port held in TIME_WAIT to `first`.
+        TcpStream::connect(second.local_addr().unwrap())
+            .await
+            .expect("a port in TIME_WAIT to another server is free");
+        // Out of ports for `first`, Linux fails a connect with EADDRNOTAVAIL.
+        if let Some(e) = failed {
+            assert_eq!(e.raw_os_error(), Some(libc::EADDRNOTAVAIL));
+        }
+    });
+    Config::default().seeds(0..1).run_test(
+        "ports_in_time_wait_to_one_server_stay_free_for_another",
+        &test,
+    );
+}

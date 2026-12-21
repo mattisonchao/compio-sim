@@ -70,8 +70,11 @@ impl Socket {
         self.name(&self.local.clone().unwrap_or_else(|| self.unspecified()))
     }
 
+    /// The peer's address. As on Linux, an IP peer on port 0 (a datagram
+    /// socket connected to port 0) counts as none.
     pub(crate) fn peer_addr(&self) -> io::Result<SockAddr> {
         match (&self.peer, &self.state) {
+            (Some(Addr::Inet(a)), _) if a.port() == 0 => Err(errno(libc::ENOTCONN)),
             (Some(peer), SocketState::Stream(_) | SocketState::Dgram(_)) => Ok(self.name(peer)),
             _ => Err(errno(libc::ENOTCONN)),
         }

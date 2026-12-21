@@ -7,6 +7,7 @@
 #![cfg(target_os = "linux")]
 
 mod close_releases;
+mod connect_names;
 mod dir_lock;
 mod dns;
 mod dup;

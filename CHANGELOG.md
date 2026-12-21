@@ -3,6 +3,15 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.7 (unreleased)
+
+### Fixed
+
+- A connect to the unspecified address goes to loopback, a TCP socket
+  bound to the wildcard connects from the route's address (as the server
+  sees it), and a UDP socket connected to port 0 has no peer, as on Linux
+  (#146).
+
 ## 0.4.6 (2026-12-21)
 
 ### Changed

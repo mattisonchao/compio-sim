@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::task::{Poll, Waker};
 
 use compio::driver::sim::{OpCx, OpId, SimHandle};
@@ -90,7 +91,20 @@ pub(crate) fn connect(
         return Poll::Ready(Ok(()));
     }
     socket.check_family(addr)?;
-    let dest = Addr::from_sock(addr)?;
+    // A socket on an IPv4 address of its own takes `::` as IPv4 loopback.
+    let v4_local = matches!(&socket.local, Some(Addr::Inet(SocketAddr::V4(_))));
+    // As on Linux, the unspecified address means this host, over loopback.
+    let dest = match Addr::from_sock(addr)? {
+        Addr::Inet(a) if a.ip().is_unspecified() => {
+            let ip = match a {
+                SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                SocketAddr::V6(_) if v4_local => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            };
+            Addr::Inet(SocketAddr::new(ip, a.port()))
+        }
+        dest => dest,
+    };
     let socket = st.socket_mut(h)?;
     match &mut socket.state {
         SocketState::Dgram(_) => {
@@ -132,6 +146,9 @@ pub(crate) fn connect(
                 }
             }
             autobind(st, h, Some(&dest))?;
+            // A socket bound to the unspecified address connects from the
+            // route's source address, keeping its port.
+            bind_to_route(st, h, &dest)?;
             let socket = st.socket_mut(h)?;
             socket.peer = Some(dest.clone());
             let from = socket.local.clone().expect("bound");

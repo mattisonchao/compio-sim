@@ -63,6 +63,13 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   a smoothed round-trip time from the simulated path latency, and its
   delivery rate. A listener reports `LISTEN`; UDP and Unix sockets fail with
   `EOPNOTSUPP`, as on Linux. Conformance cases pin the shared behaviour (#34).
+- libc `accept` and `accept4` on a simulated listener are served, as `recv`
+  is: a queued connection comes back at once with a new fd and the peer's
+  address, a connection still on the network is waited for (the world
+  delivers its own events), and a listener with `O_NONBLOCK` fails with
+  `EAGAIN`. A std `TcpListener` built in a simulation now accepts; it was an
+  escape. `accept4` sets the new fd's `SOCK_NONBLOCK` and `SOCK_CLOEXEC`
+  (#27).
 
 ### Changed
 
@@ -73,6 +80,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   placeholder fds only after the interposed `close` reports one, instead of
   checking every placeholder with `fstat` on every poll (7 to 15% of run time,
   more with hundreds of sockets). Runs replay as before (#35).
+- libc `socket()` placeholders now take `O_NONBLOCK`/`FD_CLOEXEC` from
+  `SOCK_NONBLOCK`/`SOCK_CLOEXEC`, as Linux does, so std's `set_nonblocking`
+  and `fcntl` reach the flag that `accept` reads (#27).
 
 ### Fixed
 

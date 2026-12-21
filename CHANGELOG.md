@@ -9,6 +9,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 - `link` checks that its source exists before it looks at the
   destination, so a missing source fails with `ENOENT` (#140).
+- A rename over a directory that holds the source fails with `ENOTEMPTY`,
+  as on Linux, instead of `EISDIR` or `ENOTDIR` (#141).
 
 ## 0.4.5 (2026-12-21)
 

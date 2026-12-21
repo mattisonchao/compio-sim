@@ -100,6 +100,11 @@ impl Fs {
         if is_dir && new.starts_with(&old) {
             return Err(errno(libc::EINVAL));
         }
+        // As Linux: a destination that holds the source fails before its
+        // kind is looked at.
+        if old.starts_with(&new) {
+            return Err(errno(libc::ENOTEMPTY));
+        }
         let mut ordered = None;
         if let Some(existing) = self.lookup(&new) {
             let existing_kind = self.inodes[&existing].kind;

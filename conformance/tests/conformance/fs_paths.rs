@@ -71,4 +71,13 @@ conformance! {
         let err = fs::hard_link(dir.join("missing"), dir.join("loop/x")).await.unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::ENOENT));
     }
+
+    /// Pins: renaming an entry over a directory that holds it fails with ENOTEMPTY, whatever the kinds.
+    async fn a_rename_over_an_ancestor_is_not_empty() {
+        let dir = Scratch::new();
+        fs::create_dir(dir.join("a")).await.unwrap();
+        write(&dir.join("a/f"), b"x").await;
+        let err = fs::rename(dir.join("a/f"), dir.join("a")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOTEMPTY));
+    }
 }

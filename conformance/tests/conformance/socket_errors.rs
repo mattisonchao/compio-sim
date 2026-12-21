@@ -180,3 +180,17 @@ conformance! {
         assert_eq!(err.kind(), ErrorKind::ConnectionRefused);
     }
 }
+
+conformance! {
+    /// Pins: accept on a datagram socket, UDP or Unix, fails with EOPNOTSUPP; on a stream socket that isn't listening, with EINVAL.
+    async fn accept_needs_a_listening_stream() {
+        let udp = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
+        udp.bind(&any_local().into()).unwrap();
+        assert_eq!(udp.accept().unwrap_err().raw_os_error(), Some(libc::EOPNOTSUPP));
+        let unix = Socket::new(Domain::UNIX, Type::DGRAM, None).unwrap();
+        assert_eq!(unix.accept().unwrap_err().raw_os_error(), Some(libc::EOPNOTSUPP));
+        let tcp = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        tcp.bind(&any_local().into()).unwrap();
+        assert_eq!(tcp.accept().unwrap_err().raw_os_error(), Some(libc::EINVAL));
+    }
+}

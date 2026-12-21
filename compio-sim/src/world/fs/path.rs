@@ -12,7 +12,9 @@ pub(super) fn cpath(path: &CStr) -> &Path {
     Path::new(OsStr::from_bytes(path.to_bytes()))
 }
 
-/// Join `path` to `base` and resolve `.` and `..` lexically.
+/// Join `path` to `base` and resolve `.` and `..` lexically: the path an op
+/// names in its trace. To find what a path names, [`Fs::resolve`] takes
+/// [`joined`].
 pub(super) fn absolute(base: &Path, path: &Path) -> PathBuf {
     let mut out = PathBuf::from("/");
     for c in base.join(path).components() {
@@ -21,6 +23,22 @@ pub(super) fn absolute(base: &Path, path: &Path) -> PathBuf {
             Component::ParentDir => {
                 out.pop();
             }
+            Component::Normal(n) => out.push(n),
+        }
+    }
+    out
+}
+
+/// Join `path` to `base`, dropping `.` and keeping each `..` for
+/// [`Fs::resolve`], which takes it after the symlinks before it, as Linux
+/// does: `link/..` is the parent of where the link points, and `file/..`
+/// is not a directory.
+pub(super) fn joined(base: &Path, path: &Path) -> PathBuf {
+    let mut out = PathBuf::from("/");
+    for c in base.join(path).components() {
+        match c {
+            Component::RootDir | Component::Prefix(_) | Component::CurDir => {}
+            Component::ParentDir => out.push(".."),
             Component::Normal(n) => out.push(n),
         }
     }
@@ -42,6 +60,15 @@ impl Fs {
             let comps: Vec<_> = path.components().skip(1).collect();
             for (i, c) in comps.iter().enumerate() {
                 let last = i + 1 == comps.len();
+                // Every component before this one is resolved, so `..` goes
+                // up from a directory, never from a symlink.
+                if *c == Component::ParentDir {
+                    cur.pop();
+                    if last {
+                        return Ok(cur);
+                    }
+                    continue;
+                }
                 cur.push(c);
                 let Some(ino) = self.entries.get(&cur) else {
                     if last {
@@ -56,7 +83,7 @@ impl Fs {
                         if hops > MAX_SYMLINKS {
                             return Err(errno(libc::ELOOP));
                         }
-                        let mut next = absolute(&parent(&cur), &inode.target);
+                        let mut next = joined(&parent(&cur), &inode.target);
                         for rest in &comps[i + 1..] {
                             next.push(rest);
                         }
@@ -92,7 +119,7 @@ impl Fs {
     }
 
     pub(crate) fn exists(&self, path: &Path) -> bool {
-        self.resolve(&absolute(Path::new("/"), path), true)
+        self.resolve(&joined(Path::new("/"), path), true)
             .is_ok_and(|p| self.lookup(&p).is_some())
     }
 }

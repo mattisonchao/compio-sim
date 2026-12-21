@@ -94,6 +94,32 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   the next driver poll look at the placeholders. The binary counts the
   driver's `fstat` calls with hooks of its own.
 
+## 0.4.4 (2026-12-21)
+
+### Fixed
+
+- `bind` of a Unix socket that names only the family autobinds an
+  abstract name of five hex digits, as on Linux, instead of leaving the
+  socket unnamed (#119).
+- `listen` on a Unix stream socket that was never bound fails with
+  `EINVAL` instead of making a listener nobody can reach (#120).
+- `connect` on a listening TCP socket fails with `EISCONN`, not `EINVAL`
+  (#121).
+- `accept` on a datagram socket fails with `EOPNOTSUPP`, not `EINVAL`
+  (#122).
+- A path that goes up with `..` after a symlink goes up from where the
+  link points, and `..` after a regular file fails with `ENOTDIR`, as on
+  Linux; the simulation resolved `..` before the symlinks and could open
+  a different file (#126).
+- `Disk::latent_error` takes a range past the largest offset instead of
+  panicking on overflow (#127).
+
+### Changed
+
+- Paths that use `..` after a symlink now resolve as on Linux, so a seed
+  that opened such a path can open a different file, and replay
+  differently, than on 0.4.3 (#126).
+
 ## 0.4.3 (2026-12-21)
 
 ### Fixed

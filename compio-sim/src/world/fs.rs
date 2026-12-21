@@ -147,6 +147,23 @@ impl Inode {
         self.push_dirty(Dirty::SetLen(len));
     }
 
+    /// Make the dirty changes numbered below `upto` durable, in order.
+    fn persist_before(&mut self, upto: u64) {
+        let split = self.dirty.partition_point(|(seq, _)| *seq < upto);
+        for (_, dirty) in self.dirty.drain(..split) {
+            match dirty {
+                Dirty::Write { offset, data } => {
+                    let end = offset + data.len();
+                    if self.durable.len() < end {
+                        self.durable.resize(end, 0);
+                    }
+                    self.durable[offset..end].copy_from_slice(&data);
+                }
+                Dirty::SetLen(len) => self.durable.resize(len, 0),
+            }
+        }
+    }
+
     fn wake_lock_waiters(&mut self) {
         for w in self.lock_waiters.drain(..) {
             w.wake();

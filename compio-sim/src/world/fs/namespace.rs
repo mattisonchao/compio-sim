@@ -182,6 +182,13 @@ impl Fs {
         for change in std::mem::take(&mut self.pending) {
             let slots = change.op.slots();
             if change.waiting.is_empty() && slots.iter().all(|s| !held.contains(*s)) {
+                // A lenient rename reaches the disk after the moved file's
+                // changes made before it.
+                if let Some((ino, upto)) = change.ordered
+                    && let Some(inode) = self.inodes.get_mut(&ino)
+                {
+                    inode.persist_before(upto);
+                }
                 change.op.apply(&mut self.durable);
             } else {
                 held.extend(slots.into_iter().cloned());

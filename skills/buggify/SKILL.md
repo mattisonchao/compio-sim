@@ -9,7 +9,7 @@ All three live in `compio-sim-buggify`, a tiny crate without dependencies. Libra
 
 ```toml
 [dependencies]
-compio-sim-buggify = "0.4.3"
+compio-sim-buggify = "0.4.4"
 ```
 
 ## buggify!

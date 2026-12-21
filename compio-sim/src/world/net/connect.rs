@@ -53,7 +53,14 @@ pub(crate) fn accept(
 ) -> Poll<io::Result<(SimHandle, SockAddr)>> {
     let socket = st.socket_mut(h)?;
     let SocketState::Listening { queue, accepts } = &mut socket.state else {
-        return Poll::Ready(Err(errno(libc::EINVAL)));
+        // As on Linux: a datagram socket can't accept at all, a stream
+        // socket only while it listens.
+        let code = if socket.kind == Kind::Dgram {
+            libc::EOPNOTSUPP
+        } else {
+            libc::EINVAL
+        };
+        return Poll::Ready(Err(errno(code)));
     };
     match queue.pop_front() {
         Some((conn, from)) => {

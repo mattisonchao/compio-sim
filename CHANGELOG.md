@@ -14,6 +14,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   `EINVAL` instead of making a listener nobody can reach (#120).
 - `connect` on a listening TCP socket fails with `EISCONN`, not `EINVAL`
   (#121).
+- `accept` on a datagram socket fails with `EOPNOTSUPP`, not `EINVAL`
+  (#122).
 
 ## 0.4.3 (2026-12-21)
 

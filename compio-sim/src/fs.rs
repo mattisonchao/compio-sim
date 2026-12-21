@@ -24,9 +24,11 @@
 //!   option, also a default, detects the replace-via-rename pattern; see
 //!   <https://docs.kernel.org/admin-guide/ext4.html>).
 //! - An offset or size past `i64::MAX` fails with `EINVAL`, as on Linux.
-//!   File data, holes included, is held in memory: a write or `set_len` that
-//!   grows a file past what the host can allocate fails with `ENOSPC`, and
-//!   so does one past the disk's [capacity](Disk::set_capacity).
+//!   Files are sparse: a write past the end, or a `set_len` that grows a
+//!   file, leaves a hole that reads as zeros and takes neither memory nor
+//!   disk space, so a write at 1 TiB holds only its own bytes. A write that
+//!   would grow the bytes written past the disk's
+//!   [capacity](Disk::set_capacity) fails with `ENOSPC`.
 //!
 //! [`Disk`] also counts operations and can fail, crash or pause the n-th one
 //! of those an [`OpFilter`] selects, keeps a per-path op trace, and takes and
@@ -202,8 +204,8 @@ impl Disk {
         self.with(|st| st.disk_mut().faults.clone())
     }
 
-    /// Limits the bytes the files of this disk may hold together; a write
-    /// that would grow them past it fails with `ENOSPC`. `None` lifts the
+    /// Limits the bytes the files of this disk may hold together, holes not
+    /// counted; a write that would grow them past it fails with `ENOSPC`. `None` lifts the
     /// limit, the default.
     pub fn set_capacity(self, bytes: impl Into<Option<u64>>) {
         let bytes = bytes.into();
@@ -235,7 +237,8 @@ impl Disk {
         self.with(|st| st.fs().rename_ordering())
     }
 
-    /// The bytes the files of this disk hold, as they read now.
+    /// The bytes the files of this disk hold, as they read now: what was
+    /// written to them, not their holes.
     #[must_use]
     pub fn usage(self) -> u64 {
         self.with(|st| st.fs().used())

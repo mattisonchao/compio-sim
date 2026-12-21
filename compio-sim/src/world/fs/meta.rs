@@ -29,7 +29,12 @@ impl Fs {
         stat.st_gid = GID;
         stat.st_size = size as _;
         stat.st_blksize = 4096;
-        stat.st_blocks = size.div_ceil(512) as _;
+        // A file's holes take no blocks.
+        let held = match inode.kind {
+            Kind::File => inode.data.stored() as u64,
+            _ => size,
+        };
+        stat.st_blocks = held.div_ceil(512) as _;
         stat.st_mtime = inode.mtime.as_secs() as _;
         stat.st_mtime_nsec = inode.mtime.subsec_nanos() as _;
         stat.st_atime = stat.st_mtime;

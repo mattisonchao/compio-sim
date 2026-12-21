@@ -1,0 +1,147 @@
+//! The bytes of a file, stored sparsely: the ranges written, with holes
+//! between them that read as zeros.
+
+use std::collections::BTreeMap;
+
+/// The content of a file: its length, and the bytes written, as extents
+/// that neither overlap nor touch. Everything else below the length is a
+/// hole and reads as zeros, so a write at a large offset holds only the
+/// bytes it wrote.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Content {
+    len: usize,
+    // Extents by their first offset.
+    extents: BTreeMap<usize, Vec<u8>>,
+}
+
+impl Content {
+    /// A file of `data`, stored as one extent.
+    pub(super) fn from_vec(data: Vec<u8>) -> Self {
+        let len = data.len();
+        let mut extents = BTreeMap::new();
+        if len > 0 {
+            extents.insert(0, data);
+        }
+        Self { len, extents }
+    }
+
+    /// The length of the file.
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The bytes held for the file: its length less its holes.
+    pub(super) fn stored(&self) -> usize {
+        self.extents.values().map(Vec::len).sum()
+    }
+
+    /// How many of the bytes `start..end` are holes, or past the end.
+    pub(super) fn unstored_in(&self, start: usize, end: usize) -> usize {
+        let held: usize = self
+            .overlapping(start, end)
+            .map(|(s, data)| (s + data.len()).min(end) - s.max(start))
+            .sum();
+        (end - start) - held
+    }
+
+    /// Copy the bytes from `offset` into `buf`, holes as zeros, and return
+    /// how many there were: up to the end of the file.
+    pub(super) fn read(&self, offset: usize, buf: &mut [u8]) -> usize {
+        let n = self.len.saturating_sub(offset).min(buf.len());
+        let end = offset + n;
+        buf[..n].fill(0);
+        for (s, data) in self.overlapping(offset, end) {
+            let from = s.max(offset);
+            let to = (s + data.len()).min(end);
+            buf[from - offset..to - offset].copy_from_slice(&data[from - s..to - s]);
+        }
+        n
+    }
+
+    /// Write `data` at `offset`. The file grows to the end of the write,
+    /// even an empty one, with a hole between its old end and `offset`.
+    pub(super) fn write(&mut self, offset: usize, data: &[u8]) {
+        let end = offset + data.len();
+        self.len = self.len.max(end);
+        if data.is_empty() {
+            return;
+        }
+        // Inside one extent: overwrite in place.
+        if let Some((&s, extent)) = self.extents.range_mut(..=offset).next_back()
+            && s + extent.len() >= end
+        {
+            extent[offset - s..end - s].copy_from_slice(data);
+            return;
+        }
+        // The extents the write overlaps or touches become one.
+        let touched: Vec<usize> = self
+            .extents
+            .range(..=end)
+            .rev()
+            .take_while(|(s, extent)| *s + extent.len() >= offset)
+            .map(|(s, _)| *s)
+            .collect();
+        let mut start = offset;
+        let mut merged = Vec::new();
+        // The first of them is extended in place when it starts first.
+        if let Some(&first) = touched.last()
+            && first <= offset
+        {
+            start = first;
+            merged = self.extents.remove(&first).expect("a touched extent");
+        }
+        let merged_end = touched
+            .iter()
+            .filter_map(|s| self.extents.get(s).map(|e| s + e.len()))
+            .chain([end, start + merged.len()])
+            .max()
+            .expect("the write's own end");
+        merged.resize(merged_end - start, 0);
+        for s in touched {
+            if let Some(extent) = self.extents.remove(&s) {
+                merged[s - start..s - start + extent.len()].copy_from_slice(&extent);
+            }
+        }
+        merged[offset - start..end - start].copy_from_slice(data);
+        self.extents.insert(start, merged);
+    }
+
+    /// Cut the file to `len`, or extend it with a hole.
+    pub(super) fn set_len(&mut self, len: usize) {
+        if len < self.len {
+            self.extents.retain(|s, _| *s < len);
+            if let Some((&s, extent)) = self.extents.iter_mut().next_back()
+                && s + extent.len() > len
+            {
+                extent.truncate(len - s);
+            }
+        }
+        self.len = len;
+    }
+
+    /// The whole content, holes as zeros.
+    pub(super) fn to_vec(&self) -> Vec<u8> {
+        let mut data = vec![0; self.len];
+        for (s, extent) in &self.extents {
+            data[*s..s + extent.len()].copy_from_slice(extent);
+        }
+        data
+    }
+
+    /// The extents that overlap `start..end`, in order.
+    fn overlapping(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &Vec<u8>)> {
+        // The extent that starts before `start` may reach into the range.
+        let before = self
+            .extents
+            .range(..start)
+            .next_back()
+            .filter(|(s, e)| *s + e.len() > start);
+        before
+            .into_iter()
+            .chain(self.extents.range(start..end))
+            .map(|(s, e)| (*s, e))
+    }
+}
+
+#[cfg(test)]
+mod tests;

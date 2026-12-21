@@ -7,6 +7,13 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Added
 
+- Sparse files on the simulated disk: each file keeps the ranges written
+  as extents, and a hole (a write past the end, or a `set_len` that grows
+  the file) reads as zeros and takes no memory, so a write at 1 TiB holds
+  only its own bytes. `Disk::usage`, the capacity and `st_blocks` count
+  the bytes written; power loss and tearing work as before, and seeds
+  replay unchanged unless a disk with a capacity holds files with holes
+  (#85).
 - Barriers: `compio_sim_buggify::barrier("name").await` marks a point
   where a test can pause the code under test. `compio_sim::barrier::Barrier`
   registers one; `wait` hands the test each task that reaches it, in
@@ -63,6 +70,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Changed
 
+- A write or `set_len` at a huge offset no longer fails with `ENOSPC`
+  for want of host memory, or against a disk's capacity for its hole:
+  only the bytes written count, as on Linux (#85).
 - Hash-map keys that an earlier simulation on the same thread made from
   its seed no longer fail the determinism check with
   `Error::StaleHashKeys`: they warn once per thread, since the

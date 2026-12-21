@@ -132,14 +132,13 @@ impl Fs {
         if offset > MAX_OFFSET {
             return Err(errno(libc::EINVAL));
         }
-        let data = inode.data.get(offset as usize..).unwrap_or_default();
-        let n = data.len().min(buf.len());
-        let (start, end) = (offset as usize, offset as usize + n);
+        let start = offset as usize;
+        let n = inode.data.len().saturating_sub(start).min(buf.len());
+        let end = start + n;
         if inode.bad.iter().any(|&(s, e)| s < end && start < e) {
             return Err(errno(libc::EIO));
         }
-        buf[..n].copy_from_slice(&data[..n]);
-        Ok(n)
+        Ok(inode.data.read(start, buf))
     }
 
     pub(crate) fn write_at(
@@ -160,11 +159,7 @@ impl Fs {
         }
         let start = write_start(inode.data.len(), file.append, offset, data.len())?;
         let end = start + data.len();
-        if inode.data.len() < end {
-            reserve(&mut inode.data, end)?;
-            inode.data.resize(end, 0);
-        }
-        inode.data[start..end].copy_from_slice(data);
+        inode.data.write(start, data);
         // A rewrite clears a latent error under it.
         inode.bad = std::mem::take(&mut inode.bad)
             .into_iter()
@@ -216,7 +211,6 @@ impl Fs {
         let Some(inode) = self.inodes.get_mut(&file.ino) else {
             return Err(errno(libc::EBADF));
         };
-        reserve(&mut inode.data, size as usize)?;
         inode.set_len(size as usize);
         inode.mtime = now;
         Ok(())
@@ -250,12 +244,4 @@ pub(super) fn write_start(size: usize, append: bool, offset: u64, len: usize) ->
         return Err(errno(libc::EINVAL));
     }
     Ok(start as usize)
-}
-
-/// Make room for a file's data to grow to `len` bytes. The data, holes
-/// included, is held in memory, so a size the host can't allocate fails
-/// with `ENOSPC` rather than aborting.
-fn reserve(data: &mut Vec<u8>, len: usize) -> io::Result<()> {
-    let more = len.saturating_sub(data.len());
-    data.try_reserve(more).map_err(|_| errno(libc::ENOSPC))
 }

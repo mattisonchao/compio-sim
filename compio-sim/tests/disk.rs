@@ -6,9 +6,8 @@ use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use compio::BufResult;
 use compio::fs::{File, OpenOptions, Permissions};
-use compio::io::{AsyncReadAtExt, AsyncWriteAt, AsyncWriteAtExt};
+use compio::io::{AsyncReadAtExt, AsyncWriteAtExt};
 use compio_sim::Builder;
 use compio_sim::fs::{CrashPoint, Disk, DiskImage, DiskOp, ImageEntry, OpFilter, RenameOrdering};
 
@@ -584,21 +583,6 @@ fn lenient_rename_does_not_order_writes_made_after_it() {
     }
     assert!(seen.contains(&512), "some seed loses the later write");
     assert!(seen.contains(&1024), "some seed keeps the later write");
-}
-
-#[test]
-fn a_write_at_a_huge_offset_runs_out_of_space_without_allocating() {
-    run(0, async |disk| {
-        disk.set_capacity(1 << 20);
-        let mut file = open_rw("/data/big").await;
-        let BufResult(res, _) = file.write_at(b"ab".to_vec(), 1 << 40).await;
-        assert_eq!(res.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
-        assert_eq!(
-            file.metadata().await.unwrap().len(),
-            0,
-            "nothing was written"
-        );
-    });
 }
 
 async fn open_with(path: &str, flags: i32) -> File {

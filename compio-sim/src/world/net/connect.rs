@@ -20,8 +20,13 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
     if socket.kind != Kind::Stream {
         return Err(errno(libc::EOPNOTSUPP));
     }
-    if matches!(socket.state, SocketState::Listening { .. }) {
-        return Ok(());
+    match socket.state {
+        SocketState::Listening { .. } => return Ok(()),
+        // Only a socket that is neither connected nor connecting may listen.
+        SocketState::Connecting { .. } | SocketState::Stream(_) => {
+            return Err(errno(libc::EINVAL));
+        }
+        SocketState::Idle | SocketState::Dgram(_) => {}
     }
     autobind(st, h, None)?;
     let socket = st.socket_mut(h)?;

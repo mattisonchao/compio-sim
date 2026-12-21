@@ -136,7 +136,8 @@ async fn idle(_: Member) {
     std::future::pending::<()>().await;
 }
 
-/// Checks that the start phase lasted the spec's duration.
+/// A fault workload that injects nothing and checks that the start phase
+/// lasted the spec's duration.
 struct LastsTheDuration;
 
 impl Workload for LastsTheDuration {
@@ -160,14 +161,17 @@ impl Workload for LastsTheDuration {
 }
 
 #[test]
-fn faults_run_for_the_duration_without_a_long_workload() {
+fn faults_run_for_the_duration_without_a_workload() {
     Config::default().seeds(0..2).run_test(
         "faults_without_a_workload",
         &SpecTest(|| {
             TestSpec::new()
                 .cluster(ClusterSpec::new().class("server", 3..=3, idle))
-                .workload(LastsTheDuration)
-                .faults(Faults::none().fault(Attrition::new()))
+                .faults(
+                    Faults::none()
+                        .fault(LastsTheDuration)
+                        .fault(Attrition::new()),
+                )
                 .duration(Duration::from_secs(10))
         }),
     );

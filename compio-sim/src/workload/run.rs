@@ -232,6 +232,11 @@ async fn execute(spec: TestSpec) {
     run.start_ends.set(crate::time::elapsed() + duration);
     set_buggify(buggify_on);
     {
+        // With no workloads, only the duration ends the phase; otherwise it
+        // would end at once and the faults would never run.
+        let mut full_duration = workloads
+            .is_empty()
+            .then(|| Box::pin(compio::time::sleep(duration)));
         let mut work = pin!(join_all(starts(&mut workloads, &cx, duration)));
         let mut chaos = Some(Box::pin(join_all(starts(
             &mut fault_workloads,
@@ -248,6 +253,12 @@ async fn execute(spec: TestSpec) {
                         fail(&name, Phase::Start, e);
                     }
                 }
+            }
+            if let Some(sleep) = full_duration.as_mut() {
+                if sleep.as_mut().poll(task).is_pending() {
+                    return Poll::Pending;
+                }
+                full_duration = None;
             }
             work.as_mut().poll(task)
         })

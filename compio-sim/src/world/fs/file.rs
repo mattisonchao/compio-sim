@@ -48,7 +48,10 @@ impl Fs {
                 }
                 let inode = &self.inodes[&ino];
                 match inode.kind {
-                    Kind::Dir if write => return Err(errno(libc::EISDIR)),
+                    // Linux refuses O_CREAT on a directory whatever the access.
+                    Kind::Dir if write || flags.contains(OFlags::CREATE) => {
+                        return Err(errno(libc::EISDIR));
+                    }
                     Kind::Dir => {}
                     _ if flags.contains(OFlags::DIRECTORY) => return Err(errno(libc::ENOTDIR)),
                     Kind::Symlink => return Err(errno(libc::ELOOP)),

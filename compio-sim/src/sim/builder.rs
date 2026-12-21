@@ -397,7 +397,7 @@ impl Builder {
         // simulation's entropy.
         let entered_sim = context::enter(shared.clone());
         shared.set_in_setup(true);
-        let stale_hash_keys = stale_hash_keys(self.check_determinism);
+        let stale_hash_keys = stale_hash_keys(self.seed, self.check_determinism);
         #[cfg(compio_sim)]
         let (world, context) = {
             let config = world::Config {
@@ -450,17 +450,20 @@ impl Builder {
 
 /// Whether the run must fail because this thread's hash-map keys predate
 /// the simulation (`check`), after warning once per thread when they do and
-/// it need not.
+/// it need not. Keys the runner made from `seed` before the build count as
+/// the simulation's own.
 ///
 /// Only the libc hooks see where the keys come from; without them the keys
 /// are the OS's anyway.
-fn stale_hash_keys(check: bool) -> bool {
+fn stale_hash_keys(seed: u64, check: bool) -> bool {
     #[cfg(all(compio_sim, target_os = "linux"))]
     {
         thread_local! {
             static WARNED: Cell<bool> = const { Cell::new(false) };
         }
-        if !crate::interpose::entropy::hash_keys_were_made() {
+        if !crate::interpose::entropy::hash_keys_were_made()
+            || crate::interpose::entropy::hash_keys_are_from(seed)
+        {
             return false;
         }
         if check {
@@ -470,6 +473,6 @@ fn stale_hash_keys(check: bool) -> bool {
             eprintln!("compio-sim: warning: {}", Error::StaleHashKeys);
         }
     }
-    let _ = check;
+    let _ = (seed, check);
     false
 }

@@ -7,6 +7,8 @@ use crate::process::Process;
 
 mod shared;
 
+#[cfg(all(compio_sim, target_os = "linux"))]
+pub(crate) use self::shared::setup_entropy;
 pub(crate) use self::shared::{DEFAULT_WALL_EPOCH, Shared};
 
 /// Who the run loop is driving: a process and one of its cores, or `None` for

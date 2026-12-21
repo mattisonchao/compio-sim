@@ -192,3 +192,21 @@ fn a_spec_that_builds_a_hash_map_passes_the_determinism_check() {
             }),
         );
 }
+
+#[test]
+fn builder_defaults_that_build_a_hash_map_pass_the_determinism_check() {
+    Config::default()
+        .seeds(0..2)
+        .check_determinism(true)
+        .configure(|_| {
+            let _settings: HashMap<u8, u8> = HashMap::new();
+        })
+        .run_test(
+            "defaults_with_a_hash_map",
+            &SpecTest(|| {
+                TestSpec::new()
+                    .cluster(ClusterSpec::new().class("server", 1..=1, idle))
+                    .duration(Duration::from_secs(1))
+            }),
+        );
+}

@@ -1,11 +1,11 @@
 ---
 name: buggify
-description: Inject rare but legal behaviour into library code with buggify!, force named failpoints on, off or with a value from a test, keep per-process state with process_local! so simulated crashes lose it, and per-core state with core_local! so simulated cores do not share a thread_local!. Use when hardening code for simulation testing, when replacing a failpoint registry, when state leaks across simulated process restarts, or when a per-thread registry is shared by simulated cores.
+description: Inject rare but legal behaviour into library code with buggify!, force named failpoints on, off or with a value from a test, pause code at named barriers and resume it from a test, keep per-process state with process_local! so simulated crashes lose it, and per-core state with core_local! so simulated cores do not share a thread_local!. Use when hardening code for simulation testing, when replacing a failpoint registry, when state leaks across simulated process restarts, or when a per-thread registry is shared by simulated cores.
 ---
 
-# buggify!, process_local! and core_local!
+# buggify!, barriers, process_local! and core_local!
 
-All three live in `compio-sim-buggify`, a tiny crate without dependencies. Library code can depend on it directly; compio-sim stays a dev-dependency. Without `--cfg compio_sim` it compiles away. compio-sim re-exports the macros.
+All of them live in `compio-sim-buggify`, a tiny crate without dependencies. Library code can depend on it directly; compio-sim stays a dev-dependency. Without `--cfg compio_sim` it compiles away. compio-sim re-exports the macros.
 
 ```toml
 [dependencies]
@@ -115,6 +115,39 @@ async fn reader_survives_a_failed_wal_read() {
 ```
 
 Unlike a registry, the sites still fire on their own in other seeds, so the same code paths get random coverage in every sweep. In a `TestSpec`, force on the builder: `.configure(|b| { b.buggify_force("wal-read-next"); })`.
+
+## Barriers
+
+A failpoint changes what the code does. A barrier only stops it, so a test can line up a race on purpose: pause the system "after the log append, before the ack", look at it, then let it go on. Mark the point in the code under test:
+
+```rust
+async fn append(&self, entry: Entry) -> io::Result<()> {
+    self.log.append(&entry).await?;
+    compio_sim_buggify::barrier("after-append").await?;
+    self.ack(entry).await
+}
+```
+
+In the test, register a barrier of that name, wait for a task to reach it, check the state while it is paused, and resume it. You can also fail it (its `barrier` call returns your error) or let it go on after a delay:
+
+```rust
+use compio_sim::barrier::Barrier;
+
+#[compio_sim::test]
+async fn a_leader_change_between_append_and_ack() {
+    let barrier = Barrier::new("after-append");
+    // .. start the cluster and send a write ..
+    let paused = barrier.wait().await;
+    assert_eq!(paused.process(), Some(leader));
+    // .. partition the leader, elect another, check what clients see ..
+    paused.resume(); // or paused.fail(err), or paused.resume_after(delay)
+}
+```
+
+- Tasks reach a barrier, and `wait` hands them out, in the order the seed's schedule runs them, so the test replays like any other. Several tasks can wait at one barrier at once, each with its own `Paused`.
+- `barrier` returns `Ok(())` at once when no barrier of its name is registered, outside a simulation, and without `--cfg compio_sim`. It draws nothing and wakes nothing, so adding barriers to library code leaves every seed's run unchanged.
+- Dropping a `Paused` resumes its task. Dropping the `Barrier` unregisters it and resumes the tasks paused there that `wait` has not handed out.
+- A barrier that no task reaches never fires: wrap `wait` in `compio::time::timeout`, and check `Barrier::reached()`.
 
 ## process_local!
 

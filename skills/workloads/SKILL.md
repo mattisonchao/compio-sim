@@ -51,7 +51,28 @@ Workloads run outside any process and are never killed; `Group::outside()` names
 | `DiskFailures` | Failed fsyncs that drop dirty pages, latent read errors, slow operations, cancelled writes that land, an optional space limit |
 | `ClockSkew` | Moves machine wall clocks (`SystemTime::now` in their processes) |
 
-`Faults::random()` turns each built-in on for half the seeds; `with` and `maybe` add others. A fault workload is an ordinary `Workload`, so you can write your own. The same faults are functions for hand-written tests: `compio_sim::net::{partition, partition_oneway, heal, heal_all, clog, add_latency, reset, set_udp_*, set_cancelled_accept_lands}`, `Disk::{set_faults, set_capacity, latent_error}` and `time::set_clock_skew`.
+`Faults::random()` turns each built-in on for half the seeds; `with` and `maybe` add others. A fault workload is an ordinary `Workload`, so you can write your own. The same faults are functions for hand-written tests: `compio_sim::net::{partition, partition_oneway, heal, heal_all, clog, hold, release, add_latency, reset, set_udp_*, set_cancelled_accept_lands}`, `Disk::{set_faults, set_capacity, latent_error}` and `time::set_clock_skew`.
+
+### Holding a link until something happens
+
+A clog ends after a fixed time. To hold messages until a condition holds ("deliver this reply only after the leader changed"), hold the link and release it yourself:
+
+```rust
+use compio_sim::net::{self, Group, Protocol};
+
+net::hold(client, leader);                  // or hold_oneway(from, to)
+// ... the client sends its request; nothing between them is delivered ...
+for m in net::in_flight(client, leader) {   // a snapshot: id, protocol, from/to machine,
+    assert!(m.held);                        // source/destination address, len, sent
+    if m.protocol == Protocol::Udp && m.len > 1000 {
+        assert!(net::drop_held(m.id));      // lose one held datagram
+    }
+}
+elect_new_leader().await;
+net::release(client, leader);               // held messages leave now, in send order
+```
+
+Messages already on their way when the hold starts arrive as planned, as with a clog. On release each held message leaves with a fresh latency from the seed, after what is already on its link, so a stream's bytes stay in order. TCP segments can't be dropped (TCP would resend them); `net::reset` fails a connection instead. A partition comes first: what it drops or keeps is not held, and a link still partitioned at release keeps the released TCP segments and loses the released datagrams. `heal` ends partitions only; `heal_all` releases holds too. A killed process's FIN or RST waits behind its held data, as its kernel would send it; a machine that loses power loses what the holds kept from it. A hold never touches traffic within one machine, and nothing changes for seeds that don't hold.
 
 `DiskFailures` is not in `Faults::random()`: a store that trusts its disk is right to break when the disk lies. The example survives failed fsyncs because a server that sees a disk error restarts itself and serves only what is durable.
 

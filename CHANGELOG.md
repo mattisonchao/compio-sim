@@ -16,6 +16,10 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   (#121).
 - `accept` on a datagram socket fails with `EOPNOTSUPP`, not `EINVAL`
   (#122).
+- A path that goes up with `..` after a symlink goes up from where the
+  link points, and `..` after a regular file fails with `ENOTDIR`, as on
+  Linux; the simulation resolved `..` before the symlinks and could open
+  a different file (#126).
 
 ## 0.4.3 (2026-12-21)
 

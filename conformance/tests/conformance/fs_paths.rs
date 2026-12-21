@@ -1,5 +1,5 @@
-//! Path resolution: symlink loops, and the errors of renames, hard links
-//! and opens that a path's kind refuses.
+//! Path resolution: `..` after a symlink or a file, symlink loops, and the
+//! errors of renames, hard links and opens that a path's kind refuses.
 
 use std::io::ErrorKind;
 
@@ -11,6 +11,25 @@ async fn write(path: &std::path::Path, data: &[u8]) {
 }
 
 conformance! {
+    /// Pins: `..` after a symlink goes up from where the link points, not from the link's own directory.
+    async fn dotdot_after_a_symlink_follows_the_link() {
+        let dir = Scratch::new();
+        fs::create_dir(dir.join("sub")).await.unwrap();
+        fs::create_dir(dir.join("sub/inner")).await.unwrap();
+        write(&dir.join("f"), b"top").await;
+        write(&dir.join("sub/f"), b"sub").await;
+        fs::symlink(dir.join("sub/inner"), dir.join("link")).await.unwrap();
+        assert_eq!(fs::read(dir.join("link/../f")).await.unwrap(), b"sub");
+    }
+
+    /// Pins: `..` after a regular file fails with ENOTDIR.
+    async fn dotdot_after_a_file_is_not_a_directory() {
+        let dir = Scratch::new();
+        write(&dir.join("f"), b"x").await;
+        let err = fs::read(dir.join("f/../f")).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOTDIR));
+    }
+
     /// Pins: two symlinks pointing at each other fail with ELOOP; O_NOFOLLOW on a symlink fails with ELOOP; O_DIRECTORY on a file fails with ENOTDIR.
     async fn symlink_loops_and_open_flags() {
         let dir = Scratch::new();

@@ -111,6 +111,11 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
                         st.socket_mut(h)?.local = Some(Addr::Inet(a));
                         return Ok(());
                     }
+                    // A wildcard and a specific address on one port, all
+                    // with `SO_REUSEPORT`: each keeps its own address, and
+                    // traffic goes to the most specific.
+                    None if st.socket(h)?.reuse_port()
+                        && overlapping_reuse_port(st, kind, host, a, dual) => {}
                     _ => return Err(errno(libc::EADDRINUSE)),
                 }
             }
@@ -264,5 +269,31 @@ fn taken_for(st: &State, host: Host, local: SocketAddr, peer: &Addr) -> bool {
                 && t.until > st.now
                 && overlaps(local, false, t.addr, t.dual)
                 && !(t.connect_bound && t.peer.as_ref() != Some(peer))
+        })
+}
+
+/// Whether every socket of `kind` bound on `host` to an address that
+/// overlaps `addr` (`dual` for a dual-stack `[::]`), and every socket that
+/// shares its address, has `SO_REUSEPORT`, as Linux needs to bind `addr`
+/// beside them.
+fn overlapping_reuse_port(
+    st: &State,
+    kind: Kind,
+    host: Host,
+    addr: SocketAddr,
+    dual: bool,
+) -> bool {
+    st.net
+        .bound
+        .iter()
+        .filter(|((k, o, b), holder)| {
+            let Addr::Inet(b) = b else { return false };
+            *k == kind && *o == host && overlaps(addr, dual, *b, st.net.dual_stack.contains(holder))
+        })
+        .all(|(_, holder)| {
+            st.net
+                .group(*holder)
+                .iter()
+                .all(|m| st.socket(*m).is_ok_and(Socket::reuse_port))
         })
 }

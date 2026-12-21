@@ -23,6 +23,12 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - `Disk::latent_error` takes a range past the largest offset instead of
   panicking on overflow (#127).
 
+### Changed
+
+- Seeds whose code opens a path with `..` after a symlink can replay
+  differently than in 0.4.3: such a path now names the file Linux would,
+  not the one the old lexical resolution picked (#126).
+
 ## 0.4.3 (2026-12-21)
 
 ### Fixed

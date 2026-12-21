@@ -46,6 +46,11 @@ pub(crate) struct Config {
     /// Whether the network logs each message it handles; see
     /// `net::log`.
     pub(crate) net_log: bool,
+    /// The range hosts pick ephemeral ports from.
+    pub(crate) ephemeral_ports: std::ops::RangeInclusive<u16>,
+    /// The default send and receive buffer sizes of TCP and UDP sockets.
+    pub(crate) tcp_buffers: (usize, usize),
+    pub(crate) udp_buffers: (usize, usize),
 }
 
 impl Default for Config {
@@ -62,6 +67,10 @@ impl Default for Config {
             time_wait: Some(Duration::from_secs(60)),
             tcp_failure: crate::net::TcpFailure::new(),
             net_log: net::log_from_env(),
+            // Linux's `net.ipv4.ip_local_port_range`.
+            ephemeral_ports: 32768..=60999,
+            tcp_buffers: net::DEFAULT_BUFFERS,
+            udp_buffers: net::DEFAULT_BUFFERS,
         }
     }
 }
@@ -140,7 +149,8 @@ pub(crate) struct State {
 
 impl State {
     pub(super) fn new(shared: Rc<Shared>, config: Config) -> Self {
-        let net = net::Net::with_log(config.net_log);
+        let mut net = net::Net::with_log(config.net_log);
+        net.set_default_ports(config.ephemeral_ports.clone());
         Self {
             config,
             host: Host::ROOT,

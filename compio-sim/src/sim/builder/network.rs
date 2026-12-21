@@ -1,5 +1,6 @@
 //! The settings of the simulated network (`--cfg compio_sim` only).
 
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use super::Builder;
@@ -135,6 +136,50 @@ impl Builder {
     /// ```
     pub fn tcp_failure(&mut self, failure: crate::net::TcpFailure) -> &mut Self {
         self.world.tcp_failure = failure;
+        self
+    }
+
+    /// Sets the range every machine of the simulated network picks
+    /// ephemeral ports from (`--cfg compio_sim` only), as Linux's
+    /// `net.ipv4.ip_local_port_range` does. Defaults to Linux's
+    /// `32768..=60999`. [`net::set_ephemeral_ports`](crate::net::set_ephemeral_ports)
+    /// gives machines a range of their own while the simulation runs.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `ports` is empty or starts at port 0.
+    pub fn ephemeral_ports(&mut self, ports: RangeInclusive<u16>) -> &mut Self {
+        crate::net::check_ports(&ports);
+        self.world.ephemeral_ports = ports;
+        self
+    }
+
+    /// Sets the send and receive buffer sizes of a new TCP socket on the
+    /// simulated network (`--cfg compio_sim` only), as `getsockopt`
+    /// reports them for `SO_SNDBUF` and `SO_RCVBUF` until the socket sets
+    /// its own. Defaults to Linux's 16384 and 131072 bytes (the middle
+    /// values of `net.ipv4.tcp_wmem` and `tcp_rmem`).
+    ///
+    /// A write waits while the bytes the peer has not read fill this
+    /// socket's send buffer and the peer's receive buffer, so small buffers
+    /// make writers wait for slow readers sooner.
+    ///
+    /// ```
+    /// let mut builder = compio_sim::Builder::new();
+    /// builder.tcp_buffers(4096, 8192);
+    /// ```
+    pub fn tcp_buffers(&mut self, send: usize, receive: usize) -> &mut Self {
+        self.world.tcp_buffers = (send, receive);
+        self
+    }
+
+    /// Sets the send and receive buffer sizes of a new UDP socket on the
+    /// simulated network (`--cfg compio_sim` only), as `getsockopt`
+    /// reports them for `SO_SNDBUF` and `SO_RCVBUF` until the socket sets
+    /// its own. Defaults to 16384 and 131072 bytes, as for TCP. The
+    /// simulated network does not limit queued datagrams by them.
+    pub fn udp_buffers(&mut self, send: usize, receive: usize) -> &mut Self {
+        self.world.udp_buffers = (send, receive);
         self
     }
 }

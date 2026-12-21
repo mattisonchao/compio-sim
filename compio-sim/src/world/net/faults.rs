@@ -10,7 +10,7 @@ use compio::driver::sim::SimHandle;
 use super::failure::break_connection;
 use super::hold::send_released;
 use super::packet::{release, send_healed};
-use super::{Addr, EPHEMERAL_PORTS, Flight, Kind, Net, Socket, SocketState, Stream};
+use super::{Addr, Flight, Kind, Net, Socket, SocketState, Stream};
 use crate::Stream as RandomStream;
 use crate::world::{Host, Object, State};
 
@@ -188,9 +188,10 @@ pub(crate) fn rebind_nat(st: &mut State, hosts: &BTreeSet<Host>, address: bool) 
         } else {
             old.ip()
         };
-        let span = u64::from(EPHEMERAL_PORTS.end() - EPHEMERAL_PORTS.start()) + 1;
+        let ports = st.net.ephemeral_ports(host);
+        let span = u64::from(ports.end() - ports.start()) + 1;
         let outer = loop {
-            let port = EPHEMERAL_PORTS.start() + st.shared.below(RandomStream::Net, span) as u16;
+            let port = ports.start() + st.shared.below(RandomStream::Net, span) as u16;
             let outer = SocketAddr::new(ip, port);
             let taken = outer == old
                 || st.net.nat_in.contains_key(&outer)

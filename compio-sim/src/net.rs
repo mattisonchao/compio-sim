@@ -62,10 +62,13 @@ use crate::world::{Host, State, net as world};
 
 mod in_flight;
 mod latency;
+mod settings;
 mod tcp_failure;
 
 pub use self::in_flight::{InFlight, MessageId, Protocol};
 pub use self::latency::{Latency, LatencyDistribution, set_latency, set_latency_between};
+pub(crate) use self::settings::check_ports;
+pub use self::settings::{established, set_ephemeral_ports};
 pub use self::tcp_failure::{TcpFailure, set_tcp_failure, set_tcp_failure_between};
 
 /// Registers `ip` as an address of the host `name` for name resolution, as an

@@ -7,7 +7,7 @@ use compio::driver::sim::SimHandle;
 use socket2::SockAddr;
 
 use super::table::overlaps;
-use super::{Addr, EPHEMERAL_PORTS, Kind, Net, Socket, SocketState};
+use super::{Addr, Kind, Net, Socket, SocketState};
 use crate::world::{Host, Object, State, errno};
 
 /// Whether a connection holds the TCP address `addr` of `host` against
@@ -231,10 +231,11 @@ pub(super) fn bind_to_route(st: &mut State, h: SimHandle, dest: &Addr) -> io::Re
 /// Out of ports, the connect fails with `EADDRNOTAVAIL`.
 fn connect_port(st: &mut State, host: Host, ip: IpAddr, dest: &SocketAddr) -> io::Result<u16> {
     let peer = Addr::Inet(*dest);
-    let span = EPHEMERAL_PORTS.end() - EPHEMERAL_PORTS.start() + 1;
+    let ports = st.net.ephemeral_ports(host);
+    let span = ports.end() - ports.start() + 1;
     for _ in 0..span {
         let next = st.net.next_port.entry(host).or_default();
-        let port = EPHEMERAL_PORTS.start() + *next % span;
+        let port = ports.start() + *next % span;
         *next = next.wrapping_add(1);
         if !taken_for(st, host, SocketAddr::new(ip, port), &peer) {
             return Ok(port);

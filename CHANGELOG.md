@@ -25,6 +25,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   their flow control from these, so they hold more in flight (#108).
 - `shutdown(SHUT_RD)` on a TCP listener frees its address for another
   socket, as on Linux, instead of keeping it bound (#109).
+- `Disk::boot` leaves out image entries under a missing directory, as
+  `Disk::snapshot` does, instead of keeping them where a new directory of
+  that name would show them (#110).
 
 ### Changed
 

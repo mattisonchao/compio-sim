@@ -2,13 +2,14 @@
 //! `Disk::boot` makes of an image, edited or not, with `--cfg compio_sim`.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
+use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use compio::fs::{OpenOptions, Permissions};
 use compio::io::AsyncWriteAtExt;
 use compio_sim::Builder;
-use compio_sim::fs::{Disk, ImageEntry};
+use compio_sim::fs::{Disk, DiskImage, ImageEntry};
 
 fn run<T>(f: impl AsyncFnOnce(Disk) -> T) -> T {
     let mut sim = Builder::new().seed(1).build().unwrap();
@@ -60,5 +61,24 @@ fn an_image_boots_back_to_itself() {
         assert_eq!(read("/data/link").await.unwrap(), b"abc");
         let meta = compio::fs::metadata("/data/f").await.unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    });
+}
+
+#[test]
+fn an_entry_whose_directory_is_missing_does_not_come_back_with_it() {
+    run(async |disk| {
+        let mut image: DiskImage = disk.image();
+        image.write("/gone/f", 0, b"orphan");
+        disk.boot(&image);
+        let err = read("/gone/f").await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+        assert_eq!(disk.usage(), 0, "the orphan holds no bytes");
+
+        // A new directory of that name is empty.
+        compio::fs::create_dir("/gone").await.unwrap();
+        let err = read("/gone/f").await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+        compio::fs::remove_dir("/gone").await.unwrap();
+        assert_eq!(disk.image().entry("/gone/f"), None);
     });
 }

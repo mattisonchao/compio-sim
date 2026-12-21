@@ -279,3 +279,33 @@ conformance! {
         assert_eq!((&first, second[0]), (b"abc", b'd'));
     }
 }
+
+conformance! {
+    /// Pins: a UDP datagram carries at most 65507 bytes over IPv4 and 65527
+    /// over IPv6; a larger one fails with EMSGSIZE and the largest arrives
+    /// whole.
+    async fn udp_datagrams_are_limited_to_an_ip_packet() {
+        for (ip, max) in [(v4(), 65_507), (v6(), 65_527)] {
+            let (a, b) = udp_pair(ip);
+            let to = b.local_addr().unwrap();
+            let data = vec![7u8; max + 1];
+            let err = a.send_to(&data, to).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EMSGSIZE), "{ip}: {err}");
+            assert_eq!(a.send_to(&data[..max], to).unwrap(), max);
+            let mut buf = vec![0u8; max + 100];
+            assert_eq!(b.recv(&mut buf).unwrap(), max, "{ip}");
+        }
+    }
+
+    /// Pins: a dual-stack IPv6 socket sending to an IPv4-mapped address is
+    /// held to IPv4's limit of 65507 bytes.
+    async fn a_mapped_destination_takes_the_ipv4_limit() {
+        let b = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let a = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).unwrap();
+        let port = b.local_addr().unwrap().port();
+        let to = SocketAddr::from((Ipv4Addr::LOCALHOST.to_ipv6_mapped(), port));
+        let err = a.send_to(&vec![0u8; 65_508], to).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EMSGSIZE));
+        assert_eq!(a.send_to(&vec![0u8; 65_507], to).unwrap(), 65_507);
+    }
+}

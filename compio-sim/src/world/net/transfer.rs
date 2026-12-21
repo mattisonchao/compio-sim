@@ -102,6 +102,11 @@ fn send_now(
                     .ok_or_else(|| errno(libc::EDESTADDRREQ))?,
             };
             autobind(st, h, Some(&dest))?;
+            if let Addr::Inet(to) = &dest
+                && data.len() > max_datagram(to)
+            {
+                return Err(errno(libc::EMSGSIZE));
+            }
             let socket = st.socket(h)?;
             let tos = socket.send_tos(control);
             let to_host = st.net.route(socket.host, &dest);
@@ -177,6 +182,19 @@ fn send_now(
             Ok(len)
         }
         _ => Err(errno(libc::ENOTCONN)),
+    }
+}
+
+/// The largest UDP payload Linux sends to `to` in one datagram: an IP
+/// packet's 65535 bytes less the UDP header and, over IPv4, the IP header
+/// (IPv6's payload length leaves its header out). Larger fails with
+/// `EMSGSIZE`.
+fn max_datagram(to: &SocketAddr) -> usize {
+    const UDP_HEADER: usize = 8;
+    const IPV4_HEADER: usize = 20;
+    match to {
+        SocketAddr::V4(_) => 65_535 - IPV4_HEADER - UDP_HEADER,
+        SocketAddr::V6(_) => 65_535 - UDP_HEADER,
     }
 }
 

@@ -3,7 +3,12 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
-## Unreleased
+## 0.4.3 (unreleased)
+
+### Fixed
+
+- A UDP datagram larger than one IP packet carries (65507 bytes over IPv4,
+  65527 over IPv6) fails with `EMSGSIZE` instead of being sent (#98).
 
 ### Changed
 

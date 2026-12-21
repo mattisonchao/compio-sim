@@ -43,12 +43,14 @@ sim_cfg := if os() == "linux" { "--cfg compio_sim" } else { "" }
 # Seeds of one test to run at once in the sweeps: one per CPU with the
 # simulated I/O backend, where the simulated tests keep to the simulated
 # network and disks; one at a time elsewhere. A `COMPIO_SIM_JOBS` already
-# set wins.
+# set wins. Each simulated socket holds a real placeholder pipe, so seeds
+# running at once need more fds than a 1024 soft limit allows: `sim-test`
+# raises the soft limit to the hard one.
 sim_jobs := if os() == "linux" { "0" } else { "1" }
 
 # Run every simulated test over more seeds, each seed twice to check it replays, e.g. `just sim-test 1000`. On Linux this includes the simulated-I/O tests (`--cfg compio_sim`) and runs each test's seeds in parallel, one per CPU. Builds with the optimized `sim` profile, assertions on.
 sim-test seeds="64" *args:
-    RUSTFLAGS="${RUSTFLAGS:-} {{sim_cfg}}" COMPIO_SIM_SEEDS={{seeds}} COMPIO_SIM_CHECK_DETERMINISM=1 COMPIO_SIM_JOBS="${COMPIO_SIM_JOBS:-{{sim_jobs}}}" cargo test --workspace --profile sim {{args}}
+    ulimit -Sn "$(ulimit -Hn)" 2>/dev/null || true; RUSTFLAGS="${RUSTFLAGS:-} {{sim_cfg}}" COMPIO_SIM_SEEDS={{seeds}} COMPIO_SIM_CHECK_DETERMINISM=1 COMPIO_SIM_JOBS="${COMPIO_SIM_JOBS:-{{sim_jobs}}}" cargo test --workspace --profile sim {{args}}
 
 # Replay one seed, e.g. `just sim-replay 17 retries`, built as `sim-test` builds it (the `sim` profile).
 sim-replay seed *args:

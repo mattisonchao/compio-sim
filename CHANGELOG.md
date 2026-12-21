@@ -12,7 +12,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   (`COMPIO_SIM_JOBS=0`; a `COMPIO_SIM_JOBS` already set wins). It builds
   with a new `sim` profile: optimized, with debug assertions and overflow
   checks. `just sim-replay` builds with the same profile, so a failing
-  seed replays as it ran in the sweep.
+  seed replays as it ran in the sweep. The sweep raises the soft limit
+  on open files to the hard limit, since each simulated socket holds a
+  real placeholder fd and many seeds at once can pass 1024.
 
 ## 0.4.2 (unreleased)
 

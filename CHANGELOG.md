@@ -13,6 +13,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - Dissolving a UDP association (a connect to `AF_UNSPEC`) gives back a
   port the system picked and an address a route chose, as on Linux; an
   address or a port the program bound stays (#153).
+- Shutting down a UDP socket for writing makes later sends fail with
+  `EPIPE`, as on Linux, even when the shutdown itself fails with
+  `ENOTCONN` (#154).
 
 ## 0.4.7 (2026-12-22)
 

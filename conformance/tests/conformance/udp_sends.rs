@@ -3,7 +3,9 @@
 //! a datagram, or answers that none does.
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
+use compio::time::sleep;
 use compio_sim_conformance::conformance;
 use socket2::{Domain, SockAddr, Socket, Type};
 
@@ -29,6 +31,11 @@ fn name(s: &Socket) -> SocketAddr {
 
 fn send_errno(r: std::io::Result<usize>) -> Option<i32> {
     r.unwrap_err().raw_os_error()
+}
+
+/// Lets a datagram, or the ICMP error it draws, arrive.
+async fn settle() {
+    sleep(Duration::from_millis(20)).await;
 }
 
 conformance! {
@@ -70,5 +77,17 @@ conformance! {
         assert_eq!(send_errno(s.send(b"x")), Some(libc::EDESTADDRREQ));
         assert_eq!(name(&s).ip(), Ipv4Addr::LOCALHOST);
         assert_ne!(name(&s).port(), 0);
+    }
+
+    /// Pins: shutting a UDP socket down for writing makes every later send fail with EPIPE, even when it has no peer and the shutdown itself fails with ENOTCONN, and after a connect.
+    async fn a_udp_write_shutdown_stops_sends() {
+        let peer = bound();
+        let s = udp();
+        assert_eq!(s.shutdown(std::net::Shutdown::Write).unwrap_err().raw_os_error(), Some(libc::ENOTCONN));
+        assert_eq!(send_errno(s.send_to(b"x", &peer.local_addr().unwrap())), Some(libc::EPIPE));
+        s.connect(&peer.local_addr().unwrap()).unwrap();
+        assert_eq!(send_errno(s.send(b"x")), Some(libc::EPIPE));
+        settle().await;
+        assert!(peer.recv_from(&mut [std::mem::MaybeUninit::new(0); 4]).is_err());
     }
 }

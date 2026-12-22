@@ -128,6 +128,12 @@ fn send_now(
             {
                 return Err(errno(libc::EMSGSIZE));
             }
+            // As on Linux, a send fails after a shutdown for writing.
+            if let SocketState::Dgram(d) = &st.socket(h)?.state
+                && d.write_shut
+            {
+                return Err(errno(libc::EPIPE));
+            }
             let socket = st.socket(h)?;
             let tos = socket.send_tos(control);
             let to_host = st.net.route(socket.host, &dest);

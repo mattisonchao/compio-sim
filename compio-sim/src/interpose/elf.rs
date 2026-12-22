@@ -47,9 +47,20 @@ pub(crate) fn symbols_contain(path: &Path, needle: &[u8]) -> io::Result<Option<b
         let mut names = vec![0; size];
         file.seek(SeekFrom::Start(offset))?;
         file.read_exact(&mut names)?;
-        return Ok(Some(names.windows(needle.len()).any(|w| w == needle)));
+        return Ok(Some(contains(&names, needle)));
     }
     Ok(None)
+}
+
+/// Whether `needle` occurs in `haystack`. A string table runs to megabytes,
+/// so each position is ruled out on its first byte before a full compare.
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some(&first) = needle.first() else {
+        return true;
+    };
+    haystack
+        .windows(needle.len())
+        .any(|w| w[0] == first && w == needle)
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> u16 {

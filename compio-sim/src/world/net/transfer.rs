@@ -1,5 +1,6 @@
 //! Sending and receiving on a socket.
 
+use std::collections::VecDeque;
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::task::Poll;
@@ -338,14 +339,10 @@ fn poll_recv(
         SocketState::Stream(stream) => {
             if !stream.inbox.is_empty() {
                 let mut n = 0;
-                'fill: for buf in bufs.iter_mut() {
-                    for b in buf.iter_mut() {
-                        if n == limit {
-                            break 'fill;
-                        }
-                        *b = stream.inbox[n];
-                        n += 1;
-                    }
+                for buf in bufs.iter_mut() {
+                    let take = buf.len().min(limit - n);
+                    copy_from(&stream.inbox, n, &mut buf[..take]);
+                    n += take;
                 }
                 if !peek {
                     stream.inbox.drain(..n);
@@ -408,5 +405,19 @@ fn poll_recv(
         SocketState::Connecting { .. } | SocketState::Idle | SocketState::Listening { .. } => {
             Poll::Ready(Err(errno(libc::ENOTCONN)))
         }
+    }
+}
+
+/// Copy the bytes of `inbox` from `start` on into all of `out`.
+fn copy_from(inbox: &VecDeque<u8>, start: usize, out: &mut [u8]) {
+    let (front, back) = inbox.as_slices();
+    let len = out.len();
+    if start < front.len() {
+        let k = (front.len() - start).min(len);
+        out[..k].copy_from_slice(&front[start..start + k]);
+        out[k..].copy_from_slice(&back[..len - k]);
+    } else {
+        let s = start - front.len();
+        out.copy_from_slice(&back[s..s + len]);
     }
 }

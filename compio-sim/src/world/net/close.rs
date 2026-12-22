@@ -5,6 +5,7 @@ use std::net::Shutdown;
 
 use compio::driver::sim::SimHandle;
 
+use super::arrive::{stream_mut, wake_writer};
 use super::bind::release_port;
 use super::connect::clear_connect_timeout;
 use super::options::clear_keepalive;
@@ -27,8 +28,10 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
         SocketState::Listening { .. } => {
             if matches!(how, Shutdown::Read | Shutdown::Both) {
                 // As Linux's tcp_disconnect, which also forgets a shutdown
-                // recorded before the socket listened.
-                socket.idle_shut = (false, false);
+                // recorded before a TCP socket listened.
+                if !unix {
+                    socket.idle_shut = (false, false);
+                }
                 stop_listening(st, h);
             }
             return Ok(());
@@ -45,31 +48,53 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
             };
         }
         // A Unix datagram socket, connected or not, keeps its shutdown, as
-        // on Linux: a send after `SHUT_WR` fails with `EPIPE`.
+        // on Linux: a send after `SHUT_WR` fails with `EPIPE`, and so does a
+        // send to it after `SHUT_RD`.
         SocketState::Dgram(dgram) => {
             if matches!(how, Shutdown::Write | Shutdown::Both) {
                 dgram.write_shut = true;
             }
+            if matches!(how, Shutdown::Read | Shutdown::Both) {
+                dgram.read_shut = true;
+            }
             return Ok(());
         }
-        // Linux shuts a Unix socket down in any state.
-        _ if unix => return Ok(()),
-        // Linux records a TCP socket's shutdown before it connects, though
-        // the call fails: a connection it makes later starts shut that way.
-        SocketState::Idle if !unix => {
+        // Linux records a stream socket's shutdown before it connects, and a
+        // connection it makes later starts shut that way. It shuts a Unix
+        // socket down in any state; for TCP the call fails.
+        SocketState::Idle => {
             let (read, write) = &mut socket.idle_shut;
             *read |= matches!(how, Shutdown::Read | Shutdown::Both);
             *write |= matches!(how, Shutdown::Write | Shutdown::Both);
-            return Err(errno(libc::ENOTCONN));
+            return if unix {
+                Ok(())
+            } else {
+                Err(errno(libc::ENOTCONN))
+            };
         }
+        _ if unix => return Ok(()),
         _ => return Err(errno(libc::ENOTCONN)),
     };
-    if matches!(how, Shutdown::Read | Shutdown::Both) {
+    let read = matches!(how, Shutdown::Read | Shutdown::Both);
+    if read {
         stream.read_shut = true;
         stream.readers.wake_all();
     }
+    // A Unix peer's writes waiting for room fail now, as on Linux.
+    if read
+        && unix
+        && let Some(peer) = stream.peer
+        && let Some(other) = stream_mut(st, peer)
+    {
+        wake_writer(other);
+    }
+    let Some(stream) = stream_mut(st, h) else {
+        return Ok(());
+    };
     if matches!(how, Shutdown::Write | Shutdown::Both) && !stream.write_shut {
         stream.write_shut = true;
+        // A write waiting for room fails now with `EPIPE`, as on Linux.
+        wake_writer(stream);
         stream.fin_first = !stream.eof;
         if let Some(peer) = stream.peer {
             transmit(

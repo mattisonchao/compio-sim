@@ -26,6 +26,14 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - A bind that fails because the port is taken resets the address a
   socket still reports after a refused connect to the wildcard, keeping
   the port, as on Linux (#178).
+- Unix sockets follow Linux's af_unix where it differs from IP: a
+  datagram socket finds its peer, a socket, when it connects or sends
+  (`ECONNREFUSED`, `ENOENT`, `EPERM`), and leaving it drops what was
+  received; connecting and sending bind no name; a peer is named as it
+  is when asked; and errors and shutdowns are af_unix's (#182).
+- A stream write waiting for room on full buffers fails with `EPIPE` when
+  its socket shuts down writing, as on Linux, instead of waiting forever
+  (#183).
 
 ### Changed
 
@@ -35,6 +43,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   connect can replay differently than in 0.4.9: these sockets now
   connect, close, and keep their names as on Linux (#150, #176, #177,
   #178).
+- Seeds that use Unix sockets can replay differently than in 0.4.9:
+  their calls now succeed and fail, and name their peers, as on Linux
+  (#182).
 
 ## 0.4.9 (2026-12-22)
 

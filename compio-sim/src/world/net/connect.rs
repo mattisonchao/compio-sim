@@ -9,7 +9,7 @@ use std::task::{Poll, Waker};
 use compio::driver::sim::{OpCx, OpId, SimHandle};
 use socket2::SockAddr;
 
-use super::bind::{autobind, bind_to_route, forget_route};
+use super::bind::{autobind, bind_to_route, dissolve, forget_route};
 use super::packet::transmit;
 use super::waiters::{self, Waiters};
 use super::{Addr, Kind, Packet, Socket, SocketState};
@@ -88,6 +88,7 @@ pub(crate) fn connect(
         && matches!(socket.state, SocketState::Dgram(_))
     {
         socket.peer = None;
+        dissolve(st, h);
         return Poll::Ready(Ok(()));
     }
     // Linux binds a datagram socket's port before it looks at the address,

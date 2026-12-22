@@ -10,6 +10,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - A UDP send binds the socket's port before it looks at the destination,
   so one that fails leaves the socket bound, and a `sendto` to port 0
   fails with `EINVAL`, as on Linux (#152).
+- Dissolving a UDP association (a connect to `AF_UNSPEC`) gives back a
+  port the system picked and an address a route chose, as on Linux; an
+  address or a port the program bound stays (#153).
 
 ## 0.4.7 (2026-12-22)
 

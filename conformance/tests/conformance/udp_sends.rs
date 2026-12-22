@@ -17,6 +17,12 @@ fn udp() -> Socket {
     s
 }
 
+fn bound() -> Socket {
+    let s = udp();
+    s.bind(&v4(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    s
+}
+
 fn name(s: &Socket) -> SocketAddr {
     s.local_addr().unwrap().as_socket().unwrap()
 }
@@ -37,5 +43,32 @@ conformance! {
     async fn a_udp_sendto_port_zero_fails() {
         let s = udp();
         assert_eq!(send_errno(s.send_to(b"x", &v4(Ipv4Addr::LOCALHOST, 0))), Some(libc::EINVAL));
+    }
+
+    /// Pins: dissolving a UDP association (connect to AF_UNSPEC) gives back a port the system picked and the address a route chose (getsockname shows 0.0.0.0:0), but keeps an address the program bound, which the next send binds again.
+    async fn a_udp_disconnect_gives_back_what_the_connect_chose() {
+        let peer = bound();
+        let unspec = {
+            let storage = socket2::SockAddrStorage::zeroed();
+            // SAFETY: a zeroed storage with an AF_UNSPEC family is a valid
+            // address of a family's length.
+            #[allow(unsafe_code)]
+            unsafe {
+                SockAddr::new(storage, size_of::<libc::sa_family_t>() as u32)
+            }
+        };
+        let s = udp();
+        s.connect(&peer.local_addr().unwrap()).unwrap();
+        assert_eq!(name(&s).ip(), Ipv4Addr::LOCALHOST);
+        s.connect(&unspec).unwrap();
+        assert_eq!(name(&s), SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)));
+
+        let s = bound();
+        s.connect(&peer.local_addr().unwrap()).unwrap();
+        s.connect(&unspec).unwrap();
+        assert_eq!(name(&s), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+        assert_eq!(send_errno(s.send(b"x")), Some(libc::EDESTADDRREQ));
+        assert_eq!(name(&s).ip(), Ipv4Addr::LOCALHOST);
+        assert_ne!(name(&s).port(), 0);
     }
 }

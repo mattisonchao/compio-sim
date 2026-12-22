@@ -4,7 +4,7 @@ on:
   pull_request:
     paths-ignore: ["**.md", "LICENSE"]
   push:
-    branches: [main]
+    branches: [main, 0.4.x]
     paths-ignore: ["**.md", "LICENSE"]
 
 # Cancel a run that is still going when a newer push arrives on the same ref.
@@ -23,8 +23,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux runs io_uring on x86_64 and arm64; macOS runs kqueue.
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        # Linux runs io_uring on x86_64 and arm64; macOS runs kqueue. macOS
+        # runs only on pushes to main and 0.4.x: hosted macOS runners are often
+        # unavailable, and a queued job that never starts would block every PR.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "ubuntu-24.04-arm"]' || '["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

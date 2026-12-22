@@ -3,6 +3,16 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.10 (unreleased)
+
+### Fixed
+
+- A TCP socket whose SYN meets a socket that is connecting back to it
+  opens the connection with it, as Linux's simultaneous open does: a
+  socket that connects to its own address is connected to itself, and two
+  sockets that connect to each other at once are connected, instead of
+  being refused (#150).
+
 ## 0.4.9 (2026-12-22)
 
 ### Fixed

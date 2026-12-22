@@ -28,6 +28,7 @@ mod socket_flags;
 mod socket_waiters;
 mod tcp;
 mod tcp_info;
+mod tcp_self_connect;
 mod udp;
 mod udp_sends;
 mod unix;

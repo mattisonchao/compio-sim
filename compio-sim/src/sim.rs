@@ -421,16 +421,9 @@ impl Sim {
     /// there was one. With several, the choice follows the scheduling: drawn
     /// from the seed, or in turn.
     fn tick_ready(&self, runtimes: &[(Active, Runtime)]) -> bool {
-        let ready: Vec<_> = runtimes
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, rt))| rt.has_scheduled_tasks())
-            .map(|(i, (key, _))| (i, *key))
-            .collect();
-        if ready.is_empty() {
+        let Some(index) = self.picker.borrow_mut().pick_ready(runtimes) else {
             return false;
-        }
-        let index = self.picker.borrow_mut().pick(&ready);
+        };
         let (process, rt) = &runtimes[index];
         self.tick(*process, rt);
         true

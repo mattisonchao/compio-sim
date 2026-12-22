@@ -224,7 +224,10 @@ impl SimWorld for World {
     ) -> Poll<io::Result<usize>> {
         self.with_state(|st| {
             let file = st.file(h)?.clone();
-            let data: Vec<u8> = bufs.iter().flat_map(|b| b.iter().copied()).collect();
+            let mut data = Vec::with_capacity(bufs.iter().map(|b| b.len()).sum());
+            for buf in bufs {
+                data.extend_from_slice(buf);
+            }
             let desc =
                 OpDesc::new(DiskOp::Write, file.path().to_path_buf()).range(offset, data.len());
             let id = cx.id();

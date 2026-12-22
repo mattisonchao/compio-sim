@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use compio::runtime::{Runnable, Scheduler, SchedulerFactory, TaskKey};
+use compio::runtime::{Runnable, Runtime, Scheduler, SchedulerFactory, TaskKey};
 
 use crate::context::Active;
 use crate::process::Process;
@@ -269,6 +269,8 @@ pub(crate) struct RuntimePicker {
     pct: Option<Pct<Active>>,
     // The runtime ticked last, for turns under `Fifo`.
     last: usize,
+    // The runtimes with tasks queued, kept between picks for its capacity.
+    ready: Vec<(usize, Active)>,
 }
 
 impl RuntimePicker {
@@ -276,6 +278,7 @@ impl RuntimePicker {
         Self {
             scheduling,
             last: 0,
+            ready: Vec::new(),
             pct: match scheduling {
                 Scheduling::Pct { depth, steps } => Some(Pct::new(depth, steps)),
                 _ => None,
@@ -283,9 +286,26 @@ impl RuntimePicker {
         }
     }
 
+    /// Of `runtimes`, in run-loop order, picks the index of the one to tick
+    /// among those with tasks queued, or `None` when none has any.
+    pub(crate) fn pick_ready(&mut self, runtimes: &[(Active, Runtime)]) -> Option<usize> {
+        let mut ready = std::mem::take(&mut self.ready);
+        ready.clear();
+        ready.extend(
+            runtimes
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, rt))| rt.has_scheduled_tasks())
+                .map(|(i, (key, _))| (i, *key)),
+        );
+        let index = (!ready.is_empty()).then(|| self.pick(&ready));
+        self.ready = ready;
+        index
+    }
+
     /// `ready` holds the index and key of every runtime with tasks queued, in
     /// run-loop order, at least one. Returns the index to tick.
-    pub(crate) fn pick(&mut self, ready: &[(usize, Active)]) -> usize {
+    fn pick(&mut self, ready: &[(usize, Active)]) -> usize {
         let index = match ready.len() {
             1 => ready[0].0,
             n => match self.scheduling {

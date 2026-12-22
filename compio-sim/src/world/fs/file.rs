@@ -192,9 +192,10 @@ impl Fs {
             return;
         }
         // fdatasync makes the size durable both ways, as reading the data
-        // back needs it; only the mode and times wait for fsync.
-        inode.durable = inode.data.clone();
-        inode.dirty.clear();
+        // back needs it; only the mode and times wait for fsync. The durable
+        // content with every unsynced change applied is the live content, so
+        // replaying them costs what they wrote, not the size of the file.
+        inode.persist_before(inode.dirty_seq);
         if !datasync {
             inode.durable_mode = inode.mode;
         }

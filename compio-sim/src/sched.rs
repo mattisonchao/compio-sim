@@ -289,6 +289,15 @@ impl RuntimePicker {
     /// Of `runtimes`, in run-loop order, picks the index of the one to tick
     /// among those with tasks queued, or `None` when none has any.
     pub(crate) fn pick_ready(&mut self, runtimes: &[(Active, Runtime)]) -> Option<usize> {
+        // A simulation without processes has only its root runtime: there is
+        // no choice to make, as in `pick` with one ready, so no list to build.
+        if let [(_, root)] = runtimes {
+            let ready = root.has_scheduled_tasks();
+            if ready {
+                self.last = 0;
+            }
+            return ready.then_some(0);
+        }
         let mut ready = std::mem::take(&mut self.ready);
         ready.clear();
         ready.extend(

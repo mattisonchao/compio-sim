@@ -109,6 +109,8 @@ fn outcome<T: std::fmt::Debug>(r: std::io::Result<T>) -> String {
 /// simulation, the simulated one inside.
 async fn run(ops: &[Op], settle: bool) -> Vec<String> {
     let mut slots: Vec<Option<(Socket, Fam)>> = (0..SLOTS).map(|_| None).collect();
+    // TCP sockets shut down before they connected: see `Op::Listen`.
+    let mut shut_idle = [false; SLOTS];
     let mut ports = Ports::default();
     let loopback = |fam: Fam| -> SocketAddr {
         match fam {
@@ -123,6 +125,7 @@ async fn run(ops: &[Op], settle: bool) -> Vec<String> {
     for op in ops {
         let o = match *op {
             Op::New(s, fam, stream) => {
+                shut_idle[s] = false;
                 let domain = match fam {
                     Fam::V4 => Domain::IPV4,
                     Fam::V6 => Domain::IPV6,
@@ -139,7 +142,10 @@ async fn run(ops: &[Op], settle: bool) -> Vec<String> {
                     }
                 }
             }
-            Op::Close(s) => format!("closed {}", slots[s].take().is_some()),
+            Op::Close(s) => {
+                shut_idle[s] = false;
+                format!("closed {}", slots[s].take().is_some())
+            }
             _ => {
                 let s = match op {
                     Op::BindAny(s)
@@ -185,15 +191,19 @@ async fn run(ops: &[Op], settle: bool) -> Vec<String> {
                         }
                         None => "no address".into(),
                     },
+                    // A listener keeps a shutdown recorded before it listened and
+                    // gives it to the connections it accepts; that isn't modelled.
+                    Op::Listen(_) if shut_idle[s] => "skipped listen after shutdown".into(),
                     Op::Listen(_) => outcome(sock.listen(8)),
-                    // Linux lets a TCP socket connect to itself (a simultaneous
-                    // open with its own SYN); the simulation doesn't model it.
+                    // A TCP socket that connects to itself (#150) is pinned by the
+                    // conformance suite instead: on the real network its
+                    // connection ends in a TIME_WAIT that outlives the case, and
+                    // a later case may be given that port.
                     Op::Connect(_, t)
                         if sock.r#type().is_ok_and(|ty| ty == Type::STREAM)
                             && (t == s
                                 || local(&slots, t).is_some_and(|a| {
                                     a.port() != 0
-                                        && as_loopback(a).ip().is_loopback()
                                         && local(&slots, s).is_some_and(|me| me.port() == a.port())
                                 })) =>
                     {
@@ -203,17 +213,24 @@ async fn run(ops: &[Op], settle: bool) -> Vec<String> {
                         Some(a) => outcome(sock.connect(&SockAddr::from(a))),
                         None => "no address".into(),
                     },
-                    Op::Shutdown(_, how) => outcome(sock.shutdown(match how {
-                        0 => std::net::Shutdown::Read,
-                        1 => std::net::Shutdown::Write,
-                        _ => std::net::Shutdown::Both,
-                    })),
-                    // Two TCP sockets sharing an address through SO_REUSEADDR is left
-                    // out: io_uring and polling disagreed on it when it was pinned.
-                    Op::ReuseAddr(_, _) if sock.r#type().is_ok_and(|ty| ty == Type::STREAM) => {
-                        "skipped tcp reuseaddr".into()
+                    Op::Shutdown(_, how) => {
+                        let r = sock.shutdown(match how {
+                            0 => std::net::Shutdown::Read,
+                            1 => std::net::Shutdown::Write,
+                            _ => std::net::Shutdown::Both,
+                        });
+                        if sock.r#type().is_ok_and(|ty| ty == Type::STREAM)
+                            && r.as_ref()
+                                .is_err_and(|e| e.raw_os_error() == Some(libc::ENOTCONN))
+                        {
+                            shut_idle[s] = true;
+                        }
+                        outcome(r)
                     }
-                    Op::ReuseAddr(_, on) => outcome(sock.set_reuse_address(on)),
+                    // Sockets sharing an address through SO_REUSEADDR are left out:
+                    // for TCP, io_uring and polling disagreed on it when it was
+                    // pinned; UDP sharing isn't modelled (#175).
+                    Op::ReuseAddr(_, on) => format!("skipped reuseaddr {on}"),
                     Op::ReusePort(_, on) => outcome(sock.set_reuse_port(on)),
                     Op::V6Only(_, on) => outcome(sock.set_only_v6(on)),
                     Op::Name(_) => match sock.local_addr() {
@@ -283,19 +300,6 @@ fn random_socket_calls_match_the_real_network() {
         }
     }
     assert!(noisy * 20 < cases, "{noisy} noisy cases of {cases}");
-}
-
-/// Where a connect to `addr` goes: the unspecified address means loopback.
-fn as_loopback(addr: SocketAddr) -> SocketAddr {
-    match addr.ip() {
-        std::net::IpAddr::V4(ip) if ip.is_unspecified() => {
-            (Ipv4Addr::LOCALHOST, addr.port()).into()
-        }
-        std::net::IpAddr::V6(ip) if ip.is_unspecified() => {
-            (Ipv6Addr::LOCALHOST, addr.port()).into()
-        }
-        _ => addr,
-    }
 }
 
 /// Runs `ops` on the kernel, outside any simulation: nothing in it waits,

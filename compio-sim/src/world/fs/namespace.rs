@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use super::path::parent;
@@ -91,19 +92,28 @@ fn apply_live(entries: &mut BTreeMap<PathBuf, u64>, op: &ChangeOp) {
             let Some(ino) = entries.remove(from) else {
                 return;
             };
-            entries.retain(|p, _| !p.starts_with(to) || p == to);
+            for replaced in under(entries, to) {
+                entries.remove(&replaced);
+            }
             entries.insert(to.clone(), ino);
-            let moved: Vec<PathBuf> = entries
-                .keys()
-                .filter(|p| p.starts_with(from) && *p != from)
-                .cloned()
-                .collect();
+            let moved = under(entries, from);
             for child in moved {
                 let ino = entries.remove(&child).expect("child");
                 entries.insert(to.join(child.strip_prefix(from).expect("child")), ino);
             }
         }
     }
+}
+
+/// The paths below `dir`, in order. Paths order component by component, so
+/// they follow `dir` with nothing between: a walk from `dir` finds them all
+/// without visiting the rest of the namespace.
+fn under(entries: &BTreeMap<PathBuf, u64>, dir: &Path) -> Vec<PathBuf> {
+    entries
+        .range::<Path, _>((Bound::Excluded(dir), Bound::Unbounded))
+        .take_while(|(p, _)| p.starts_with(dir))
+        .map(|(p, _)| p.clone())
+        .collect()
 }
 
 /// The durable tree of a namespace by path: each entry under the inode of
@@ -209,18 +219,20 @@ impl Fs {
     /// open handle refers to.
     pub(super) fn collect(&mut self) {
         loop {
-            let mut used: BTreeSet<u64> = self.entries.values().copied().collect();
+            // Sorted for lookups: cheaper to build at every call than a set.
+            let mut used: Vec<u64> = self.entries.values().copied().collect();
             for children in self.durable.values() {
                 used.extend(children.values().copied());
             }
             for change in &self.pending {
                 if let DirOp::Add { ino, .. } | DirOp::Rename { ino, .. } = &change.op {
-                    used.insert(*ino);
+                    used.push(*ino);
                 }
             }
+            used.sort_unstable();
             let before = self.inodes.len();
             self.inodes
-                .retain(|ino, inode| inode.opens > 0 || used.contains(ino));
+                .retain(|ino, inode| inode.opens > 0 || used.binary_search(ino).is_ok());
             let inodes = &self.inodes;
             self.durable.retain(|dir, _| inodes.contains_key(dir));
             // A freed directory may have held the last entry of another.

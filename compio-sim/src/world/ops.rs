@@ -90,7 +90,7 @@ impl World {
                 return result;
             }
             let now = self.shared.clock.elapsed();
-            let next = self.state.borrow().events.keys().next().map(|(at, _)| *at);
+            let next = self.first_event_at();
             match next {
                 Some(at) if at <= deadline => {
                     if at > now {
@@ -132,7 +132,7 @@ impl World {
                 let state = self.state.borrow();
                 let in_flight = state.events.values().any(|e| matches!(e, Event::Net(_)));
                 in_flight
-                    .then(|| state.events.keys().next().map(|(at, _)| *at))
+                    .then(|| state.events.first_key_value().map(|(&(at, _), _)| at))
                     .flatten()
             };
             let Some(at) = next else {
@@ -211,10 +211,40 @@ impl World {
     pub(crate) fn next_event_in(&self) -> Option<Duration> {
         self.with_state(|st| {
             st.events
-                .keys()
-                .next()
-                .map(|(at, _)| at.saturating_sub(st.now))
+                .first_key_value()
+                .map(|(&(at, _), _)| at.saturating_sub(st.now))
         })
+    }
+
+    /// When the first event in the queue is due, if any.
+    fn first_event_at(&self) -> Option<Duration> {
+        let st = self.state.borrow();
+        st.events.first_key_value().map(|(&(at, _), _)| at)
+    }
+
+    /// A driver's poll: move the clock to the first event, or to the end of
+    /// `timeout` if that comes first, and run the events then due.
+    fn poll_events(&self, timeout: Option<Duration>) {
+        // The driver passes zero exactly when it has work of its own.
+        self.driver_busy.set(timeout == Some(Duration::ZERO));
+        let now = self.shared.clock.elapsed();
+        let next = self.first_event_at();
+        let target = match (timeout.map(|t| now.saturating_add(t)), next) {
+            (Some(t), Some(n)) => t.min(n),
+            (Some(t), None) => t,
+            (None, Some(n)) => n,
+            (None, None) => now,
+        };
+        if target > now {
+            self.shared.advance(target - now);
+        }
+        // Moving the clock schedules nothing, so `next` is still the first
+        // event. Every driver polls the world at each idle step, and mostly
+        // nothing is due: then there is nothing to deliver.
+        let until = target.max(now);
+        if next.is_some_and(|at| at <= until) {
+            self.deliver(until);
+        }
     }
 
     /// Run every event due at or before `until`, in order.
@@ -222,10 +252,10 @@ impl World {
         loop {
             let event = {
                 let mut st = self.state.borrow_mut();
-                match st.events.first_key_value() {
-                    Some((&(at, _), _)) if at <= until => st.events.pop_first().map(|(_, e)| e),
-                    _ => None,
-                }
+                st.events
+                    .first_entry()
+                    .filter(|due| due.key().0 <= until)
+                    .map(|due| due.remove())
             };
             let Some(event) = event else { break };
             match event {

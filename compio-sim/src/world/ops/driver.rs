@@ -20,20 +20,7 @@ use crate::world::{Object, disk, errno, net};
 
 impl SimWorld for World {
     fn poll(&self, timeout: Option<Duration>) -> io::Result<()> {
-        // The driver passes zero exactly when it has work of its own.
-        self.driver_busy.set(timeout == Some(Duration::ZERO));
-        let now = self.shared.clock.elapsed();
-        let next = self.state.borrow().events.keys().next().map(|(at, _)| *at);
-        let target = match (timeout.map(|t| now.saturating_add(t)), next) {
-            (Some(t), Some(n)) => t.min(n),
-            (Some(t), None) => t,
-            (None, Some(n)) => n,
-            (None, None) => now,
-        };
-        if target > now {
-            self.shared.advance(target - now);
-        }
-        self.deliver(target.max(now));
+        self.poll_events(timeout);
         Ok(())
     }
 

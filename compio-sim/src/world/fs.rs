@@ -186,6 +186,9 @@ pub(crate) struct OpenFile {
     write: bool,
     append: bool,
     sync: WriteSync,
+    // The status flags Linux keeps from the open, and `F_SETFL` changes
+    // (see [`OpenFile::status_flags`]); the access mode aside.
+    status: i32,
 }
 
 /// What a write makes durable before it returns, from `O_DSYNC` or `O_SYNC`.
@@ -199,7 +202,51 @@ enum WriteSync {
     All,
 }
 
+/// The open flags Linux keeps as a file's status flags, which `F_GETFL`
+/// reports; `O_CREAT`, `O_EXCL`, `O_TRUNC`, `O_NOCTTY` and `O_CLOEXEC` act
+/// at the open only.
+pub(super) const KEPT_FLAGS: i32 = libc::O_APPEND
+    | libc::O_NONBLOCK
+    | libc::O_DIRECT
+    | libc::O_NOATIME
+    | libc::O_NOFOLLOW
+    | libc::O_DIRECTORY
+    | libc::O_SYNC
+    | libc::O_DSYNC
+    | libc::O_ASYNC;
+
+/// The status flags `F_SETFL` changes on a regular file, as Linux does on
+/// ext4 (`O_ASYNC` needs a driver that signals, which a file has not).
+const SETTABLE_FLAGS: i32 = libc::O_APPEND | libc::O_DIRECT | libc::O_NOATIME | libc::O_NONBLOCK;
+
+/// The kernel's `O_LARGEFILE`, which it sets on every file a 64-bit program
+/// opens and `F_GETFL` reports. glibc's constant is 0 there.
+#[cfg(target_arch = "aarch64")]
+const KERNEL_O_LARGEFILE: i32 = 0o400_000;
+#[cfg(not(target_arch = "aarch64"))]
+const KERNEL_O_LARGEFILE: i32 = 0o100_000;
+
 impl OpenFile {
+    /// What `fcntl(F_GETFL)` reports for the file, as on Linux: its access
+    /// mode, the status flags it keeps from the open or `F_SETFL` set, and
+    /// `O_LARGEFILE`.
+    pub(crate) fn status_flags(&self) -> i32 {
+        let access = match (self.read, self.write) {
+            (true, true) => libc::O_RDWR,
+            (false, true) => libc::O_WRONLY,
+            _ => libc::O_RDONLY,
+        };
+        access | self.status | KERNEL_O_LARGEFILE
+    }
+
+    /// `fcntl(F_SETFL, flags)`: as on Linux, only `O_APPEND`, `O_DIRECT`,
+    /// `O_NOATIME` and `O_NONBLOCK` change, and writes append from now on
+    /// as `O_APPEND` says.
+    pub(crate) fn set_status_flags(&mut self, flags: i32) {
+        self.status = (self.status & !SETTABLE_FLAGS) | (flags & SETTABLE_FLAGS);
+        self.append = self.status & libc::O_APPEND != 0;
+    }
+
     pub(crate) fn ino(&self) -> u64 {
         self.ino
     }

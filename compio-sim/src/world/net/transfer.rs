@@ -422,6 +422,12 @@ fn poll_recv(
             if stream.eof || stream.read_shut || stream.reset {
                 return Poll::Ready(Ok(RecvMeta::new(0)));
             }
+            // As on Linux, a TCP read of nothing that may wait already has
+            // all it asked for; a Unix one waits for data like any other.
+            let dontwait = flags.contains(RecvFlags::from_bits_retain(libc::MSG_DONTWAIT as u32));
+            if family != libc::AF_UNIX && !dontwait && bufs.iter().all(|b| b.is_empty()) {
+                return Poll::Ready(Ok(RecvMeta::new(0)));
+            }
             stream.readers.wait(cx);
             Poll::Pending
         }

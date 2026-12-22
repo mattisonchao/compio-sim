@@ -42,6 +42,7 @@
 //! The functions panic when called outside a simulation.
 
 use std::any::Any;
+use std::panic::Location;
 
 use compio::runtime::{PanicHandler, Runtime, RuntimeBuilder, TaskTag};
 
@@ -271,7 +272,7 @@ pub fn current() -> Option<Process> {
 
 /// Boots a new incarnation of a process that is down.
 pub(crate) fn boot(process: Process) {
-    let (tag, main, runtime) = context::with(|shared| {
+    let (tag, main, runtime, spawned_at) = context::with(|shared| {
         let runtime = runtimes_of(shared, process).swap_remove(0);
         let mut cluster = shared.cluster.borrow_mut();
         let state = cluster.process_mut(process);
@@ -288,21 +289,37 @@ pub(crate) fn boot(process: Process) {
             cluster::tag(process, state.incarnation),
             state.main.clone(),
             runtime,
+            state.spawned_at,
         )
     });
 
     context::with(|shared| {
         shared.as_active(Some((process, 0)), || {
-            runtime.enter(|| boot_on(&runtime, tag, main))
+            runtime.enter(|| boot_on(shared, &runtime, tag, main, spawned_at))
         })
     });
     lifecycle::emit_about(LifecycleEvent::ProcessBoot(process), Some(tag));
 }
 
-fn boot_on(rt: &Runtime, tag: TaskTag, main: Main) {
+fn boot_on(
+    shared: &Shared,
+    rt: &Runtime,
+    tag: TaskTag,
+    main: Main,
+    spawned_at: Option<&'static Location<'static>>,
+) {
     // Nobody awaits `main`: a panic in it reaches the simulation through the
     // runtime's unread-panic handler, in the tick it happens in.
-    rt.with_tag(tag, || compio::runtime::spawn(main())).detach();
+    rt.with_tag(tag, || {
+        // Tasks that calling `main` spawns keep their own sites; only its
+        // future is named after the call that spawned the process.
+        let main = main();
+        match spawned_at {
+            Some(site) => shared.spawning_at(site, || compio::runtime::spawn(main)),
+            None => compio::runtime::spawn(main),
+        }
+    })
+    .detach();
 }
 
 /// The handler every runtime of a simulation gets for the panic of a task

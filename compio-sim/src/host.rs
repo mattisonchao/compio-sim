@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::future::{Future, poll_fn};
+use std::panic::Location;
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
@@ -27,12 +28,14 @@ impl Sim {
     /// `main`, as [`process::spawn`] does.
     ///
     /// Its name resolves to its address with `--cfg compio_sim`.
+    #[track_caller]
     pub fn host<F, Fut>(&mut self, name: &str, main: F) -> Process
     where
         F: Fn() -> Fut + 'static,
         Fut: Future<Output = ()> + 'static,
     {
-        self.enter(|| process::spawn(name, main))
+        let site = Location::caller();
+        self.enter(|| process::Builder::new(name).spawn_from(main, site))
     }
 
     /// Adds a client: a machine named `name` with one process that runs
@@ -53,31 +56,36 @@ impl Sim {
     /// sim.run().unwrap();
     /// assert_eq!(sim.elapsed(), Duration::from_secs(5));
     /// ```
+    #[track_caller]
     pub fn client<Fut>(&mut self, name: &str, future: Fut) -> Process
     where
         Fut: Future<Output = ()> + 'static,
     {
         let future = Rc::new(RefCell::new(Some(future)));
+        let site = Location::caller();
         self.enter(|| {
             context::with(|shared| shared.clients.borrow_mut().pending += 1);
             process::Builder::new(name)
                 .role(process::Role::Tester)
-                .spawn(move || {
-                    // Only the first boot runs the client.
-                    let future = future.borrow_mut().take();
-                    async move {
-                        if let Some(future) = future {
-                            future.await;
-                            context::with(|shared| {
-                                let mut clients = shared.clients.borrow_mut();
-                                clients.pending -= 1;
-                                if let Some(waker) = clients.waker.take() {
-                                    waker.wake();
-                                }
-                            });
+                .spawn_from(
+                    move || {
+                        // Only the first boot runs the client.
+                        let future = future.borrow_mut().take();
+                        async move {
+                            if let Some(future) = future {
+                                future.await;
+                                context::with(|shared| {
+                                    let mut clients = shared.clients.borrow_mut();
+                                    clients.pending -= 1;
+                                    if let Some(waker) = clients.waker.take() {
+                                        waker.wake();
+                                    }
+                                });
+                            }
                         }
-                    }
-                })
+                    },
+                    site,
+                )
         })
     }
 

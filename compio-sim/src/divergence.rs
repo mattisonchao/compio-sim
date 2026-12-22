@@ -1,6 +1,7 @@
 //! The report of where two runs of a seed first differ, and what led there.
 
 use std::fmt::{self, Write};
+use std::panic::Location;
 
 use crate::process::Process;
 use crate::trace::{Divergence, Event, RuntimeName, TaskName, Trace};
@@ -13,11 +14,20 @@ const AFTER: usize = 3;
 /// A runtime: a process's core, or the root runtime (`None`, core 0).
 type RuntimeKey = (Option<Process>, usize);
 
+/// Where a task was spawned, if known.
+type SpawnSite = Option<&'static Location<'static>>;
+
 /// Where two runs of a seed first differ, with the context a reader needs
 /// to find the cause: what each run did there, which task did it and from
 /// which call site (when the traces were recorded under the
 /// [determinism check](crate::Builder::check_determinism)), the tasks
 /// waiting to run when it is a wake or a poll, and the events around it.
+///
+/// With `--cfg compio_sim`, the report also names where each task it shows
+/// was spawned: the call to `compio::runtime::spawn`,
+/// [`spawn_on_core`](crate::process::spawn_on_core) or the like, or, for the
+/// main task of a process, the call that spawned the process. Spawn sites are
+/// kept beside the trace: they are not compared and never change the run.
 ///
 /// Made by [`Trace::divergence_report`]; the runner prints it when a seed
 /// fails the determinism check. Its first line is the [`Divergence`], with the
@@ -84,7 +94,10 @@ fn write_details(
         for (label, trace) in runs {
             let runnable: Vec<String> = runnable_after(trace, step, runtime)
                 .into_iter()
-                .map(|task| TaskName(task).to_string())
+                .map(|(task, spawned)| match spawned {
+                    Some(site) => format!("{} (spawned at {site})", TaskName(task)),
+                    None => TaskName(task).to_string(),
+                })
                 .collect();
             let runnable = runnable.join(", ");
             write!(
@@ -135,21 +148,24 @@ fn runtime_of(event: Event) -> Option<RuntimeKey> {
 }
 
 /// The tasks of `runtime` woken and not yet polled after the event at
-/// `step`, in the order they woke.
-fn runnable_after(trace: &Trace, step: usize, runtime: RuntimeKey) -> Vec<u64> {
+/// `step`, in the order they woke, with where each was spawned if known.
+fn runnable_after(trace: &Trace, step: usize, runtime: RuntimeKey) -> Vec<(u64, SpawnSite)> {
     let mut runnable = Vec::new();
-    for event in trace.events().iter().take(step + 1) {
+    for (at, event) in trace.events().iter().enumerate().take(step + 1) {
         match *event {
             Event::Wake {
                 process,
                 core,
                 task,
-            } if (process, core) == runtime => runnable.push(task),
+            } if (process, core) == runtime => {
+                let spawned = trace.origin(at).and_then(|origin| origin.spawned);
+                runnable.push((task, spawned));
+            }
             Event::Poll {
                 process,
                 core,
                 task,
-            } if (process, core) == runtime => runnable.retain(|&t| t != task),
+            } if (process, core) == runtime => runnable.retain(|&(t, _)| t != task),
             _ => {}
         }
     }

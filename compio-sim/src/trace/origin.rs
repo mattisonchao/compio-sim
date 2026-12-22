@@ -43,12 +43,25 @@ pub(crate) enum Actor {
     RunLoop,
     /// The future given to `Sim::block_on`.
     Root,
-    /// A task, while it was polled.
+    /// A task, while it was polled, and where it was spawned if known.
     Task {
         process: Option<Process>,
         core: usize,
         task: u64,
+        spawned: Option<&'static Location<'static>>,
     },
+}
+
+/// `, spawned at <site>` when `site` is known, else nothing.
+struct SpawnedAt(Option<&'static Location<'static>>);
+
+impl fmt::Display for SpawnedAt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(site) => write!(f, ", spawned at {site}"),
+            None => Ok(()),
+        }
+    }
 }
 
 impl fmt::Display for Actor {
@@ -60,26 +73,33 @@ impl fmt::Display for Actor {
                 process,
                 core,
                 task,
+                spawned,
             } => write!(
                 f,
-                "task {} on {}",
+                "task {} on {}{}",
                 TaskName(*task),
-                RuntimeName(*process, *core)
+                RuntimeName(*process, *core),
+                SpawnedAt(*spawned)
             ),
         }
     }
 }
 
 /// Where an event came from: what was running, and the call site that
-/// made it, where known.
+/// made it, where known. For a wake or a poll, also where the task woken
+/// or polled was spawned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Origin {
     pub(crate) actor: Actor,
     pub(crate) site: Option<&'static Location<'static>>,
+    pub(crate) spawned: Option<&'static Location<'static>>,
 }
 
 impl fmt::Display for Origin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(site) = self.spawned {
+            write!(f, "spawned at {site}, ")?;
+        }
         write!(f, "in {}", self.actor)?;
         if let Some(site) = self.site {
             write!(f, ", at {site}")?;

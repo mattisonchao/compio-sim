@@ -1,6 +1,7 @@
 //! A process's cores: spawning on one, and which one a task runs on.
 
 use std::future::Future;
+use std::panic::Location;
 
 use compio::runtime::{JoinHandle, Runtime};
 
@@ -16,6 +17,7 @@ use super::current;
 ///
 /// Panics outside a process, if the process has no core `core`, or if that
 /// core is stopped. [`try_spawn_on_core`] returns an error instead.
+#[track_caller]
 pub fn spawn_on_core<F: Future + 'static>(core: usize, future: F) -> JoinHandle<F::Output> {
     match try_spawn_on_core(core, future) {
         Ok(handle) => handle,
@@ -34,10 +36,13 @@ pub fn spawn_on_core<F: Future + 'static>(core: usize, future: F) -> JoinHandle<
 /// # Panics
 ///
 /// Panics outside a process.
+#[track_caller]
 pub fn try_spawn_on_core<F: Future + 'static>(
     core: usize,
     future: F,
 ) -> Result<JoinHandle<F::Output>, SpawnError> {
+    // Taken here: `#[track_caller]` does not reach into the closures below.
+    let site = Location::caller();
     let process = current().expect("compio-sim: spawn_on_core outside a process");
     let tag = Runtime::with_current(|rt| rt.current_tag());
     context::with(|shared| {
@@ -56,7 +61,11 @@ pub fn try_spawn_on_core<F: Future + 'static>(
             state.runtimes[core].clone()
         };
         Ok(shared.as_active(Some((process, core)), || {
-            runtime.enter(|| runtime.with_tag(tag, || compio::runtime::spawn(future)))
+            runtime.enter(|| {
+                runtime.with_tag(tag, || {
+                    shared.spawning_at(site, || compio::runtime::spawn(future))
+                })
+            })
         }))
     })
 }

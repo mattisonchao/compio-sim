@@ -9,17 +9,17 @@ A seed must produce the same run every time. `COMPIO_SIM_CHECK_DETERMINISM=1` ru
 
 ```text
 compio-sim: `my_test` is not deterministic with seed 0, at step 8: first run: wake task 1 on the root runtime; second run: wake task 3 on the root runtime
-  first run: wake task 1 on the root runtime, in the future passed to block_on
-  second run: wake task 3 on the root runtime, in the future passed to block_on
-  runnable on the root runtime after it, first run: [1]
-  runnable on the root runtime after it, second run: [3]
+  first run: wake task 1 on the root runtime, spawned at tests/my_test.rs:12:21, in the future passed to block_on
+  second run: wake task 3 on the root runtime, spawned at tests/my_test.rs:12:21, in the future passed to block_on
+  runnable on the root runtime after it, first run: [1 (spawned at tests/my_test.rs:12:21)]
+  runnable on the root runtime after it, second run: [3 (spawned at tests/my_test.rs:12:21)]
   before it, in both runs:
-    step 6: poll task 1 on the root runtime, in the run loop
-    step 7: poll task 2 on the root runtime, in the run loop
+    step 6: poll task 1 on the root runtime, spawned at tests/my_test.rs:12:21, in the run loop
+    step 7: poll task 2 on the root runtime, spawned at tests/my_test.rs:12:21, in the run loop
   after it, first run:
-    step 9: wake task 2 on the root runtime, in the future passed to block_on
+    step 9: wake task 2 on the root runtime, spawned at tests/my_test.rs:12:21, in the future passed to block_on
   after it, second run:
-    step 9: wake task 2 on the root runtime, in the future passed to block_on
+    step 9: wake task 2 on the root runtime, spawned at tests/my_test.rs:12:21, in the future passed to block_on
 replay with COMPIO_SIM_SEED=0 COMPIO_SIM_CHECK_DETERMINISM=1 cargo test my_test
 ```
 
@@ -30,7 +30,7 @@ The check doubles the cost of a sweep. A divergence usually shows on any seed, s
 - The first line names the first event where the runs differ. The two lines after it say, for each run, which task made that event (`task 3 on process 1, core 0`, `the future passed to block_on`, or `the run loop` for timers, I/O and the scheduler's own draws) and, for draws from `compio_sim::rand`, the file and line of the call.
 - When the event is a wake or a poll, the report lists the tasks of that runtime woken and not yet polled after it, in the order they woke.
 - A few events before the difference (the same in both runs) and after it (from each run) follow.
-- Tasks are named by their key in their runtime's executor, which follows the order they were spawned in.
+- Tasks are named by their key in their runtime's executor, which follows the order they were spawned in. With `--cfg compio_sim`, each task also shows where it was spawned: the call to `compio::runtime::spawn` or `process::spawn_on_core`, or for a process's main task the call that spawned the process. These sites are not part of the trace, so they never make two runs differ.
 
 Wakes and polls go into the trace only under the check (`Builder::check_determinism`, which the runner sets), with `Scheduling::Random` (the default) or `Scheduling::Pct`, so a run without the check spends nothing on them. A trace recorded with the check has more events and another digest than one without. When you compare traces of simulations you build yourself, build them with `check_determinism(true)` and print `first.divergence_report(&second)`.
 

@@ -48,4 +48,32 @@ conformance! {
         let file = File::create(dir.join("f")).await.unwrap();
         assert_eq!(file.set_len(1 << 63).await.unwrap_err().kind(), ErrorKind::InvalidInput);
     }
+
+    /// Pins: O_CREAT|O_DIRECTORY fails with EINVAL before the path is looked at (Linux 6.4 and later): on a missing name it creates nothing, and on a directory it doesn't answer EISDIR.
+    async fn create_with_o_directory_is_invalid() {
+        let dir = Scratch::new();
+        let flags = libc::O_CREAT | libc::O_DIRECTORY;
+        let missing = dir.join("new");
+        let err = OpenOptions::new().read(true).custom_flags(flags).open(&missing).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+        assert_eq!(fs::metadata(&missing).await.map(|_| ()).unwrap_err().kind(), ErrorKind::NotFound);
+        let err = OpenOptions::new().read(true).custom_flags(flags).open(dir.path()).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+    }
+
+    /// Pins: O_TRUNC empties a file even when it is opened only for reading.
+    async fn a_read_only_open_with_o_trunc_empties_the_file() {
+        let dir = Scratch::new();
+        let path = dir.join("f");
+        fs::write(&path, b"hello".to_vec()).await.0.unwrap();
+        let file = OpenOptions::new().read(true).custom_flags(libc::O_TRUNC).open(&path).await.unwrap();
+        assert_eq!(file.metadata().await.unwrap().len(), 0);
+    }
+
+    /// Pins: O_TRUNC on a directory fails with EISDIR, even opened only for reading.
+    async fn o_trunc_on_a_directory_fails() {
+        let dir = Scratch::new();
+        let err = OpenOptions::new().read(true).custom_flags(libc::O_TRUNC).open(dir.path()).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EISDIR));
+    }
 }

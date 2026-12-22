@@ -33,6 +33,11 @@ fn send_errno(r: std::io::Result<usize>) -> Option<i32> {
     r.unwrap_err().raw_os_error()
 }
 
+/// A port nothing is bound to: one a socket held and gave back.
+fn closed_port() -> u16 {
+    name(&bound()).port()
+}
+
 /// Lets a datagram, or the ICMP error it draws, arrive.
 async fn settle() {
     sleep(Duration::from_millis(20)).await;
@@ -104,5 +109,15 @@ conformance! {
         s.send_to(b"x", &v4(Ipv4Addr::UNSPECIFIED, name(&peer).port())).unwrap();
         settle().await;
         assert_eq!(recv_from(&peer), SocketAddr::from((Ipv4Addr::LOCALHOST, name(&s).port())));
+    }
+
+    /// Pins: the ICMP port unreachable an earlier datagram drew comes back from the next send on the connected UDP socket, ECONNREFUSED, once.
+    async fn a_udp_send_reports_an_earlier_refusal() {
+        let s = udp();
+        s.connect(&v4(Ipv4Addr::LOCALHOST, closed_port())).unwrap();
+        s.send(b"x").unwrap();
+        settle().await;
+        assert_eq!(send_errno(s.send(b"x")), Some(libc::ECONNREFUSED));
+        s.send(b"x").unwrap();
     }
 }

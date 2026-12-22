@@ -130,11 +130,15 @@ fn send_now(
             {
                 return Err(errno(libc::EMSGSIZE));
             }
-            // As on Linux, a send fails after a shutdown for writing.
-            if let SocketState::Dgram(d) = &st.socket(h)?.state
-                && d.write_shut
-            {
-                return Err(errno(libc::EPIPE));
+            // As on Linux, the send reports, and clears, an error that came
+            // back from an earlier datagram, then a shutdown.
+            if let SocketState::Dgram(d) = &mut st.socket_mut(h)?.state {
+                if let Some(e) = d.error.take() {
+                    return Err(errno(e));
+                }
+                if d.write_shut {
+                    return Err(errno(libc::EPIPE));
+                }
             }
             let socket = st.socket(h)?;
             let tos = socket.send_tos(control);

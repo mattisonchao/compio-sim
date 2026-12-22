@@ -18,6 +18,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   `ENOTCONN` (#154).
 - A UDP `sendto` the unspecified address goes to this host over loopback,
   as a connect does (#155).
+- A UDP send reports, and clears, an ICMP refusal an earlier datagram drew
+  (`ECONNREFUSED`), as on Linux (#156).
 
 ## 0.4.7 (2026-12-22)
 

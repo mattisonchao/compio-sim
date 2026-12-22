@@ -31,6 +31,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   (`ECONNREFUSED`, `ENOENT`, `EPERM`), and leaving it drops what was
   received; connecting and sending bind no name; a peer is named as it
   is when asked; and errors and shutdowns are af_unix's (#182).
+- A stream write waiting for room on full buffers fails with `EPIPE` when
+  its socket shuts down writing, as on Linux, instead of waiting forever
+  (#183).
 
 ### Changed
 

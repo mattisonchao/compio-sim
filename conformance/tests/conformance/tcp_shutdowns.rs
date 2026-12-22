@@ -42,6 +42,39 @@ async fn settle() {
     sleep(Duration::from_millis(20)).await;
 }
 
+/// Whether this runs on the readiness-based (`polling`) driver.
+fn waits_for_readiness() -> bool {
+    compio::runtime::Runtime::with_current(|r| r.driver_type()) == compio::driver::DriverType::Poll
+}
+
+/// Fills `stream`'s buffers until a write waits, shuts the stream down for
+/// writing, and checks that the waiting write fails with EPIPE.
+async fn blocked_write_ends_with_epipe<S>(mut stream: S)
+where
+    S: compio::io::AsyncWrite + std::os::fd::AsRawFd + 'static,
+{
+    let fd = stream.as_raw_fd();
+    let writer = compio::runtime::spawn(async move {
+        loop {
+            let compio::BufResult(r, _) = stream.write(vec![0_u8; 65_536]).await;
+            if let Err(e) = r {
+                return e;
+            }
+        }
+    });
+    sleep(Duration::from_millis(50)).await;
+    // SAFETY: the writer task keeps the socket open until its write ends.
+    #[allow(unsafe_code)]
+    let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+    socket2::SockRef::from(&fd)
+        .shutdown(Shutdown::Write)
+        .unwrap();
+    let err = compio::time::timeout(Duration::from_secs(5), writer)
+        .await
+        .expect("the write ends");
+    assert_eq!(err.unwrap().kind(), ErrorKind::BrokenPipe);
+}
+
 /// Whether a read on `s` would wait: nothing to read, and no end of stream.
 fn would_wait(s: &Socket) -> bool {
     s.set_nonblocking(true).unwrap();
@@ -108,5 +141,22 @@ conformance! {
         assert_eq!(errno(tcp().bind(&name)), Some(libc::EADDRINUSE));
         s.bind(&loopback(0)).unwrap();
         s.connect(&s.local_addr().unwrap()).unwrap();
+    }
+
+    /// Pins: a write waiting for room on a full buffer fails with EPIPE when its own socket shuts down writing, TCP or Unix. A Unix socket not on the readiness-based driver: Linux reports it neither writable nor hung up, so that driver never tries the write again.
+    async fn a_blocked_write_fails_when_its_socket_shuts_down_writing() {
+        let l = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = compio::net::TcpStream::connect(l.local_addr().unwrap()).await.unwrap();
+        let (_server, _) = l.accept().await.unwrap();
+        blocked_write_ends_with_epipe(client).await;
+        if waits_for_readiness() {
+            return;
+        }
+        let dir = compio_sim_conformance::Scratch::new();
+        let path = dir.join("sock");
+        let ul = compio::net::UnixListener::bind(&path).await.unwrap();
+        let client = compio::net::UnixStream::connect(&path).await.unwrap();
+        let (_server, _) = ul.accept().await.unwrap();
+        blocked_write_ends_with_epipe(client).await;
     }
 }

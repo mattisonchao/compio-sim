@@ -93,6 +93,8 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
     };
     if matches!(how, Shutdown::Write | Shutdown::Both) && !stream.write_shut {
         stream.write_shut = true;
+        // A write waiting for room fails now with `EPIPE`, as on Linux.
+        wake_writer(stream);
         stream.fin_first = !stream.eof;
         if let Some(peer) = stream.peer {
             transmit(

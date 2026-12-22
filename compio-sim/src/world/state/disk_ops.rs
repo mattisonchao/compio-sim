@@ -79,7 +79,7 @@ impl State {
             .objects
             .iter()
             .filter(|(h, o)| {
-                matches!(o, Object::File(_)) && self.owners.get(h).map(|o| o.host) == Some(host)
+                matches!(o, Object::File(_)) && self.owners.find(h).map(|o| o.host) == Some(host)
             })
             .map(|(h, _)| *h)
             .collect();

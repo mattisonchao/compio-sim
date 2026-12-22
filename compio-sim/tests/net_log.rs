@@ -4,13 +4,13 @@
 #![cfg(all(compio_sim, target_os = "linux"))]
 
 use std::env;
-use std::net::SocketAddr;
+use std::net::{Shutdown, SocketAddr};
 use std::process::{Command, Output};
 use std::time::Duration;
 
 use compio::BufResult;
 use compio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use compio::net::{TcpListener, TcpStream, UdpSocket};
+use compio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use compio::time::sleep;
 use compio_sim::net::{self, Group, TcpFailure};
 use compio_sim::{Builder, machine, process};
@@ -176,6 +176,67 @@ fn the_log_shows_why_datagrams_are_dropped() {
         lines.join("\n")
     );
 }
+
+/// A connect that times out while a hold keeps its SYN, the hold released
+/// while the socket is still open, and a datagram receive that ends when
+/// its socket shuts down reading.
+async fn late_answers() {
+    let m = machine::add("late", machine::add_datacenter());
+    process::spawn_on(m, "server", || async {
+        let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+        let _conn = listener.accept().await;
+        std::future::pending::<()>().await;
+    });
+    sleep(Duration::from_millis(1)).await;
+    net::hold(Group::outside(), m);
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    let dup = std::net::TcpStream::from(socket.try_clone().unwrap());
+    let to = SocketAddr::new(m.ip(), 80);
+    let err = TcpSocket::from_std_stream(dup)
+        .unwrap()
+        .connect(to)
+        .await
+        .unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ETIMEDOUT));
+    net::release(Group::outside(), m);
+    sleep(Duration::from_millis(100)).await;
+
+    let shut = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+    shut.bind(&SocketAddr::from(([0, 0, 0, 0], 0)).into())
+        .unwrap();
+    let udp = UdpSocket::from_std(std::net::UdpSocket::from(shut.try_clone().unwrap())).unwrap();
+    let wait = compio::runtime::spawn(async move {
+        let BufResult(r, _) = udp.recv(Vec::with_capacity(8)).await;
+        r
+    });
+    sleep(Duration::from_millis(1)).await;
+    // Not connected, the call fails with `ENOTCONN`, as on Linux, but the
+    // socket is shut down for reading all the same.
+    let _ = shut.shutdown(Shutdown::Read);
+    assert_eq!(wait.await.unwrap().unwrap(), 0);
+    drop(socket);
+}
+
+/// A SYN-ACK that comes back for a connect attempt that is over is dropped
+/// for that reason, and a datagram receive ended by a read shutdown is no
+/// message: the log shows no receive for it.
+#[test]
+fn the_log_shows_late_answers_and_no_end_of_datagrams() {
+    let out = run_child(&[(CHILD, "late"), ("COMPIO_SIM_NET_LOG", "1")]);
+    assert!(out.status.success(), "the child failed: {out:?}");
+    let lines = log_lines(&out);
+    let has = |needles: &[&str]| lines.iter().any(|l| needles.iter().all(|n| l.contains(n)));
+    assert!(
+        has(&["drop", "tcp syn-ack", "(connect attempt over)"]),
+        "{}",
+        lines.join("\n")
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains(" receive ")),
+        "{}",
+        lines.join("\n")
+    );
+}
 /// What a child run does, as [`CHILD`] says: print the digest of a run, or
 /// run a test that fails after the exchange.
 #[test]
@@ -189,6 +250,14 @@ fn child() {
         Ok("udp") => {
             let mut sim = Builder::new().seed(3).build().unwrap();
             sim.block_on(udp_drops()).unwrap();
+        }
+        Ok("late") => {
+            let mut sim = Builder::new()
+                .seed(3)
+                .connect_timeout(Some(Duration::from_secs(1)))
+                .build()
+                .unwrap();
+            sim.block_on(late_answers()).unwrap();
         }
         Ok("multicast") => {
             let mut sim = Builder::new().seed(3).build().unwrap();

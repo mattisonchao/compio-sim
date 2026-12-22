@@ -38,7 +38,6 @@ pub(crate) enum TcpState {
     Established = 1,
     SynSent = 2,
     FinWait2 = 5,
-    TimeWait = 6,
     Close = 7,
     CloseWait = 8,
     Listen = 10,

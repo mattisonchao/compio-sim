@@ -77,6 +77,9 @@ pub(super) enum Reason {
     NoReceiver,
     /// A random TCP connection failure broke it as it left.
     TcpFailure,
+    /// A SYN-ACK for a connect attempt that is over: it timed out or was
+    /// aborted, or a later attempt took its place.
+    StaleAttempt,
 }
 
 impl fmt::Display for Reason {
@@ -95,6 +98,7 @@ impl fmt::Display for Reason {
             Self::NotFromPeer => "not from the connected peer",
             Self::TcpFailure => "tcp failure",
             Self::NoReceiver => "no receiver",
+            Self::StaleAttempt => "connect attempt over",
         })
     }
 }
@@ -160,6 +164,9 @@ pub(super) fn received(st: &State, h: SimHandle, meta: &RecvMeta) {
     let (protocol, from) = match &socket.state {
         // A stream read of nothing is its end, not a message.
         SocketState::Stream(_) if meta.len == 0 => return,
+        // Neither is a datagram read with no source: the end a socket shut
+        // down for reading gives a receive that would wait.
+        SocketState::Dgram(_) if meta.addr.is_none() => return,
         SocketState::Stream(_) => ("tcp", inet(socket.peer.as_ref())),
         _ => ("udp", meta.addr.as_ref().and_then(|a| a.as_socket())),
     };

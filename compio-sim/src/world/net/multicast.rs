@@ -208,15 +208,17 @@ pub(super) fn send(
     Ok(data.len())
 }
 
-/// Deliver a datagram to `to`, a multicast group or broadcast address, on
-/// `host`: to every datagram socket bound to its port and to the wildcard
-/// or that address, as Linux does. A multicast datagram goes only to
-/// sockets with `IP_MULTICAST_ALL` (on by default) on a host with a member
-/// of the group, or to the members themselves. A connected socket takes
-/// only what its peer sends. There is no port unreachable error.
+/// Deliver a datagram that socket `sender` sent to `to`, a multicast group
+/// or broadcast address, on `host`: to every datagram socket bound to its
+/// port and to the wildcard or that address, as Linux does. A multicast
+/// datagram goes only to sockets with `IP_MULTICAST_ALL` (on by default)
+/// on a host with a member of the group, or to the members themselves. A
+/// connected socket takes only what its peer sends. There is no port
+/// unreachable error.
 pub(super) fn deliver(
     st: &mut State,
     host: Host,
+    sender: SimHandle,
     from: &Addr,
     to: SocketAddr,
     data: &[u8],
@@ -259,6 +261,7 @@ pub(super) fn deliver(
         {
             d.inbox.push_back(Received {
                 data: data.to_vec(),
+                sender,
                 from: from.clone(),
                 to: Addr::Inet(to),
                 tos,

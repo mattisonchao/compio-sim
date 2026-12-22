@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use compio::BufResult;
-use compio::io::AsyncRead;
+use compio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use compio::net::{TcpListener, TcpSocket, TcpStream};
 use compio_sim::runner::{self, Config, Test};
 use compio_sim::{Builder, Error, Sim, machine, process, time};
@@ -275,5 +275,69 @@ fn ports_in_time_wait_to_one_server_stay_free_for_another() {
     Config::default().seeds(0..1).run_test(
         "ports_in_time_wait_to_one_server_stay_free_for_another",
         &test,
+    );
+}
+
+/// A connection from a port the program chose to a listener, closed both
+/// ways with the client's FIN first, both sockets still open: the client's
+/// address is held in TIME_WAIT from then on. Returns the client, its
+/// address, the server's side and the listener.
+async fn closed_both_ways_client_first() -> (TcpStream, SocketAddr, TcpStream, TcpListener) {
+    let l = listener(false).await;
+    let probe = bind_plain((Ipv4Addr::LOCALHOST, 0).into()).await.unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
+    let socket = bind_plain(addr).await.unwrap();
+    let mut client = socket.connect(l.local_addr().unwrap()).await.unwrap();
+    let (mut server, _) = l.accept().await.unwrap();
+    client.shutdown().await.unwrap();
+    compio::time::sleep(Duration::from_millis(10)).await;
+    server.shutdown().await.unwrap();
+    compio::time::sleep(Duration::from_millis(10)).await;
+    (client, addr, server, l)
+}
+
+#[test]
+fn a_socket_kept_open_past_its_time_wait_starts_no_other() {
+    runner::run(
+        "a_socket_kept_open_past_its_time_wait_starts_no_other",
+        || async {
+            let (client, addr, _server, _l) = closed_both_ways_client_first().await;
+            compio::time::sleep(Duration::from_secs(61)).await;
+            // Any bind clears the TIME_WAITs that are over.
+            drop(bind_plain((Ipv4Addr::LOCALHOST, 0).into()).await.unwrap());
+            // The connection's TIME_WAIT is over; closing the socket, closed
+            // since, starts nothing.
+            client.close().await.unwrap();
+            bind_plain(addr).await.expect("nothing holds the address");
+        },
+    );
+}
+
+#[test]
+fn closing_a_socket_closed_both_ways_sends_nothing() {
+    runner::run(
+        "closing_a_socket_closed_both_ways_sends_nothing",
+        || async {
+            // The server closes first this time, and holds its address in
+            // TIME_WAIT; the client keeps bytes it never read.
+            let l = listener(false).await;
+            let to = l.local_addr().unwrap();
+            let mut client = TcpStream::connect(to).await.unwrap();
+            let (mut server, _) = l.accept().await.unwrap();
+            server.write_all(b"unread".to_vec()).await.0.unwrap();
+            server.shutdown().await.unwrap();
+            compio::time::sleep(Duration::from_millis(10)).await;
+            client.shutdown().await.unwrap();
+            compio::time::sleep(Duration::from_millis(10)).await;
+            server.close().await.unwrap();
+            l.close().await.unwrap();
+            // Closing the client sends no RST that would end the server's
+            // TIME_WAIT, unread bytes or not.
+            client.close().await.unwrap();
+            compio::time::sleep(Duration::from_millis(10)).await;
+            let err = bind_plain(to).await.unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::AddrInUse, "still in TIME_WAIT");
+        },
     );
 }

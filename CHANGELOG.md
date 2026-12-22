@@ -30,7 +30,10 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   `net::in_flight` lists the messages on their way or held between two
   groups (protocol, machines, addresses, length, send time), and
   `net::drop_held` loses one held datagram. `heal_all` releases holds too
-  (#89).
+  (#89). A SYN released after its connect timed out or was aborted
+  connects nothing: its SYN-ACK is dropped (`connect attempt over` in
+  the network log) and the server's side is reset, as for any late
+  SYN-ACK (#188).
 - Random TCP connection failures: `Builder::tcp_failure`,
   `net::set_tcp_failure` and `net::set_tcp_failure_between` take a
   `net::TcpFailure`, the rate at which a segment between machines breaks
@@ -117,6 +120,106 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   long exchange that closes none makes no `fstat` call, and a close makes
   the next driver poll look at the placeholders. The binary counts the
   driver's `fstat` calls with hooks of its own.
+
+## 0.4.11 (2026-12-22)
+
+### Fixed
+
+- A receive that waits on a datagram socket, UDP or Unix, ends with 0
+  bytes when its socket shuts down reading, as on Linux, instead of
+  waiting forever; one that may not wait still finds nothing (#184).
+- An accept that waits on a Unix listener fails with `EINVAL` when the
+  listener shuts down reading, as on Linux, instead of waiting forever; a
+  non-blocking one still fails with `EAGAIN` (#185).
+- A late SYN-ACK of an earlier connect attempt of a socket (one that timed
+  out or was aborted) no longer completes the socket's next connect: as on
+  Linux, it matches nothing and the server's side of it is reset (#188).
+- A shutdown of a TCP socket whose connect is still waiting for the
+  handshake succeeds and aborts the connect with `ECONNRESET`, as on
+  Linux, instead of failing with `ENOTCONN` (#186).
+
+### Changed
+
+- Seeds whose code shuts down a datagram socket or a Unix listener while a
+  call waits on it, or shuts down a socket whose TCP connect is still
+  waiting, or connects a socket again after a connect that timed out can
+  replay differently than in 0.4.10: the calls end as on Linux (#184,
+  #185, #186, #188).
+
+## 0.4.10 (2026-12-22)
+
+### Fixed
+
+- A TCP socket whose SYN meets a socket that is connecting back to it
+  opens the connection with it, as Linux's simultaneous open does: a
+  socket that connects to its own address is connected to itself, and two
+  sockets that connect to each other at once are connected, instead of
+  being refused (#150).
+- A TCP connection closed both ways is over, as on Linux, though the
+  program still holds its socket: `getpeername` and `shutdown` fail with
+  `ENOTCONN`, `TCP_INFO` reports `TCP_CLOSE`, and a port the system
+  picked is given back, while the side that closed first holds its
+  address in TIME_WAIT; closing the socket later sends nothing and starts
+  no TIME_WAIT (#176).
+- A shutdown of a TCP socket that never connected, which fails with
+  `ENOTCONN`, is kept for the connection the socket makes later, as on
+  Linux: shut for writing, its sends fail with `EPIPE` and no FIN is sent;
+  shut for reading, it reads the end of the stream; it can't connect to
+  itself (`ECONNABORTED`). A failed connect forgets it (#177).
+- A bind that fails because the port is taken resets the address a
+  socket still reports after a refused connect to the wildcard, keeping
+  the port, as on Linux (#178).
+- Unix sockets follow Linux's af_unix where it differs from IP: a
+  datagram socket finds its peer, a socket, when it connects or sends
+  (`ECONNREFUSED`, `ENOENT`, `EPERM`), and leaving it drops what was
+  received; connecting and sending bind no name; a peer is named as it
+  is when asked; and errors and shutdowns are af_unix's (#182).
+- A stream write waiting for room on full buffers fails with `EPIPE` when
+  its socket shuts down writing, as on Linux, instead of waiting forever
+  (#183).
+
+### Changed
+
+- Seeds whose code connects a TCP socket to itself or two sockets to each
+  other at once, keeps a socket whose connection closed both ways, shuts
+  down a TCP socket before it connects, or binds again after a refused
+  connect can replay differently than in 0.4.9: these sockets now
+  connect, close, and keep their names as on Linux (#150, #176, #177,
+  #178).
+- Seeds that use Unix sockets can replay differently than in 0.4.9:
+  their calls now succeed and fail, and name their peers, as on Linux
+  (#182).
+
+## 0.4.9 (2026-12-22)
+
+### Fixed
+
+- `shutdown` on a Unix socket succeeds in any state, as on Linux, instead
+  of failing with `ENOTCONN` when it never connected; a Unix datagram
+  socket shut down for writing fails later sends with `EPIPE` (#163).
+- Opening with `O_CREAT | O_DIRECTORY` fails with `EINVAL`, `O_TRUNC`
+  empties a file opened only for reading, and `O_TRUNC` on a directory
+  fails with `EISDIR`, as on Linux (#167).
+- An empty positional write past the end of a file writes nothing, as on
+  Linux: the file no longer grows to the offset, and a full disk no longer
+  fails it with `ENOSPC` (#168).
+- A directory's permission bits are enforced, as on Linux for a user
+  that isn't root: looking up an entry needs its search permission,
+  adding or removing one needs write permission, listing it needs read
+  permission, and moving a directory to another parent needs write
+  permission on it (`EACCES`) (#172).
+
+### Changed
+
+- Seeds whose code shuts down a Unix socket that never connected, sends
+  on a Unix datagram socket after shutting it down for writing, opens with
+  `O_TRUNC` for reading only or with `O_CREAT | O_DIRECTORY`, or writes
+  nothing past the end of a file can replay differently than in 0.4.8:
+  the calls now succeed or fail, and files keep their size, as on Linux
+  (#163, #167, #168).
+- Seeds whose code takes permissions away from a directory can replay
+  differently than in 0.4.8: calls that went through now fail with
+  `EACCES`, as on Linux (#172).
 
 ## 0.4.8 (2026-12-22)
 

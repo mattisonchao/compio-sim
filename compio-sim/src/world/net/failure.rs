@@ -74,9 +74,13 @@ pub(super) fn fail(st: &mut State, dst: Host, packet: Packet) {
             break_connection(st, from);
             break_connection(st, to);
         }
-        Packet::Syn { client, .. } => {
+        Packet::Syn {
+            client, attempt, ..
+        } => {
+            // The refusal answers the attempt that sent the SYN.
             let refused = Packet::SynAck {
                 client,
+                attempt,
                 result: Err(errno(libc::ECONNREFUSED)),
             };
             transmit_from(st, dst, false, Duration::ZERO, refused);

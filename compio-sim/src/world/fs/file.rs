@@ -8,7 +8,7 @@ use std::time::Duration;
 use compio::driver::op::{Mode, OFlags};
 use compio::driver::sim::SimHandle;
 
-use super::path::joined;
+use super::path::{joined, parent};
 use super::{ChangeOp, Dirty, Fs, Kind, MAX_OFFSET, OpenFile, UMASK, WriteSync};
 use crate::world::errno;
 
@@ -19,6 +19,7 @@ impl Fs {
             return Err(errno(libc::EADDRINUSE));
         }
         self.check_parent(&path)?;
+        self.check_writable(&parent(&path))?;
         let ino = self.new_inode(Kind::Socket, 0o755 & !UMASK, now);
         self.change(ChangeOp::Add { path, ino });
         Ok(())
@@ -32,6 +33,11 @@ impl Fs {
         mode: Mode,
         now: Duration,
     ) -> io::Result<OpenFile> {
+        // Linux (since 6.4) refuses to create a directory this way before it
+        // looks at the path.
+        if flags.contains(OFlags::CREATE | OFlags::DIRECTORY) {
+            return Err(errno(libc::EINVAL));
+        }
         let access = flags & OFlags::RWMODE;
         let read = access == OFlags::RDONLY || access == OFlags::RDWR;
         let write = access == OFlags::WRONLY || access == OFlags::RDWR;
@@ -47,8 +53,9 @@ impl Fs {
                 }
                 let inode = &self.inodes[&ino];
                 match inode.kind {
-                    // Linux refuses O_CREAT on a directory whatever the access.
-                    Kind::Dir if write || flags.contains(OFlags::CREATE) => {
+                    // Linux refuses O_CREAT on a directory whatever the access,
+                    // and O_TRUNC, which it counts as a write.
+                    Kind::Dir if write || flags.intersects(OFlags::CREATE | OFlags::TRUNC) => {
                         return Err(errno(libc::EISDIR));
                     }
                     Kind::Dir => {}
@@ -57,10 +64,15 @@ impl Fs {
                     Kind::Socket => return Err(errno(libc::ENXIO)),
                     Kind::File => {}
                 }
-                if (read && inode.mode & 0o400 == 0) || (write && inode.mode & 0o200 == 0) {
+                // As on Linux, O_TRUNC empties a file even when it is opened
+                // only for reading, if it could be written.
+                let truncate = flags.contains(OFlags::TRUNC) && inode.kind == Kind::File;
+                if (read && inode.mode & 0o400 == 0)
+                    || ((write || truncate) && inode.mode & 0o200 == 0)
+                {
                     return Err(errno(libc::EACCES));
                 }
-                if write && flags.contains(OFlags::TRUNC) {
+                if truncate {
                     let inode = self.inodes.get_mut(&ino).expect("inode");
                     inode.set_len(0);
                     inode.mtime = now;
@@ -72,6 +84,7 @@ impl Fs {
                     return Err(errno(libc::ENOENT));
                 }
                 self.check_parent(&resolved)?;
+                self.check_writable(&parent(&resolved))?;
                 let ino = self.new_inode(Kind::File, mode.as_raw_mode() & 0o7777 & !UMASK, now);
                 self.change(ChangeOp::Add {
                     path: resolved.clone(),
@@ -157,6 +170,11 @@ impl Fs {
             return Err(errno(libc::EISDIR));
         }
         let start = write_start(inode.data.len(), file.append, offset, data.len())?;
+        // As on Linux, writing nothing changes nothing: past the end, the
+        // file doesn't grow, and its time stays.
+        if data.is_empty() {
+            return Ok(0);
+        }
         let end = start + data.len();
         inode.data.write(start, data);
         // A rewrite clears a latent error under it.

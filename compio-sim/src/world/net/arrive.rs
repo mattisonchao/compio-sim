@@ -64,6 +64,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
     match packet {
         Packet::Syn {
             client,
+            attempt,
             from,
             to,
             to_host,
@@ -122,6 +123,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         routed: false,
                         addr_locked: false,
                         idle_shut: (false, false),
+                        connect_attempt: 0,
                         peer: Some(from.clone()),
                         // An accepted socket takes the listener's options,
                         // buffer sizes included.
@@ -147,7 +149,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     }
                     Ok(conn)
                 }
-                None => match crossing(st, client, &from, to_host, &to) {
+                None => match crossing(st, client, attempt, &from, to_host, &to) {
                     Crossing::Open(peer) => Ok(peer),
                     Crossing::Crossed => return,
                     Crossing::Aborted => Err(errno(libc::ECONNABORTED)),
@@ -161,7 +163,11 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 to_host,
                 unix,
                 Duration::ZERO,
-                Packet::SynAck { client, result },
+                Packet::SynAck {
+                    client,
+                    attempt,
+                    result,
+                },
             );
             // What the server sends goes out after its SYN-ACK.
             if let Some(server) = server
@@ -170,13 +176,18 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 s.last_arrival = at;
             }
         }
-        Packet::SynAck { client, result } => match st.socket_mut(client) {
+        Packet::SynAck {
+            client,
+            attempt,
+            result,
+        } => match st.socket_mut(client) {
+            // Only the attempt that sent the SYN takes its SYN-ACK.
             Ok(
                 socket @ Socket {
                     state: SocketState::Connecting { result: None, .. },
                     ..
                 },
-            ) => {
+            ) if socket.connect_attempt == attempt => {
                 let SocketState::Connecting { waker, .. } = std::mem::replace(
                     &mut socket.state,
                     SocketState::Connecting {
@@ -405,10 +416,24 @@ enum Crossing {
 /// `from` answers it as a simultaneous open: it is connected at once, and
 /// the SYN-ACK connects the client. A socket that connects to its own
 /// address does this with itself.
-fn crossing(st: &mut State, client: SimHandle, from: &Addr, to_host: Host, to: &Addr) -> Crossing {
+fn crossing(
+    st: &mut State,
+    client: SimHandle,
+    attempt: u64,
+    from: &Addr,
+    to_host: Host,
+    to: &Addr,
+) -> Crossing {
     let Addr::Inet(_) = to else {
         return Crossing::None;
     };
+    // The SYN of an attempt that was given up opens nothing.
+    if st
+        .socket(client)
+        .is_ok_and(|c| c.connect_attempt != attempt)
+    {
+        return Crossing::None;
+    }
     let Some(target) = st.net.lookup(Kind::Stream, to_host, to) else {
         return Crossing::None;
     };

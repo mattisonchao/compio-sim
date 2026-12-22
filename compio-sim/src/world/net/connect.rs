@@ -270,11 +270,14 @@ pub(crate) fn connect(
                 waker: cx.waker().clone(),
                 result: None,
             };
+            socket.connect_attempt += 1;
+            let attempt = socket.connect_attempt;
             transmit(
                 st,
                 h,
                 Packet::Syn {
                     client: h,
+                    attempt,
                     from,
                     to: dest,
                     to_host,

@@ -163,6 +163,10 @@ pub(crate) struct Socket {
     // connected: Linux records them, though the call fails, and a
     // connection made later starts shut that way.
     idle_shut: (bool, bool),
+    // The number of the socket's latest connect attempt, which its SYN and
+    // the SYN-ACK carry: a SYN-ACK for an earlier attempt (one aborted or
+    // timed out) matches nothing.
+    connect_attempt: u64,
     peer: Option<Addr>,
     options: BTreeMap<(i32, i32), Vec<u8>>,
     state: SocketState,
@@ -357,12 +361,14 @@ const FIN_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) enum Packet {
     Syn {
         client: SimHandle,
+        attempt: u64,
         from: Addr,
         to: Addr,
         to_host: Host,
     },
     SynAck {
         client: SimHandle,
+        attempt: u64,
         result: io::Result<SimHandle>,
     },
     Data {

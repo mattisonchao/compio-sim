@@ -13,12 +13,16 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - An accept that waits on a Unix listener fails with `EINVAL` when the
   listener shuts down reading, as on Linux, instead of waiting forever; a
   non-blocking one still fails with `EAGAIN` (#185).
+- A late SYN-ACK of an earlier connect attempt of a socket (one that timed
+  out or was aborted) no longer completes the socket's next connect: as on
+  Linux, it matches nothing and the server's side of it is reset (#188).
 
 ### Changed
 
 - Seeds whose code shuts down a datagram socket or a Unix listener while a
-  call waits on it can replay differently than in 0.4.10: the calls end as
-  on Linux (#184, #185).
+  call waits on it, or connects a socket again after a connect that timed
+  out can replay differently than in 0.4.10: the calls end as on Linux
+  (#184, #185, #188).
 
 ## 0.4.10 (2026-12-22)
 

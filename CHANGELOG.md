@@ -16,6 +16,11 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - An empty positional write past the end of a file writes nothing, as on
   Linux: the file no longer grows to the offset, and a full disk no longer
   fails it with `ENOSPC` (#168).
+- A directory's permission bits are enforced, as on Linux for a user
+  that isn't root: looking up an entry needs its search permission,
+  adding or removing one needs write permission, listing it needs read
+  permission, and moving a directory to another parent needs write
+  permission on it (`EACCES`) (#172).
 
 ### Changed
 
@@ -25,6 +30,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   nothing past the end of a file can replay differently than in 0.4.8:
   the calls now succeed or fail, and files keep their size, as on Linux
   (#163, #167, #168).
+- Seeds whose code takes permissions away from a directory can replay
+  differently than in 0.4.8: calls that went through now fail with
+  `EACCES`, as on Linux (#172).
 
 ## 0.4.8 (2026-12-22)
 

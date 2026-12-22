@@ -3,6 +3,21 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.9 (unreleased)
+
+### Fixed
+
+- `shutdown` on a Unix socket succeeds in any state, as on Linux, instead
+  of failing with `ENOTCONN` when it never connected; a Unix datagram
+  socket shut down for writing fails later sends with `EPIPE` (#163).
+
+### Changed
+
+- Seeds whose code shuts down a Unix socket that never connected, or
+  sends on a Unix datagram socket after shutting it down for writing, can
+  replay differently than in 0.4.8: the calls now succeed or fail as on
+  Linux (#163).
+
 ## 0.4.8 (2026-12-22)
 
 ### Fixed

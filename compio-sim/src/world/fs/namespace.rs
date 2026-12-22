@@ -219,18 +219,20 @@ impl Fs {
     /// open handle refers to.
     pub(super) fn collect(&mut self) {
         loop {
-            let mut used: BTreeSet<u64> = self.entries.values().copied().collect();
+            // Sorted for lookups: cheaper to build at every call than a set.
+            let mut used: Vec<u64> = self.entries.values().copied().collect();
             for children in self.durable.values() {
                 used.extend(children.values().copied());
             }
             for change in &self.pending {
                 if let DirOp::Add { ino, .. } | DirOp::Rename { ino, .. } = &change.op {
-                    used.insert(*ino);
+                    used.push(*ino);
                 }
             }
+            used.sort_unstable();
             let before = self.inodes.len();
             self.inodes
-                .retain(|ino, inode| inode.opens > 0 || used.contains(ino));
+                .retain(|ino, inode| inode.opens > 0 || used.binary_search(ino).is_ok());
             let inodes = &self.inodes;
             self.durable.retain(|dir, _| inodes.contains_key(dir));
             // A freed directory may have held the last entry of another.

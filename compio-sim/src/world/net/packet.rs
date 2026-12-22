@@ -1,5 +1,6 @@
 //! Putting packets on the network, through the faults on their link.
 
+use std::fmt::{self, Write as _};
 use std::time::Duration;
 
 use compio::driver::sim::SimHandle;
@@ -12,13 +13,24 @@ use super::{Addr, Flight, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
 use crate::world::{Event, Host, Object, State};
 
-/// A hash of a sender's address that is the same in every run.
+/// A hash of a sender's address that is the same in every run: FNV-1a of
+/// its `Debug` form, hashed as it is written rather than built as a string.
 pub(super) fn flow_hash(from: &Addr) -> u64 {
-    format!("{from:?}")
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325, |h, b| {
+    let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
+    write!(hash, "{from:?}").expect("hashing a formatted address can't fail");
+    hash.0
+}
+
+/// FNV-1a over the bytes written to it.
+struct Fnv(u64);
+
+impl fmt::Write for Fnv {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.0 = s.bytes().fold(self.0, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        })
+        });
+        Ok(())
+    }
 }
 
 /// Send a packet from socket `from`. A stream's packets arrive in the order

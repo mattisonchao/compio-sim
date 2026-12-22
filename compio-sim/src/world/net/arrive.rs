@@ -290,37 +290,31 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 Addr::Unix(_) | Addr::Abstract(_) => (to_host, to),
             };
             let Some(receiver) = st.net.lookup(Kind::Dgram, to_host, &to) else {
-                // Port unreachable: only a connected sender hears about it.
-                if let Ok(Socket {
-                    peer: Some(peer),
-                    state: SocketState::Dgram(d),
-                    ..
-                }) = st.socket_mut(sender)
-                    && *peer == to
-                {
-                    d.error = Some(libc::ECONNREFUSED);
-                    d.readers.wake_all();
-                }
+                port_unreachable(st, sender, &to);
                 return;
             };
             // A `SO_REUSEPORT` group sends a datagram where its program,
             // run on the payload, says, or else keeps each sender on one
             // socket, as Linux hashes the flow.
             let group = st.net.group(receiver);
+            // As on Linux, no IP socket takes it when each is connected to
+            // another peer.
+            if matches!(to, Addr::Inet(_)) && !group.iter().any(|&m| takes_from(st, m, &from)) {
+                port_unreachable(st, sender, &to);
+                return;
+            }
             let receiver = st
                 .net
                 .steer(receiver, &group, &data)
                 .unwrap_or_else(|| group[(flow_hash(&from) % group.len() as u64) as usize]);
+            if !takes_from(st, receiver, &from) {
+                return;
+            }
             if let Ok(Socket {
-                peer,
                 state: SocketState::Dgram(d),
                 ..
             }) = st.socket_mut(receiver)
             {
-                // A connected socket only takes datagrams from its peer.
-                if peer.as_ref().is_some_and(|p| *p != from) {
-                    return;
-                }
                 d.inbox.push_back(Received {
                     data,
                     from,
@@ -330,6 +324,37 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 d.readers.wake_all();
             }
         }
+    }
+}
+
+/// Whether datagram socket `h` takes a datagram `from`: a connected socket
+/// only takes datagrams from its peer, as on Linux from any port of it when
+/// it was given port 0.
+fn takes_from(st: &State, h: SimHandle, from: &Addr) -> bool {
+    match st.socket(h).map(|s| s.peer.as_ref()) {
+        Ok(Some(Addr::Inet(p))) if p.port() == 0 => {
+            matches!(from, Addr::Inet(f) if f.ip() == p.ip())
+        }
+        Ok(Some(p)) => p == from,
+        _ => true,
+    }
+}
+
+/// No socket takes a datagram `sender` sent `to`: only a sender connected
+/// there hears about it, as Linux reports the ICMP port unreachable to the
+/// socket that would take a reply.
+fn port_unreachable(st: &mut State, sender: SimHandle, to: &Addr) {
+    let connected = st.socket(sender).is_ok_and(|s| s.peer.is_some());
+    if !connected || !takes_from(st, sender, to) {
+        return;
+    }
+    if let Ok(Socket {
+        state: SocketState::Dgram(d),
+        ..
+    }) = st.socket_mut(sender)
+    {
+        d.error = Some(libc::ECONNREFUSED);
+        d.readers.wake_all();
     }
 }
 

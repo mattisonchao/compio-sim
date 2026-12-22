@@ -120,4 +120,30 @@ conformance! {
         assert_eq!(send_errno(s.send(b"x")), Some(libc::ECONNREFUSED));
         s.send(b"x").unwrap();
     }
+
+    /// Pins: a UDP socket connected to port 0 takes datagrams from any port of the peer's address, and hears the refusal of a datagram it sent to any of them.
+    async fn a_udp_socket_connected_to_port_zero_takes_any_port() {
+        let s = bound();
+        s.connect(&v4(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let other = bound();
+        other.send_to(b"x", &s.local_addr().unwrap()).unwrap();
+        settle().await;
+        assert_eq!(recv_from(&s), name(&other));
+        s.send_to(b"x", &v4(Ipv4Addr::LOCALHOST, closed_port())).unwrap();
+        settle().await;
+        assert_eq!(s.take_error().unwrap().and_then(|e| e.raw_os_error()), Some(libc::ECONNREFUSED));
+    }
+
+    /// Pins: a datagram to a port whose UDP socket is connected to another peer finds no socket: a connected sender hears ECONNREFUSED.
+    async fn a_udp_socket_connected_elsewhere_refuses_other_senders() {
+        let elsewhere = bound();
+        let s = bound();
+        s.connect(&elsewhere.local_addr().unwrap()).unwrap();
+        let sender = bound();
+        sender.connect(&s.local_addr().unwrap()).unwrap();
+        sender.send(b"x").unwrap();
+        settle().await;
+        assert_eq!(sender.take_error().unwrap().and_then(|e| e.raw_os_error()), Some(libc::ECONNREFUSED));
+        assert!(s.recv_from(&mut [std::mem::MaybeUninit::new(0); 4]).is_err());
+    }
 }

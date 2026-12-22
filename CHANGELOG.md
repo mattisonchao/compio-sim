@@ -3,6 +3,39 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.10 (unreleased)
+
+### Fixed
+
+- A TCP socket whose SYN meets a socket that is connecting back to it
+  opens the connection with it, as Linux's simultaneous open does: a
+  socket that connects to its own address is connected to itself, and two
+  sockets that connect to each other at once are connected, instead of
+  being refused (#150).
+- A TCP connection closed both ways is over, as on Linux, though the
+  program still holds its socket: `getpeername` and `shutdown` fail with
+  `ENOTCONN`, `TCP_INFO` reports `TCP_CLOSE`, and a port the system
+  picked is given back, while the side that closed first holds its
+  address in TIME_WAIT; closing the socket later sends nothing and starts
+  no TIME_WAIT (#176).
+- A shutdown of a TCP socket that never connected, which fails with
+  `ENOTCONN`, is kept for the connection the socket makes later, as on
+  Linux: shut for writing, its sends fail with `EPIPE` and no FIN is sent;
+  shut for reading, it reads the end of the stream; it can't connect to
+  itself (`ECONNABORTED`). A failed connect forgets it (#177).
+- A bind that fails because the port is taken resets the address a
+  socket still reports after a refused connect to the wildcard, keeping
+  the port, as on Linux (#178).
+
+### Changed
+
+- Seeds whose code connects a TCP socket to itself or two sockets to each
+  other at once, keeps a socket whose connection closed both ways, shuts
+  down a TCP socket before it connects, or binds again after a refused
+  connect can replay differently than in 0.4.9: these sockets now
+  connect, close, and keep their names as on Linux (#150, #176, #177,
+  #178).
+
 ## 0.4.9 (2026-12-22)
 
 ### Fixed

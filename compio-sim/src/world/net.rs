@@ -157,6 +157,10 @@ pub(crate) struct Socket {
     // Whether the program ever bound a specific address: from then on, as on
     // Linux, a failed connect never gives the address back.
     addr_locked: bool,
+    // The directions (read, write) a TCP socket was shut down in before it
+    // connected: Linux records them, though the call fails, and a
+    // connection made later starts shut that way.
+    idle_shut: (bool, bool),
     peer: Option<Addr>,
     options: BTreeMap<(i32, i32), Vec<u8>>,
     state: SocketState,
@@ -219,18 +223,23 @@ struct Stream {
 impl Stream {
     /// The connection's state as `TCP_INFO` reports it. The simulated
     /// network acknowledges a FIN at once, so the states that wait for that
-    /// ACK are skipped.
+    /// ACK are skipped. Closed both ways, the socket is closed, as on Linux:
+    /// a TIME_WAIT the side that closed first leaves is not the socket's.
     fn tcp_state(&self) -> TcpState {
-        if self.reset || self.timed_out {
+        if self.reset || self.timed_out || self.closed_both_ways() {
             return TcpState::Close;
         }
         match (self.write_shut, self.eof) {
             (false, false) => TcpState::Established,
             (false, true) => TcpState::CloseWait,
-            (true, false) => TcpState::FinWait2,
-            (true, true) if self.fin_first => TcpState::TimeWait,
-            (true, true) => TcpState::Close,
+            _ => TcpState::FinWait2,
         }
+    }
+
+    /// Both sides sent their FIN: as on Linux, the connection is over, and
+    /// the socket is no longer connected.
+    fn closed_both_ways(&self) -> bool {
+        self.write_shut && self.eof
     }
 }
 

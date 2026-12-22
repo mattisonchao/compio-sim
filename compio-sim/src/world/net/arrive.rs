@@ -8,14 +8,16 @@ use compio::driver::sim::{OpId, SimHandle};
 use socket2::SockAddr;
 
 use super::bind::{forget_route, release_port};
-use super::close::{Late, abort_after_close, peer_fin_after_close};
+use super::close::{
+    Late, abort_after_close, connection_over, hold_in_time_wait, peer_fin_after_close,
+};
 use super::connect::clear_connect_timeout;
 use super::options::{arm_keepalive, clear_keepalive, heard};
 use super::packet::{flow_hash, is_unix, transmit_from};
 use super::{Addr, Kind, Packet, Received, Socket, SocketState, Stream};
 use crate::Stream as RandomStream;
 use crate::world::tcp_info::Counters;
-use crate::world::{Object, State, errno};
+use crate::world::{Host, Object, State, errno};
 
 /// The receiver of `sender`'s bytes read (or dropped) `n` of them: they
 /// leave the sender's buffers, and a write waiting for room may go on.
@@ -119,6 +121,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         stale_name: None,
                         routed: false,
                         addr_locked: false,
+                        idle_shut: (false, false),
                         peer: Some(from.clone()),
                         // An accepted socket takes the listener's options,
                         // buffer sizes included.
@@ -144,7 +147,12 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     }
                     Ok(conn)
                 }
-                None => Err(errno(libc::ECONNREFUSED)),
+                None => match crossing(st, client, &from, to_host, &to) {
+                    Crossing::Open(peer) => Ok(peer),
+                    Crossing::Crossed => return,
+                    Crossing::Aborted => Err(errno(libc::ECONNABORTED)),
+                    Crossing::None => Err(errno(libc::ECONNREFUSED)),
+                },
             };
             let server = result.as_ref().ok().copied();
             let unix = to.is_unix();
@@ -182,9 +190,12 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 let failed = result.is_err();
                 match result {
                     Ok(server) => {
+                        let (read_shut, write_shut) = socket.idle_shut;
                         socket.state = SocketState::Stream(Stream {
                             peer: Some(server),
                             connect_pending: true,
+                            read_shut,
+                            write_shut,
                             ..Default::default()
                         });
                     }
@@ -258,9 +269,14 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
         }
         Packet::Fin { to, closed } => {
             if let Some(s) = stream_mut(st, to) {
+                // A FIN the peer sends again when it closes changes nothing.
+                let first = !s.eof;
                 s.eof = true;
                 s.peer_closed |= closed;
                 s.readers.wake_all();
+                if first {
+                    connection_over(st, to);
+                }
             } else {
                 peer_fin_after_close(st, to);
             }
@@ -366,6 +382,83 @@ fn port_unreachable(st: &mut State, sender: SimHandle, to: &Addr) {
         d.error = Some(libc::ECONNREFUSED);
         d.readers.wake_all();
     }
+}
+
+/// What a SYN that no listener takes finds at its destination.
+enum Crossing {
+    /// A socket whose own connect is under way to the SYN's source: the two
+    /// open the connection together (a socket that connects to its own
+    /// address meets itself).
+    Open(SimHandle),
+    /// The other SYN of a simultaneous open that already paired the two.
+    Crossed,
+    /// A socket that meets itself, shut down for writing: the connect is
+    /// aborted.
+    Aborted,
+    /// Nothing that takes it: the connect is refused.
+    None,
+}
+
+/// A SYN from `client`, sent from `from`, reached `to` on `to_host`, where
+/// nothing listens. As on Linux, a TCP socket there in SYN-SENT towards
+/// `from` answers it as a simultaneous open: it is connected at once, and
+/// the SYN-ACK connects the client. A socket that connects to its own
+/// address does this with itself.
+fn crossing(st: &mut State, client: SimHandle, from: &Addr, to_host: Host, to: &Addr) -> Crossing {
+    let Addr::Inet(_) = to else {
+        return Crossing::None;
+    };
+    let Some(target) = st.net.lookup(Kind::Stream, to_host, to) else {
+        return Crossing::None;
+    };
+    if matches!(
+        st.socket(client),
+        Ok(Socket {
+            state: SocketState::Stream(Stream { peer: Some(p), .. }),
+            ..
+        }) if *p == target
+    ) {
+        return Crossing::Crossed;
+    }
+    let Ok(socket) = st.socket_mut(target) else {
+        return Crossing::None;
+    };
+    if !matches!(socket.state, SocketState::Connecting { result: None, .. })
+        || socket.peer.as_ref() != Some(from)
+    {
+        return Crossing::None;
+    }
+    let (read_shut, write_shut) = socket.idle_shut;
+    // As on Linux, a socket shut down for writing before it connected
+    // can't open with itself: the connection ends at once in TIME_WAIT,
+    // which holds the address.
+    if target == client && write_shut {
+        hold_in_time_wait(st, client);
+        return Crossing::Aborted;
+    }
+    if target != client {
+        let SocketState::Connecting { waker, .. } = std::mem::replace(
+            &mut socket.state,
+            SocketState::Stream(Stream {
+                peer: Some(client),
+                connect_pending: true,
+                read_shut,
+                write_shut,
+                ..Default::default()
+            }),
+        ) else {
+            unreachable!()
+        };
+        waker.wake();
+        clear_connect_timeout(st, target);
+        heard(st, target);
+        let now = st.now;
+        if let Some(s) = stream_mut(st, target) {
+            s.counters = Counters::new(now);
+        }
+        arm_keepalive(st, target);
+    }
+    Crossing::Open(target)
 }
 
 /// `addr` as a socket of `family` names it: an IPv6 socket names an IPv4

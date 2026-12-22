@@ -1,69 +1,106 @@
 //! A map keyed by handle, for the world's objects and their owners.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 use compio::driver::sim::SimHandle;
 
 /// A map from handles to `V`. A lookup hashes the handle, which the world
 /// does several times per op, while every walk over the map goes in handle
-/// order, the order the world has always seen its objects in.
+/// order, the order the world has always seen its objects in, and costs no
+/// more than a walk over a vector.
 pub(crate) struct HandleMap<V> {
-    values: HashMap<SimHandle, V, BuildHasherDefault<HandleHasher>>,
-    // The handles in `values`, in order.
-    order: BTreeSet<SimHandle>,
+    // The entries in handle order. A removed entry stays, empty, until
+    // enough have gone that the vector is compacted.
+    slots: Vec<(SimHandle, Option<V>)>,
+    // The slot of each handle in `slots`, removed ones included.
+    index: HashMap<SimHandle, usize, BuildHasherDefault<HandleHasher>>,
+    // How many slots are empty.
+    removed: usize,
 }
 
 impl<V> Default for HandleMap<V> {
     fn default() -> Self {
         Self {
-            values: HashMap::default(),
-            order: BTreeSet::new(),
+            slots: Vec::new(),
+            index: HashMap::default(),
+            removed: 0,
         }
     }
 }
 
 impl<V> HandleMap<V> {
     pub(crate) fn find(&self, h: &SimHandle) -> Option<&V> {
-        self.values.get(h)
+        let &i = self.index.get(h)?;
+        self.slots[i].1.as_ref()
     }
 
     pub(crate) fn find_mut(&mut self, h: &SimHandle) -> Option<&mut V> {
-        self.values.get_mut(h)
+        let &i = self.index.get(h)?;
+        self.slots[i].1.as_mut()
     }
 
     pub(crate) fn insert(&mut self, h: SimHandle, value: V) -> Option<V> {
-        self.order.insert(h);
-        self.values.insert(h, value)
+        if let Some(&i) = self.index.get(&h) {
+            let old = self.slots[i].1.replace(value);
+            if old.is_none() {
+                self.removed -= 1;
+            }
+            return old;
+        }
+        // The world gives out handles in increasing order, so a new one
+        // almost always goes last.
+        if self.slots.last().is_none_or(|(last, _)| *last < h) {
+            self.index.insert(h, self.slots.len());
+            self.slots.push((h, Some(value)));
+        } else {
+            let at = self.slots.partition_point(|(k, _)| *k < h);
+            self.slots.insert(at, (h, Some(value)));
+            self.reindex();
+        }
+        None
     }
 
     pub(crate) fn remove(&mut self, h: &SimHandle) -> Option<V> {
-        self.order.remove(h);
-        self.values.remove(h)
+        let &i = self.index.get(h)?;
+        let old = self.slots[i].1.take();
+        if old.is_some() {
+            self.removed += 1;
+            // Compact once most slots are empty, so a walk costs at most
+            // about twice the entries left.
+            if self.removed > 16 && self.removed * 2 > self.slots.len() {
+                self.slots.retain(|(_, v)| v.is_some());
+                self.removed = 0;
+                self.reindex();
+            }
+        }
+        old
     }
 
     /// The entries in handle order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&SimHandle, &V)> {
-        self.order.iter().map(|h| {
-            (
-                h,
-                self.values
-                    .get(h)
-                    .expect("every ordered handle has a value"),
-            )
-        })
+        self.slots
+            .iter()
+            .filter_map(|(h, v)| v.as_ref().map(|v| (h, v)))
     }
 
     /// The values in handle order.
     pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
-        self.iter().map(|(_, v)| v)
+        self.slots.iter().filter_map(|(_, v)| v.as_ref())
     }
 
     /// The entries in handle order, mutably.
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (&SimHandle, &mut V)> {
-        let mut entries: Vec<(&SimHandle, &mut V)> = self.values.iter_mut().collect();
-        entries.sort_unstable_by_key(|(h, _)| **h);
-        entries.into_iter()
+        self.slots
+            .iter_mut()
+            .filter_map(|(h, v)| v.as_mut().map(|v| (&*h, v)))
+    }
+
+    fn reindex(&mut self) {
+        self.index.clear();
+        for (i, (h, _)) in self.slots.iter().enumerate() {
+            self.index.insert(*h, i);
+        }
     }
 }
 
@@ -88,3 +125,6 @@ impl Hasher for HandleHasher {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

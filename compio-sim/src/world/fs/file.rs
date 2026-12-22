@@ -8,7 +8,7 @@ use std::time::Duration;
 use compio::driver::op::{Mode, OFlags};
 use compio::driver::sim::SimHandle;
 
-use super::path::{cpath, joined};
+use super::path::joined;
 use super::{ChangeOp, Dirty, Fs, Kind, MAX_OFFSET, OpenFile, UMASK, WriteSync};
 use crate::world::errno;
 
@@ -35,12 +35,11 @@ impl Fs {
         let access = flags & OFlags::RWMODE;
         let read = access == OFlags::RDONLY || access == OFlags::RDWR;
         let write = access == OFlags::WRONLY || access == OFlags::RDWR;
-        let path = joined(base, cpath(path));
         let exclusive = flags.contains(OFlags::CREATE) && flags.contains(OFlags::EXCL);
         // With O_EXCL, Linux never follows a final symlink: the link itself
         // is there, dangling or not.
         let follow = !flags.contains(OFlags::NOFOLLOW) && !exclusive;
-        let resolved = self.resolve(&path, follow)?;
+        let resolved = self.resolve_path(base, path, follow)?;
         let ino = match self.lookup(&resolved) {
             Some(ino) => {
                 if exclusive {

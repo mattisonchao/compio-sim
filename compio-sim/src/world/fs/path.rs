@@ -45,6 +45,29 @@ pub(super) fn joined(base: &Path, path: &Path) -> PathBuf {
     out
 }
 
+/// Whether the last component of a path, as the caller wrote it, is `.` or
+/// `..`: the ops that change a directory refuse those, as Linux does.
+/// [`Path`] drops a trailing `.`, so the bytes are read.
+pub(super) fn last_is_dot(path: &CStr) -> Option<Dot> {
+    let bytes = path.to_bytes();
+    let end = bytes.iter().rposition(|b| *b != b'/').map_or(0, |i| i + 1);
+    let last = bytes[..end].rsplit(|b| *b == b'/').next()?;
+    match last {
+        b"." => Some(Dot::Current),
+        b".." => Some(Dot::Parent),
+        _ => None,
+    }
+}
+
+/// A last component that is not a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Dot {
+    /// `.`
+    Current,
+    /// `..`
+    Parent,
+}
+
 pub(super) fn parent(path: &Path) -> PathBuf {
     path.parent().unwrap_or(Path::new("/")).to_path_buf()
 }
@@ -98,6 +121,29 @@ impl Fs {
             return Ok(cur);
         }
         unreachable!("resolve always returns from inside the loop")
+    }
+
+    /// Resolve `path`, as a caller wrote it, from `base`; see
+    /// [`resolve`](Self::resolve). A last `.` names the directory before
+    /// it, its symlink followed: that must be a directory (`ENOTDIR`) that
+    /// exists (`ENOENT`), as on Linux. [`Path`] drops a last `.`, so it is
+    /// read from the bytes.
+    pub(super) fn resolve_path(
+        &self,
+        base: &Path,
+        path: &CStr,
+        follow: bool,
+    ) -> io::Result<PathBuf> {
+        let dot = last_is_dot(path) == Some(Dot::Current);
+        let resolved = self.resolve(&joined(base, cpath(path)), follow || dot)?;
+        if dot {
+            match self.lookup(&resolved).map(|ino| self.inodes[&ino].kind) {
+                Some(Kind::Dir) => {}
+                Some(_) => return Err(errno(libc::ENOTDIR)),
+                None => return Err(errno(libc::ENOENT)),
+            }
+        }
+        Ok(resolved)
     }
 
     pub(super) fn lookup(&self, path: &Path) -> Option<u64> {

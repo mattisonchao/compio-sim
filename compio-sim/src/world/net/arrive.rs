@@ -343,6 +343,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             {
                 d.inbox.push_back(Received {
                     data,
+                    sender,
                     from,
                     to,
                     tos,

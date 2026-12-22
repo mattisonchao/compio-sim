@@ -35,6 +35,7 @@ mod packet;
 mod socket;
 mod table;
 mod transfer;
+mod unix;
 mod waiters;
 
 use self::waiters::Waiters;
@@ -247,6 +248,9 @@ impl Stream {
 #[derive(Clone)]
 struct Received {
     data: Vec<u8>,
+    // The socket that sent it: a Unix receiver names the sender as it is
+    // when the datagram is read.
+    sender: SimHandle,
     from: Addr,
     to: Addr,
     // The traffic class (TOS) byte the sender set, which carries ECN.
@@ -262,6 +266,11 @@ struct Dgram {
     // Shut down for writing: as on Linux, every later send fails with
     // `EPIPE`, connected or not.
     write_shut: bool,
+    // A Unix socket shut down for reading: a send to it fails with `EPIPE`.
+    read_shut: bool,
+    // The socket a Unix datagram socket connected to: as on Linux, the
+    // connection is to it, not to its name, which another socket may take.
+    unix_peer: Option<SimHandle>,
 }
 
 /// Bound addresses and the name registry.

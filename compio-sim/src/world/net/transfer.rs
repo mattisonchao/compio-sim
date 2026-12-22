@@ -14,8 +14,9 @@ use super::bind::{autobind, source_ip};
 use super::connect::this_host;
 use super::packet::transmit;
 use super::socket::recv_control;
+use super::unix::{leave_peer, unix_dgram_peer};
 use super::waiters;
-use super::{Addr, Kind, Packet, SocketState};
+use super::{Addr, Kind, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
 use crate::world::{State, errno};
 
@@ -45,8 +46,18 @@ fn poll_send(
     let mut limit = usize::MAX;
     let len: usize = bufs.iter().map(|b| b.len()).sum();
     let socket = st.socket(h)?;
+    // A Unix peer shut down for reading takes nothing: the write fails at
+    // once (see `send_now`) rather than waiting for room.
+    let unix_peer_shut = socket.is_unix()
+        && matches!(&socket.state, SocketState::Stream(s) if s.peer.is_some_and(|p| matches!(
+            st.socket(p),
+            Ok(Socket { state: SocketState::Stream(other), .. }) if other.read_shut
+        )));
     if let SocketState::Stream(stream) = &socket.state
-        && !(stream.write_shut || stream.reset || (socket.is_unix() && stream.peer_closed))
+        && !(stream.write_shut
+            || stream.reset
+            || (socket.is_unix() && stream.peer_closed)
+            || unix_peer_shut)
         && let Some(peer) = stream.peer
         && len > 0
     {
@@ -119,10 +130,17 @@ fn send_now(
                     let v4_local = matches!(&socket.local, Some(Addr::Inet(SocketAddr::V4(_))));
                     this_host(Addr::from_sock(a)?, v4_local)
                 }
-                None => socket
-                    .peer
-                    .clone()
-                    .ok_or_else(|| errno(libc::EDESTADDRREQ))?,
+                // With no destination: as on Linux, a Unix socket isn't connected
+                // (or, shut down for writing, finds that first), an IP one lacks
+                // the address.
+                None => socket.peer.clone().ok_or_else(|| {
+                    let shut = matches!(&socket.state, SocketState::Dgram(d) if d.write_shut);
+                    errno(match (unix, shut) {
+                        (true, true) => libc::EPIPE,
+                        (true, false) => libc::ENOTCONN,
+                        (false, _) => libc::EDESTADDRREQ,
+                    })
+                })?,
             };
             autobind(st, h, Some(&dest))?;
             if let Addr::Inet(to) = &dest
@@ -137,6 +155,36 @@ fn send_now(
                     return Err(errno(e));
                 }
                 if d.write_shut {
+                    return Err(errno(libc::EPIPE));
+                }
+            }
+            // A Unix destination must be a socket that is there, as Linux finds
+            // it before it sends, and one connected to another socket takes
+            // nothing from this one (`EPERM`).
+            if unix {
+                let connected = match (&st.socket(h)?.state, addr) {
+                    (SocketState::Dgram(d), None) => d.unix_peer,
+                    _ => None,
+                };
+                let receiver = match unix_dgram_peer(st, h, &dest, connected) {
+                    Ok(receiver) => receiver,
+                    Err(e) => {
+                        // The peer it is connected to is gone: as Linux, the
+                        // socket is no longer connected.
+                        if addr.is_none() && e.raw_os_error() == Some(libc::ECONNREFUSED) {
+                            let socket = st.socket_mut(h)?;
+                            socket.peer = None;
+                            if let SocketState::Dgram(d) = &mut socket.state
+                                && let Some(old) = d.unix_peer.take()
+                            {
+                                leave_peer(st, h, old);
+                            }
+                        }
+                        return Err(e);
+                    }
+                };
+                // A receiver shut down for reading takes nothing.
+                if matches!(&st.socket(receiver)?.state, SocketState::Dgram(d) if d.read_shut) {
                     return Err(errno(libc::EPIPE));
                 }
             }
@@ -185,6 +233,18 @@ fn send_now(
             let Some(peer) = stream.peer else {
                 return Err(errno(libc::ENOTCONN));
             };
+            // As on Linux, a Unix peer shut down for reading takes nothing.
+            if unix
+                && matches!(
+                    st.socket(peer),
+                    Ok(Socket {
+                        state: SocketState::Stream(other),
+                        ..
+                    }) if other.read_shut
+                )
+            {
+                return Err(errno(libc::EPIPE));
+            }
             let len = data.len();
             let before = match stream_mut(st, h) {
                 Some(s) => {
@@ -291,6 +351,13 @@ fn poll_recv(
     // how much is drawn from the seed. With `MSG_WAITALL` it waits until the
     // buffers can be filled, or no more can come, and returns all of it.
     let wait_all = flags.contains(RecvFlags::WAITALL);
+    // As on Linux, what a Unix stream reads comes from its peer, named; a
+    // TCP read names no one.
+    let socket = st.socket(h)?;
+    let stream_from = match (&socket.peer, socket.is_unix()) {
+        (Some(peer), true) if *peer != Addr::Unix(None) => Some(named_by(socket.family, peer)),
+        _ => None,
+    };
     let ready = match &st.socket(h)?.state {
         SocketState::Stream(stream) => {
             let room: usize = bufs.iter().map(|b| b.len()).sum();
@@ -338,7 +405,10 @@ fn poll_recv(
                     let peer = stream.peer;
                     read_by_peer(st, peer, n);
                 }
-                return Poll::Ready(Ok(RecvMeta::new(n)));
+                return Poll::Ready(Ok(RecvMeta {
+                    addr: stream_from,
+                    ..RecvMeta::new(n)
+                }));
             }
             if stream.reset && !stream.reset_reported {
                 stream.reset_reported = true;
@@ -386,13 +456,23 @@ fn poll_recv(
             }
             Poll::Ready(Ok(RecvMeta {
                 len,
-                addr: Some(named_by(family, &received.from)),
+                // A Unix sender with no name gives no address, as on Linux.
+                addr: match &received.from {
+                    Addr::Unix(None) => None,
+                    from => Some(named_by(family, from)),
+                },
                 control_len,
                 flags,
             }))
         }
+        // A Unix stream that isn't connected finds the read invalid, as
+        // Linux does; TCP isn't connected.
         SocketState::Connecting { .. } | SocketState::Idle | SocketState::Listening { .. } => {
-            Poll::Ready(Err(errno(libc::ENOTCONN)))
+            Poll::Ready(Err(errno(if family == libc::AF_UNIX {
+                libc::EINVAL
+            } else {
+                libc::ENOTCONN
+            })))
         }
     }
 }

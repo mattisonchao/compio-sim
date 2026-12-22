@@ -11,6 +11,7 @@ use socket2::SockAddr;
 
 use super::bind::{autobind, bind_to_route, dissolve, forget_route};
 use super::packet::transmit;
+use super::unix::{leave_peer, unix_dgram_peer, unix_peer};
 use super::waiters::{self, Waiters};
 use super::{Addr, Kind, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
@@ -37,11 +38,14 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
     let socket = st.socket_mut(h)?;
     let local = socket.local.clone().expect("bound");
     let host = socket.host;
+    // As on Linux, a Unix socket shut down for reading before it listened
+    // refuses every connection, as one shut down while listening does.
+    let refuses = socket.is_unix() && socket.idle_shut.0;
     socket.state = SocketState::Listening {
         queue: VecDeque::new(),
         accepts: Waiters::default(),
     };
-    if !st.net.is_member(h) {
+    if !st.net.is_member(h) && !refuses {
         st.net.listeners.insert((host, local), h);
     }
     Ok(())
@@ -87,8 +91,15 @@ pub(crate) fn connect(
     if addr.family() == libc::AF_UNSPEC as libc::sa_family_t
         && matches!(socket.state, SocketState::Dgram(_))
     {
-        socket.peer = None;
+        let connected = socket.peer.take().is_some();
+        let old = match &mut socket.state {
+            SocketState::Dgram(d) => d.unix_peer.take().filter(|_| connected),
+            _ => None,
+        };
         dissolve(st, h);
+        if let Some(old) = old {
+            leave_peer(st, h, old);
+        }
         return Poll::Ready(Ok(()));
     }
     // Linux binds a datagram socket's port before it looks at the address,
@@ -135,20 +146,56 @@ pub(crate) fn connect(
     };
     let dest = this_host(named, v4_local);
     let socket = st.socket_mut(h)?;
+    let unix = socket.is_unix();
+    // A Unix stream that listens or is connected looks its peer up first,
+    // as Linux's unix_stream_connect does: a name no listener holds is
+    // refused before the socket's own state answers.
+    if unix && busy && matches!(dest, Addr::Unix(Some(_)) | Addr::Abstract(_)) {
+        let host = socket.host;
+        unix_peer(st, host, Kind::Stream, &dest)?;
+        // A listener that refuses connections (shut down for reading)
+        // isn't listed.
+        if !st.net.listeners.contains_key(&(host, dest.clone())) {
+            return Poll::Ready(Err(errno(libc::ECONNREFUSED)));
+        }
+    }
+    let socket = st.socket_mut(h)?;
     match &mut socket.state {
         SocketState::Dgram(_) => {
-            // A datagram connect only sets the default peer.
+            // A datagram connect only sets the default peer, which a Unix
+            // socket must find at once.
+            let old = match &socket.state {
+                SocketState::Dgram(d) if socket.peer.is_some() => d.unix_peer,
+                _ => None,
+            };
+            let unix_peer = if dest.is_unix() {
+                Some(unix_dgram_peer(st, h, &dest, None)?)
+            } else {
+                None
+            };
             autobind(st, h, Some(&dest))?;
             bind_to_route(st, h, &dest)?;
-            st.socket_mut(h)?.peer = Some(dest);
+            let socket = st.socket_mut(h)?;
+            socket.peer = Some(dest);
+            if let SocketState::Dgram(d) = &mut socket.state {
+                d.unix_peer = unix_peer;
+            }
+            // Connected to another socket now, it leaves the old one.
+            if let Some(old) = old
+                && unix_peer != Some(old)
+            {
+                leave_peer(st, h, old);
+            }
             Poll::Ready(Ok(()))
         }
         SocketState::Connecting { op, waker, result } => match result.take() {
             // Only a failure is left here; success turns the socket into a stream.
             Some(err) => {
                 socket.state = SocketState::Idle;
-                // As Linux's tcp_disconnect, a failed connect forgets a shutdown.
-                socket.idle_shut = (false, false);
+                // As Linux's tcp_disconnect, a failed TCP connect forgets a shutdown.
+                if !socket.is_unix() {
+                    socket.idle_shut = (false, false);
+                }
                 Poll::Ready(Err(err))
             }
             None => {
@@ -162,8 +209,11 @@ pub(crate) fn connect(
             Poll::Ready(Ok(()))
         }
         SocketState::Stream(_) => Poll::Ready(Err(errno(libc::EISCONN))),
-        // A listener counts as connected, as on Linux.
-        SocketState::Listening { .. } => Poll::Ready(Err(errno(libc::EISCONN))),
+        // A TCP listener counts as connected, as on Linux; a Unix one finds
+        // the connect invalid.
+        SocketState::Listening { .. } => {
+            Poll::Ready(Err(errno(if unix { libc::EINVAL } else { libc::EISCONN })))
+        }
         SocketState::Idle => {
             if socket.is_unix() {
                 match &dest {
@@ -182,7 +232,8 @@ pub(crate) fn connect(
             bind_to_route(st, h, &dest)?;
             let socket = st.socket_mut(h)?;
             socket.peer = Some(dest.clone());
-            let from = socket.local.clone().expect("bound");
+            // An unnamed Unix socket connects from no name.
+            let from = socket.local.clone().unwrap_or(Addr::Unix(None));
             let host = socket.host;
             let to_host = st.net.route(host, &dest);
             let socket = st.socket_mut(h)?;
@@ -217,8 +268,10 @@ pub(crate) fn connect(
                 SocketState::Connecting { result, .. } if result.is_some() => {
                     let err = result.take().expect("checked");
                     socket.state = SocketState::Idle;
-                    // As Linux's tcp_disconnect, a failed connect forgets a shutdown.
-                    socket.idle_shut = (false, false);
+                    // As Linux's tcp_disconnect, a failed TCP connect forgets a shutdown.
+                    if !socket.is_unix() {
+                        socket.idle_shut = (false, false);
+                    }
                     Poll::Ready(Err(err))
                 }
                 _ => Poll::Pending,
@@ -312,8 +365,10 @@ pub(crate) fn reset_aborted(st: &mut State, h: SimHandle) {
         && matches!(socket.state, SocketState::Connecting { .. })
     {
         socket.state = SocketState::Idle;
-        // As Linux's tcp_disconnect, a failed connect forgets a shutdown.
-        socket.idle_shut = (false, false);
+        // As Linux's tcp_disconnect, a failed TCP connect forgets a shutdown.
+        if !socket.is_unix() {
+            socket.idle_shut = (false, false);
+        }
     }
 }
 

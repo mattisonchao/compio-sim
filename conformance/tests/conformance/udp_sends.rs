@@ -38,6 +38,12 @@ async fn settle() {
     sleep(Duration::from_millis(20)).await;
 }
 
+/// The source of the datagram waiting on `s`.
+fn recv_from(s: &Socket) -> SocketAddr {
+    let mut buf = [std::mem::MaybeUninit::new(0); 16];
+    s.recv_from(&mut buf).unwrap().1.as_socket().unwrap()
+}
+
 conformance! {
     /// Pins: a UDP send binds the socket's port before it looks at the destination, so one that fails (no destination: EDESTADDRREQ) leaves the socket bound.
     async fn a_failed_udp_send_leaves_the_socket_bound() {
@@ -89,5 +95,14 @@ conformance! {
         assert_eq!(send_errno(s.send(b"x")), Some(libc::EPIPE));
         settle().await;
         assert!(peer.recv_from(&mut [std::mem::MaybeUninit::new(0); 4]).is_err());
+    }
+
+    /// Pins: a UDP sendto the unspecified address goes to this host over loopback, from the loopback address.
+    async fn a_udp_sendto_the_unspecified_address_goes_over_loopback() {
+        let peer = bound();
+        let s = udp();
+        s.send_to(b"x", &v4(Ipv4Addr::UNSPECIFIED, name(&peer).port())).unwrap();
+        settle().await;
+        assert_eq!(recv_from(&peer), SocketAddr::from((Ipv4Addr::LOCALHOST, name(&s).port())));
     }
 }

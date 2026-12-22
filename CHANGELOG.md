@@ -16,6 +16,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - Shutting down a UDP socket for writing makes later sends fail with
   `EPIPE`, as on Linux, even when the shutdown itself fails with
   `ENOTCONN` (#154).
+- A UDP `sendto` the unspecified address goes to this host over loopback,
+  as a connect does (#155).
 
 ## 0.4.7 (2026-12-22)
 

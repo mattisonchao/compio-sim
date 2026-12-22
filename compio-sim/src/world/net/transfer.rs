@@ -11,6 +11,7 @@ use socket2::SockAddr;
 
 use super::arrive::{named_by, read_by_peer, stream_mut};
 use super::bind::{autobind, source_ip};
+use super::connect::this_host;
 use super::packet::transmit;
 use super::socket::recv_control;
 use super::waiters;
@@ -115,7 +116,8 @@ fn send_now(
                     if a.as_socket().is_some_and(|a| a.port() == 0) {
                         return Err(errno(libc::EINVAL));
                     }
-                    Addr::from_sock(a)?
+                    let v4_local = matches!(&socket.local, Some(Addr::Inet(SocketAddr::V4(_))));
+                    this_host(Addr::from_sock(a)?, v4_local)
                 }
                 None => socket
                     .peer

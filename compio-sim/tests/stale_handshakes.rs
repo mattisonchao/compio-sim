@@ -1,6 +1,7 @@
 //! A connect's handshake answers only that connect, with `--cfg
-//! compio_sim`: a socket whose connect timed out can connect again, and a
-//! SYN of the first attempt that arrives late doesn't complete the second. As on Linux, the late SYN-ACK matches no
+//! compio_sim`: a socket whose connect was aborted (by a shutdown) or timed
+//! out can connect again, and a SYN of the first attempt that arrives late
+//! doesn't complete the second. As on Linux, the late SYN-ACK matches no
 //! connection, so the server's side of it is reset.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
@@ -78,6 +79,35 @@ async fn retry_and_heal(socket: &Socket, a: Machine, b: Machine, log: &Log) {
         *log.borrow(),
         [format!("a errno {:?}", Some(libc::ECONNRESET))]
     );
+}
+
+#[test]
+fn a_late_syn_of_an_aborted_connect_completes_nothing() {
+    Builder::new()
+        .seed(0)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let (a, b) = (machine::add("a", dc), machine::add("b", dc));
+            let log: Log = Rc::default();
+            server(a, &log);
+            server(b, &log);
+            sleep(Duration::from_millis(1)).await;
+            net::partition(a, Group::outside());
+            let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            let first = attempt(&socket, a);
+            sleep(Duration::from_millis(100)).await;
+            socket.shutdown(std::net::Shutdown::Write).unwrap();
+            let err = timeout(Duration::from_secs(1), first)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::ECONNRESET));
+            retry_and_heal(&socket, a, b, &log).await;
+        })
+        .unwrap();
 }
 
 #[test]

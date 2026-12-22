@@ -16,13 +16,17 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - A late SYN-ACK of an earlier connect attempt of a socket (one that timed
   out or was aborted) no longer completes the socket's next connect: as on
   Linux, it matches nothing and the server's side of it is reset (#188).
+- A shutdown of a TCP socket whose connect is still waiting for the
+  handshake succeeds and aborts the connect with `ECONNRESET`, as on
+  Linux, instead of failing with `ENOTCONN` (#186).
 
 ### Changed
 
 - Seeds whose code shuts down a datagram socket or a Unix listener while a
-  call waits on it, or connects a socket again after a connect that timed
-  out can replay differently than in 0.4.10: the calls end as on Linux
-  (#184, #185, #188).
+  call waits on it, or shuts down a socket whose TCP connect is still
+  waiting, or connects a socket again after a connect that timed out can
+  replay differently than in 0.4.10: the calls end as on Linux (#184,
+  #185, #186, #188).
 
 ## 0.4.10 (2026-12-22)
 

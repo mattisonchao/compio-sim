@@ -3,12 +3,13 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::task::{Poll, Waker};
 
 use compio::driver::sim::{OpCx, OpId, SimHandle};
 use socket2::SockAddr;
 
-use super::bind::{autobind, bind_to_route};
+use super::bind::{autobind, bind_to_route, forget_route};
 use super::multicast::is_broadcast;
 use super::packet::transmit;
 use super::waiters::{self, Waiters};
@@ -90,8 +91,61 @@ pub(crate) fn connect(
         socket.peer = None;
         return Poll::Ready(Ok(()));
     }
-    socket.check_family(addr)?;
-    let dest = Addr::from_sock(addr)?;
+    // Linux binds a datagram socket's port before it looks at the address,
+    // so a connect that fails leaves it bound.
+    if matches!(socket.state, SocketState::Dgram(_)) {
+        autobind(st, h, None)?;
+    }
+    let socket = st.socket_mut(h)?;
+    // A stream that listens, connects or is connected answers from its state
+    // before Linux looks at the address; the state arms below don't use it.
+    let busy = socket.kind == Kind::Stream && !matches!(socket.state, SocketState::Idle);
+    if !busy {
+        // To a `sockaddr_in`, an IPv6 stream finds it too short (`EINVAL`),
+        // and an IPv6 datagram socket without an IPv4 side refuses the family.
+        if socket.family == libc::AF_INET6 && addr.is_ipv4() {
+            if socket.kind == Kind::Stream {
+                return Poll::Ready(Err(errno(libc::EINVAL)));
+            }
+            if socket.check_family(addr).is_err() {
+                return Poll::Ready(Err(errno(libc::EAFNOSUPPORT)));
+            }
+        }
+        // An IPv6 socket on an IPv4 address of its own has no IPv6 side.
+        let mapped = addr
+            .as_socket_ipv6()
+            .is_some_and(|a| a.ip().to_ipv4_mapped().is_some());
+        if socket.family == libc::AF_INET6
+            && addr.is_ipv6()
+            && !mapped
+            && !addr
+                .as_socket_ipv6()
+                .is_some_and(|a| a.ip().is_unspecified())
+            && matches!(&socket.local, Some(Addr::Inet(SocketAddr::V4(a))) if !a.ip().is_unspecified())
+        {
+            return Poll::Ready(Err(errno(libc::EAFNOSUPPORT)));
+        }
+        socket.check_family(addr)?;
+    }
+    // A socket on an IPv4 address of its own takes `::` as IPv4 loopback.
+    let v4_local = matches!(&socket.local, Some(Addr::Inet(SocketAddr::V4(_))));
+    let named = if busy {
+        Addr::from_sock(addr).unwrap_or(Addr::Unix(None))
+    } else {
+        Addr::from_sock(addr)?
+    };
+    // As on Linux, the unspecified address means this host, over loopback.
+    let dest = match named {
+        Addr::Inet(a) if a.ip().is_unspecified() => {
+            let ip = match a {
+                SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                SocketAddr::V6(_) if v4_local => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            };
+            Addr::Inet(SocketAddr::new(ip, a.port()))
+        }
+        dest => dest,
+    };
     let broadcast_denied = matches!(&dest, Addr::Inet(d) if is_broadcast(d.ip()))
         && st
             .socket(h)?
@@ -142,6 +196,9 @@ pub(crate) fn connect(
                 }
             }
             autobind(st, h, Some(&dest))?;
+            // A socket bound to the unspecified address connects from the
+            // route's source address, keeping its port.
+            bind_to_route(st, h, &dest)?;
             let socket = st.socket_mut(h)?;
             socket.peer = Some(dest.clone());
             let from = socket.local.clone().expect("bound");
@@ -201,7 +258,10 @@ pub(crate) fn connect_timed_out(st: &mut State, h: SimHandle) {
     {
         *result = Some(errno(libc::ETIMEDOUT));
         waker.wake_by_ref();
+    } else {
+        return;
     }
+    forget_route(st, h);
 }
 
 pub(crate) fn cancel(st: &mut State, op: OpId) {

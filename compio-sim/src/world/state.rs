@@ -16,8 +16,10 @@ use crate::Stream;
 use crate::context::Shared;
 
 mod disk_ops;
+mod handles;
 
 pub(super) use self::disk_ops::OpDesc;
+use self::handles::HandleMap;
 
 /// Latency ranges of the world.
 #[derive(Debug, Clone)]
@@ -139,9 +141,9 @@ pub(crate) struct State {
     pub(super) seq: u64,
     pub(super) events: BTreeMap<(Duration, u64), Event>,
     pub(super) next_handle: u64,
-    pub(super) objects: BTreeMap<SimHandle, Object>,
+    pub(super) objects: HandleMap<Object>,
     // Who opened each object.
-    pub(super) owners: BTreeMap<SimHandle, Owner>,
+    pub(super) owners: HandleMap<Owner>,
     pub(crate) net: net::Net,
     // The disk of each host, made at its first use.
     pub(crate) disks: BTreeMap<Host, Disk>,
@@ -161,8 +163,8 @@ impl State {
             seq: 0,
             events: BTreeMap::new(),
             next_handle: 0,
-            objects: BTreeMap::new(),
-            owners: BTreeMap::new(),
+            objects: HandleMap::default(),
+            owners: HandleMap::default(),
             net,
             disks: BTreeMap::new(),
         }
@@ -175,7 +177,7 @@ impl State {
     /// Make `h` owned by whoever owns `from`, as an accepted connection is
     /// owned by the owner of its listener.
     pub(crate) fn inherit_owner(&mut self, h: SimHandle, from: SimHandle) {
-        if let Some(owner) = self.owners.get(&from).copied() {
+        if let Some(owner) = self.owners.find(&from).copied() {
             self.owners.insert(h, owner);
         }
     }
@@ -184,7 +186,7 @@ impl State {
     /// `announce`, and vanishes silently otherwise, as on a power loss; a file
     /// releases its lock on its own disk.
     pub(crate) fn close_object(&mut self, h: SimHandle, announce: bool) {
-        let host = self.owners.get(&h).map_or(self.host, |o| o.host);
+        let host = self.owners.find(&h).map_or(self.host, |o| o.host);
         match self.remove_object(h) {
             Some(Object::Socket(s)) if announce => net::close(self, h, s),
             Some(Object::Socket(s)) => net::forget(self, h, s),
@@ -219,7 +221,7 @@ impl State {
             .filter(|(h, o)| {
                 o.process == Some(process)
                     && o.core == Some(core)
-                    && matches!(self.objects.get(h), Some(Object::Socket(_)))
+                    && matches!(self.objects.find(h), Some(Object::Socket(_)))
             })
             .map(|(h, _)| *h)
             .collect();
@@ -232,7 +234,7 @@ impl State {
     /// now holds it.
     pub(crate) fn hold(&mut self, h: SimHandle) {
         let (process, core) = (self.process, self.core);
-        if let Some(owner) = self.owners.get_mut(&h)
+        if let Some(owner) = self.owners.find_mut(&h)
             && owner.process == process
             && process.is_some()
         {
@@ -265,7 +267,9 @@ impl State {
         let files: Vec<_> = self
             .owners
             .iter()
-            .filter(|(h, o)| o.host == host && matches!(self.objects.get(h), Some(Object::File(_))))
+            .filter(|(h, o)| {
+                o.host == host && matches!(self.objects.find(h), Some(Object::File(_)))
+            })
             .map(|(h, _)| *h)
             .collect();
         for h in files {
@@ -336,7 +340,7 @@ impl State {
     }
 
     pub(super) fn socket_mut(&mut self, h: SimHandle) -> io::Result<&mut Socket> {
-        match self.objects.get_mut(&h) {
+        match self.objects.find_mut(&h) {
             Some(Object::Socket(s)) => Ok(s),
             Some(_) => Err(errno(libc::ENOTSOCK)),
             None => Err(errno(libc::EBADF)),
@@ -344,7 +348,7 @@ impl State {
     }
 
     pub(super) fn socket(&self, h: SimHandle) -> io::Result<&Socket> {
-        match self.objects.get(&h) {
+        match self.objects.find(&h) {
             Some(Object::Socket(s)) => Ok(s),
             Some(_) => Err(errno(libc::ENOTSOCK)),
             None => Err(errno(libc::EBADF)),
@@ -352,7 +356,7 @@ impl State {
     }
 
     pub(super) fn file(&self, h: SimHandle) -> io::Result<&OpenFile> {
-        match self.objects.get(&h) {
+        match self.objects.find(&h) {
             Some(Object::File(f)) => Ok(f),
             Some(_) => Err(errno(libc::ESPIPE)),
             None => Err(errno(libc::EBADF)),

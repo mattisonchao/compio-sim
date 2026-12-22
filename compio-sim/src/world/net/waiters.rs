@@ -61,7 +61,7 @@ impl SocketState {
 
 /// `op` on socket `h` completed: it waits no more.
 pub(super) fn done(st: &mut State, h: SimHandle, op: OpId) {
-    if let Some(Object::Socket(socket)) = st.objects.get_mut(&h) {
+    if let Some(Object::Socket(socket)) = st.objects.find_mut(&h) {
         for waiters in socket.state.waiters_mut() {
             waiters.remove(op);
         }
@@ -72,7 +72,7 @@ pub(super) fn done(st: &mut State, h: SimHandle, op: OpId) {
 /// listener it waited to accept on, if any.
 pub(super) fn cancelled(st: &mut State, op: OpId) -> Option<SimHandle> {
     let mut listener = None;
-    for (h, object) in &mut st.objects {
+    for (h, object) in st.objects.iter_mut() {
         let Object::Socket(Socket { state, .. }) = object else {
             continue;
         };

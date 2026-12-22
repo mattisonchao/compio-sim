@@ -50,7 +50,7 @@ pub(super) fn break_connection(st: &mut State, h: SimHandle) -> bool {
 }
 
 pub(super) fn stream_mut(st: &mut State, h: SimHandle) -> Option<&mut Stream> {
-    match st.objects.get_mut(&h) {
+    match st.objects.find_mut(&h) {
         Some(Object::Socket(Socket {
             state: SocketState::Stream(s),
             ..
@@ -222,7 +222,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             }
         },
         Packet::Data { from, to, data } => {
-            match st.objects.get_mut(&to) {
+            match st.objects.find_mut(&to) {
                 Some(Object::Socket(Socket {
                     state: SocketState::Stream(s),
                     ..

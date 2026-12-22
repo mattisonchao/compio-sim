@@ -169,7 +169,7 @@ fn release_local(st: &mut State, h: SimHandle, socket: &mut Socket) {
 /// driver reports when it next runs, does the rest: FIN or RST, and the
 /// connections waiting to be accepted.
 pub(crate) fn release_on_close(st: &mut State, h: SimHandle) {
-    if !matches!(st.objects.get(&h), Some(Object::Socket(_))) {
+    if !matches!(st.objects.find(&h), Some(Object::Socket(_))) {
         return;
     }
     let Some(Object::Socket(mut socket)) = st.objects.remove(&h) else {

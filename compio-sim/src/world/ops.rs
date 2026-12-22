@@ -52,7 +52,7 @@ impl World {
     /// own) has it in its fd table. Code outside any process sees what was
     /// opened outside any process.
     pub(crate) fn is_callers(&self, h: SimHandle) -> bool {
-        self.with_state(|st| st.owners.get(&h).is_some_and(|o| o.process == st.process))
+        self.with_state(|st| st.owners.find(&h).is_some_and(|o| o.process == st.process))
     }
 
     /// `SO_ATTACH_REUSEPORT_CBPF` on socket `h`, with the program's

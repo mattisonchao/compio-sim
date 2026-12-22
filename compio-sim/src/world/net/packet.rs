@@ -36,7 +36,7 @@ impl fmt::Write for Fnv {
 /// Send a packet from socket `from`. A stream's packets arrive in the order
 /// they were sent; so do a socket's datagrams, unless reordering is on.
 pub(super) fn transmit(st: &mut State, from: SimHandle, packet: Packet) {
-    let (src, unix, after) = match st.objects.get(&from) {
+    let (src, unix, after) = match st.objects.find(&from) {
         Some(Object::Socket(s)) => (
             s.host,
             s.is_unix(),

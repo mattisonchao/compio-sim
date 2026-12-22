@@ -86,6 +86,10 @@ impl Fs {
         let Ok(start) = write_start(inode.data.len(), file.append, offset, len) else {
             return 0;
         };
+        // Writing nothing doesn't grow a file, wherever it starts.
+        if len == 0 {
+            return 0;
+        }
         (start + len).saturating_sub(inode.data.len()) as u64
     }
 

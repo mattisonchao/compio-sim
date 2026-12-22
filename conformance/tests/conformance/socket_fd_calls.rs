@@ -49,9 +49,9 @@ conformance! {
         }
     }
 
-    /// Pins: calls a socket has no use for fail as on Linux: pread and pwrite with ESPIPE; posix_fadvise and flock succeed; an empty write gives 0.
+    /// Pins: calls a socket has no use for fail as on Linux: pread and pwrite with ESPIPE; posix_fadvise and flock succeed; an empty write gives 0, and so does an empty read that may wait.
     async fn a_socket_answers_file_calls() {
-        let (c, _s) = pair();
+        let (c, s) = pair();
         let fd = c.as_raw_fd();
         let mut buf = [0u8; 4];
         // SAFETY: plain calls on an open fd with a valid buffer.
@@ -65,6 +65,12 @@ conformance! {
             assert_eq!(libc::flock(fd, libc::LOCK_EX), 0);
             assert_eq!(libc::flock(fd, libc::LOCK_UN), 0);
             assert_eq!(libc::write(fd, buf.as_ptr().cast(), 0), 0);
+            // A TCP read of nothing that may wait has all it asked for; one that
+            // may not still finds nothing.
+            assert_eq!(libc::read(s.as_raw_fd(), buf.as_mut_ptr().cast(), 0), 0);
+            let r = libc::recv(s.as_raw_fd(), buf.as_mut_ptr().cast(), 0, libc::MSG_DONTWAIT);
+            assert_eq!(r, -1);
+            assert_eq!(errno(), Some(libc::EAGAIN));
         }
     }
 

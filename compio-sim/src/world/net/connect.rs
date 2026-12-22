@@ -9,7 +9,7 @@ use std::task::{Poll, Waker};
 use compio::driver::sim::{OpCx, OpId, SimHandle};
 use socket2::SockAddr;
 
-use super::bind::{autobind, bind_to_route, forget_route};
+use super::bind::{autobind, bind_to_route, dissolve, forget_route};
 use super::multicast::is_broadcast;
 use super::packet::transmit;
 use super::waiters::{self, Waiters};
@@ -89,6 +89,7 @@ pub(crate) fn connect(
         && matches!(socket.state, SocketState::Dgram(_))
     {
         socket.peer = None;
+        dissolve(st, h);
         return Poll::Ready(Ok(()));
     }
     // Linux binds a datagram socket's port before it looks at the address,
@@ -127,25 +128,13 @@ pub(crate) fn connect(
         }
         socket.check_family(addr)?;
     }
-    // A socket on an IPv4 address of its own takes `::` as IPv4 loopback.
     let v4_local = matches!(&socket.local, Some(Addr::Inet(SocketAddr::V4(_))));
     let named = if busy {
         Addr::from_sock(addr).unwrap_or(Addr::Unix(None))
     } else {
         Addr::from_sock(addr)?
     };
-    // As on Linux, the unspecified address means this host, over loopback.
-    let dest = match named {
-        Addr::Inet(a) if a.ip().is_unspecified() => {
-            let ip = match a {
-                SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
-                SocketAddr::V6(_) if v4_local => IpAddr::V4(Ipv4Addr::LOCALHOST),
-                SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
-            };
-            Addr::Inet(SocketAddr::new(ip, a.port()))
-        }
-        dest => dest,
-    };
+    let dest = this_host(named, v4_local);
     let broadcast_denied = matches!(&dest, Addr::Inet(d) if is_broadcast(d.ip()))
         && st
             .socket(h)?
@@ -356,5 +345,22 @@ pub(crate) fn connect_nonblocking(st: &mut State, h: SimHandle, addr: &SockAddr)
     match connect(st, &mut cx, h, addr) {
         Poll::Ready(result) => result,
         Poll::Pending => Err(errno(libc::EINPROGRESS)),
+    }
+}
+
+/// As on Linux, the unspecified address `named` means this host, over
+/// loopback; a socket on an IPv4 address of its own (`v4_local`) takes `::`
+/// as IPv4 loopback.
+pub(super) fn this_host(named: Addr, v4_local: bool) -> Addr {
+    match named {
+        Addr::Inet(a) if a.ip().is_unspecified() => {
+            let ip = match a {
+                SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                SocketAddr::V6(_) if v4_local => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            };
+            Addr::Inet(SocketAddr::new(ip, a.port()))
+        }
+        named => named,
     }
 }

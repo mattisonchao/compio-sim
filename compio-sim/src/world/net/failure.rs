@@ -7,8 +7,7 @@ use std::time::Duration;
 use compio::driver::sim::SimHandle;
 
 use super::Packet;
-use super::arrive::{stream_mut, wake_writer};
-use super::bind::release_port;
+use super::arrive::{self, stream_mut};
 use super::faults::links;
 use super::packet::transmit_from;
 use crate::Stream as RandomStream;
@@ -86,18 +85,15 @@ pub(super) fn fail(st: &mut State, dst: Host, packet: Packet) {
     }
 }
 
-/// Fail one end of a TCP connection at once, as a RST would: its next
-/// call reports `ECONNRESET`, what it had not read is lost, and a port the
-/// system picked for it is given back, as when a RST arrives.
+/// Fail one end of a TCP connection at once, for `net::reset` and random
+/// failures: what it had not read is lost, then it breaks as when a RST
+/// arrives (its next call reports `ECONNRESET`, and a port the system picked
+/// and an address a route chose are given back).
 pub(super) fn break_connection(st: &mut State, h: SimHandle) {
     if let Some(s) = stream_mut(st, h)
         && !s.reset
     {
-        s.reset = true;
-        s.peer_closed = true;
         s.inbox.clear();
-        s.readers.wake_all();
-        wake_writer(s);
-        release_port(st, h);
+        arrive::break_connection(st, h);
     }
 }

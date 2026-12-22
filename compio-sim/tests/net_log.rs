@@ -134,6 +134,48 @@ fn the_log_shows_each_multicast_copy() {
     );
 }
 
+/// A datagram to a closed port, and one to a socket connected to another
+/// peer, on another machine.
+async fn udp_drops() {
+    let m = machine::add("udp", machine::add_datacenter());
+    process::spawn_on(m, "connected", || async {
+        let udp = UdpSocket::bind("0.0.0.0:7").await.unwrap();
+        udp.connect("10.9.9.9:9").await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    sleep(Duration::from_millis(1)).await;
+    let udp = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+    udp.send_to(b"closed".to_vec(), (m.ip(), 9)).await.unwrap();
+    udp.send_to(b"stranger".to_vec(), (m.ip(), 7))
+        .await
+        .unwrap();
+    sleep(Duration::from_millis(100)).await;
+}
+
+/// The log names why a datagram is dropped on arrival: no socket on its
+/// port, or a socket connected to another peer.
+#[test]
+fn the_log_shows_why_datagrams_are_dropped() {
+    let out = run_child(&[(CHILD, "udp"), ("COMPIO_SIM_NET_LOG", "1")]);
+    assert!(out.status.success(), "the child failed: {out:?}");
+    let lines = log_lines(&out);
+    let has = |needles: &[&str]| lines.iter().any(|l| needles.iter().all(|n| l.contains(n)));
+    assert!(
+        has(&["udp datagram 6 bytes", ":9", "(port unreachable)"]),
+        "{}",
+        lines.join("\n")
+    );
+    assert!(
+        has(&["udp datagram 8 bytes", ":7", "(port unreachable)"])
+            || has(&[
+                "udp datagram 8 bytes",
+                ":7",
+                "(not from the connected peer)"
+            ]),
+        "{}",
+        lines.join("\n")
+    );
+}
 /// What a child run does, as [`CHILD`] says: print the digest of a run, or
 /// run a test that fails after the exchange.
 #[test]
@@ -143,6 +185,10 @@ fn child() {
             let mut sim = Builder::new().seed(3).build().unwrap();
             sim.block_on(exchange()).unwrap();
             println!("digest {:x} {:?}", sim.trace().digest(), sim.elapsed());
+        }
+        Ok("udp") => {
+            let mut sim = Builder::new().seed(3).build().unwrap();
+            sim.block_on(udp_drops()).unwrap();
         }
         Ok("multicast") => {
             let mut sim = Builder::new().seed(3).build().unwrap();

@@ -83,6 +83,9 @@ impl Fs {
             let comps: Vec<_> = path.components().skip(1).collect();
             for (i, c) in comps.iter().enumerate() {
                 let last = i + 1 == comps.len();
+                // As on Linux, looking anything up in a directory needs its
+                // search (x) permission.
+                self.check_search(&cur)?;
                 // Every component before this one is resolved, so `..` goes
                 // up from a directory, never from a symlink.
                 if *c == Component::ParentDir {
@@ -148,6 +151,28 @@ impl Fs {
 
     pub(super) fn lookup(&self, path: &Path) -> Option<u64> {
         self.entries.get(path).copied()
+    }
+
+    /// A directory at `dir` must grant search (x) permission, or the lookup
+    /// fails with `EACCES`.
+    fn check_search(&self, dir: &Path) -> io::Result<()> {
+        match self.lookup(dir).map(|ino| &self.inodes[&ino]) {
+            Some(inode) if inode.kind == Kind::Dir && inode.mode & 0o100 == 0 => {
+                Err(errno(libc::EACCES))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Adding or removing an entry of the directory at `dir` needs its write
+    /// and search (wx) permission, as on Linux: `EACCES` otherwise.
+    pub(super) fn check_writable(&self, dir: &Path) -> io::Result<()> {
+        match self.lookup(dir).map(|ino| &self.inodes[&ino]) {
+            Some(inode) if inode.kind == Kind::Dir && inode.mode & 0o300 != 0o300 => {
+                Err(errno(libc::EACCES))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The parent of a resolved path must be an existing directory.

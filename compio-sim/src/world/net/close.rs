@@ -5,7 +5,8 @@ use std::net::Shutdown;
 
 use compio::driver::sim::SimHandle;
 
-use super::bind::release_port;
+use super::arrive::{stream_mut, wake_writer};
+use super::bind::{forget_route, release_port};
 use super::connect::clear_connect_timeout;
 use super::options::clear_keepalive;
 use super::packet::{transmit, transmit_from};
@@ -16,15 +17,36 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
     let socket = st.socket_mut(h)?;
     let unix = socket.is_unix();
     let stream = match &mut socket.state {
-        // A reset connection is closed: Linux finds nothing to shut down.
-        SocketState::Stream(stream) if stream.reset && !unix => {
+        // A reset connection is closed, and so is one closed both ways:
+        // Linux finds nothing to shut down.
+        SocketState::Stream(stream) if (stream.reset || stream.closed_both_ways()) && !unix => {
             return Err(errno(libc::ENOTCONN));
         }
         SocketState::Stream(stream) => stream,
+        // A TCP connect still waiting for its handshake is aborted, as
+        // Linux's tcp_disconnect does in any direction: it fails with
+        // `ECONNRESET`, and the socket can connect again.
+        SocketState::Connecting {
+            result: result @ None,
+            waker,
+            ..
+        } if !unix => {
+            *result = Some(errno(libc::ECONNRESET));
+            waker.wake_by_ref();
+            socket.idle_shut = (false, false);
+            clear_connect_timeout(st, h);
+            forget_route(st, h);
+            return Ok(());
+        }
         // Shutting down a listener's read side stops new connections (see
         // `stop_listening`); its write side has nothing to shut.
         SocketState::Listening { .. } => {
             if matches!(how, Shutdown::Read | Shutdown::Both) {
+                // As Linux's tcp_disconnect, which also forgets a shutdown
+                // recorded before a TCP socket listened.
+                if !unix {
+                    socket.idle_shut = (false, false);
+                }
                 stop_listening(st, h);
             }
             return Ok(());
@@ -35,21 +57,64 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
             if matches!(how, Shutdown::Write | Shutdown::Both) {
                 dgram.write_shut = true;
             }
+            if matches!(how, Shutdown::Read | Shutdown::Both) {
+                dgram.read_shut = true;
+                dgram.readers.wake_all();
+            }
             return match socket.peer {
                 Some(_) => Ok(()),
                 None => Err(errno(libc::ENOTCONN)),
             };
         }
-        // A connected datagram socket has a peer to shut down towards.
-        SocketState::Dgram(_) if socket.peer.is_some() => return Ok(()),
+        // A Unix datagram socket, connected or not, keeps its shutdown, as
+        // on Linux: a send after `SHUT_WR` fails with `EPIPE`, and so does a
+        // send to it after `SHUT_RD`.
+        SocketState::Dgram(dgram) => {
+            if matches!(how, Shutdown::Write | Shutdown::Both) {
+                dgram.write_shut = true;
+            }
+            if matches!(how, Shutdown::Read | Shutdown::Both) {
+                dgram.read_shut = true;
+                dgram.readers.wake_all();
+            }
+            return Ok(());
+        }
+        // Linux records a stream socket's shutdown before it connects, and a
+        // connection it makes later starts shut that way. It shuts a Unix
+        // socket down in any state; for TCP the call fails.
+        SocketState::Idle => {
+            let (read, write) = &mut socket.idle_shut;
+            *read |= matches!(how, Shutdown::Read | Shutdown::Both);
+            *write |= matches!(how, Shutdown::Write | Shutdown::Both);
+            return if unix {
+                Ok(())
+            } else {
+                Err(errno(libc::ENOTCONN))
+            };
+        }
+        _ if unix => return Ok(()),
         _ => return Err(errno(libc::ENOTCONN)),
     };
-    if matches!(how, Shutdown::Read | Shutdown::Both) {
+    let read = matches!(how, Shutdown::Read | Shutdown::Both);
+    if read {
         stream.read_shut = true;
         stream.readers.wake_all();
     }
+    // A Unix peer's writes waiting for room fail now, as on Linux.
+    if read
+        && unix
+        && let Some(peer) = stream.peer
+        && let Some(other) = stream_mut(st, peer)
+    {
+        wake_writer(other);
+    }
+    let Some(stream) = stream_mut(st, h) else {
+        return Ok(());
+    };
     if matches!(how, Shutdown::Write | Shutdown::Both) && !stream.write_shut {
         stream.write_shut = true;
+        // A write waiting for room fails now with `EPIPE`, as on Linux.
+        wake_writer(stream);
         stream.fin_first = !stream.eof;
         if let Some(peer) = stream.peer {
             transmit(
@@ -62,7 +127,55 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
             );
         }
     }
+    connection_over(st, h);
     Ok(())
+}
+
+/// The TCP connection of `h`, a socket still open, may have closed both
+/// ways. As on Linux, the socket is then closed: a port the system picked
+/// goes back, and when it closed first its address stays held in
+/// TIME_WAIT, which starts now.
+pub(super) fn connection_over(st: &mut State, h: SimHandle) {
+    let Ok(socket) = st.socket(h) else {
+        return;
+    };
+    let SocketState::Stream(stream) = &socket.state else {
+        return;
+    };
+    if socket.is_unix() || !stream.closed_both_ways() {
+        return;
+    }
+    if stream.fin_first {
+        hold_in_time_wait(st, h);
+    }
+    release_port(st, h);
+}
+
+/// The connection of `h`, a socket still open, ended in TIME_WAIT: its
+/// address stays held for the configured time, from now.
+pub(super) fn hold_in_time_wait(st: &mut State, h: SimHandle) {
+    let Ok(socket) = st.socket(h) else {
+        return;
+    };
+    if let Some(duration) = st.config.time_wait
+        && let Some(Addr::Inet(addr)) = socket.local
+        && !st.net.time_wait.iter().any(|t| t.conn == h)
+    {
+        let entry = TimeWait {
+            host: socket.host,
+            addr,
+            dual: st.net.dual_stack.contains(&h),
+            reuse_addr: socket.reuse_addr(),
+            reuse_port: socket.reuse_port(),
+            peer: socket.peer.clone(),
+            connect_bound: st.net.connect_bound.contains_key(&h),
+            conn: h,
+            fin_received: true,
+            until: st.now + duration,
+        };
+        st.net.expire_time_wait(st.now);
+        st.net.time_wait.push(entry);
+    }
 }
 
 /// Listener `h` is shut down for reading. A TCP listener stops listening:
@@ -79,6 +192,12 @@ fn stop_listening(st: &mut State, h: SimHandle) {
     let host = socket.host;
     if socket.is_unix() {
         let local = socket.local.clone();
+        // It refuses connections from now on, and accepts waiting on an
+        // empty queue fail now (see `accept`).
+        socket.idle_shut.0 = true;
+        if let SocketState::Listening { accepts, .. } = &mut socket.state {
+            accepts.wake_all();
+        }
         if let Some(local) = local
             && st.net.listeners.get(&(host, local.clone())) == Some(&h)
         {
@@ -199,7 +318,14 @@ fn enter_time_wait(st: &mut State, h: SimHandle, socket: &Socket) {
     };
     // Unread data turns the close into a RST.
     let fin = stream.inbox.is_empty() && !stream.reset && !stream.timed_out;
-    if socket.kind != Kind::Stream || stream.peer.is_none() || !first || !fin {
+    // A connection that closed both ways while open was settled then
+    // ([`connection_over`]): as on Linux, closing its socket starts nothing.
+    if socket.kind != Kind::Stream
+        || stream.peer.is_none()
+        || !first
+        || !fin
+        || stream.closed_both_ways()
+    {
         return;
     }
     st.net.expire_time_wait(st.now);
@@ -260,6 +386,11 @@ fn close_stream(st: &mut State, src: Host, unix: bool, state: SocketState, force
         return;
     };
     let Some(peer) = stream.peer else { return };
+    // A TCP connection closed both ways is over: as on Linux, closing its
+    // socket sends nothing, unread data and `SO_LINGER` aside.
+    if stream.closed_both_ways() && !unix {
+        return;
+    }
     // Closing with unread data resets the connection, as Linux does.
     if force_reset || !stream.inbox.is_empty() {
         transmit_from(st, src, unix, stream.last_arrival, Packet::Rst { to: peer });

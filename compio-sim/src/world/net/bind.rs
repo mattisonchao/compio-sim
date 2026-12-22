@@ -8,6 +8,7 @@ use socket2::SockAddr;
 
 use super::multicast::is_many;
 use super::table::overlaps;
+use super::unix::{autobind_unix, name_peers};
 use super::{Addr, Kind, Net, Socket, SocketState};
 use crate::world::{Host, Object, State, errno};
 
@@ -61,6 +62,24 @@ pub(super) fn source_ip(net: &Net, host: Host, local: Option<&Addr>, dest: &Sock
 }
 
 pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
+    let result = bind_to(st, h, addr);
+    // Linux sets the address before it looks for the port, and resets it to
+    // the wildcard when the port is taken: a name the socket kept (after a
+    // failed connect) loses its address, not its port.
+    if let Err(e) = &result
+        && e.raw_os_error() == Some(libc::EADDRINUSE)
+        && let Ok(socket) = st.socket_mut(h)
+        && let Some(Addr::Inet(a)) = &mut socket.stale_name
+    {
+        a.set_ip(unspecified(a.ip()));
+    }
+    if result.is_ok() {
+        name_peers(st, h);
+    }
+    result
+}
+
+fn bind_to(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
     let mapped = addr
         .as_socket_ipv6()
         .is_some_and(|a| a.ip().to_ipv4_mapped().is_some());
@@ -68,6 +87,11 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
     check_bind_family(socket.family, addr)?;
     let addr = Addr::from_sock(addr)?;
     if socket.local.is_some() {
+        // As Linux's unix_autobind, naming only the family asks a Unix socket
+        // for a name it has already.
+        if socket.is_unix() && addr == Addr::Unix(None) {
+            return Ok(());
+        }
         return Err(errno(libc::EINVAL));
     }
     // An IPv6-only socket has no IPv4 side to bind an IPv4-mapped address
@@ -159,31 +183,14 @@ pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<
     Ok(())
 }
 
-/// A free abstract name of five hex digits on `host`, the form Linux's
-/// autobind gives a Unix socket, taken in order from a counter per machine
-/// (no draw, so a replay takes the same names). `EADDRINUSE` when all
-/// 2^20 are taken.
-fn autobind_unix(st: &mut State, kind: Kind, host: Host) -> io::Result<Addr> {
-    const NAMES: u32 = 1 << 20;
-    for _ in 0..NAMES {
-        let next = st.net.next_unix_name.entry(host).or_default();
-        let name = format!("{:05x}", *next % NAMES);
-        *next = (*next + 1) % NAMES;
-        let addr = Addr::Abstract(name.into_bytes());
-        if !st.net.in_use(kind, host, &addr, false) {
-            return Ok(addr);
-        }
-    }
-    Err(errno(libc::EADDRINUSE))
-}
-
 pub(super) fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io::Result<()> {
     let socket = st.socket(h)?;
     if socket.local.is_some() {
         return Ok(());
     }
+    // A Unix socket that connects or sends stays unnamed and unbound, as on
+    // Linux (without `SO_PASSCRED`): it may bind a name later.
     if socket.is_unix() {
-        st.socket_mut(h)?.local = Some(Addr::Unix(None));
         return Ok(());
     }
     let (kind, host) = (socket.kind, socket.host);

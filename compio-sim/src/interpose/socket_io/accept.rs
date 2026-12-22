@@ -8,6 +8,7 @@ use libc::{c_int, sockaddr, socklen_t};
 use super::{Wait, errno, is_nonblocking, is_simulated_socket, serve, set_socket_flags};
 use crate::interpose::fds::write_sockaddr;
 use crate::interpose::{real, set_errno};
+use crate::world::net;
 
 /// `accept4` on simulated listener `fd`: takes a queued connection, blocking
 /// while one is on its way, and returns its new placeholder fd with the
@@ -38,8 +39,9 @@ unsafe fn accept_on(
     } else {
         Wait::Block
     };
-    let accepted = serve("accept", fd, wait, |world, h, cx| {
-        SimWorld::accept(world, cx, h)
+    let accepted = serve("accept", fd, wait, |world, h, cx| match wait {
+        Wait::Block => SimWorld::accept(world, cx, h),
+        Wait::Never => world.with_state(|st| net::accept_nonblocking(st, cx, h)),
     })?;
     let result = accepted.and_then(|(conn, from)| {
         // Never unwind into C.

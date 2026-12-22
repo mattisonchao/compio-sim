@@ -88,6 +88,8 @@ impl Fs {
         let Ok(start) = write_start(inode.data.len(), file.append, offset, len) else {
             return 0;
         };
+        // Writing nothing grows nothing, wherever it starts: the range is
+        // empty, so it holds no unstored byte.
         inode.data.unstored_in(start, start + len) as u64
     }
 

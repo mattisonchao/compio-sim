@@ -8,8 +8,9 @@ use compio::driver::sim::{OpId, SimHandle};
 use socket2::SockAddr;
 
 use super::bind::{forget_route, release_port};
-use super::close::{Late, abort_after_close, peer_fin_after_close};
+use super::close::{Late, abort_after_close, connection_over, peer_fin_after_close};
 use super::connect::clear_connect_timeout;
+use super::crossing::{Crossing, crossing};
 use super::log::{self, Reason};
 use super::multicast::{deliver, is_many};
 use super::options::{arm_keepalive, clear_keepalive, heard};
@@ -64,6 +65,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
     match packet {
         Packet::Syn {
             client,
+            attempt,
             from,
             to,
             to_host,
@@ -121,6 +123,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         stale_name: None,
                         routed: false,
                         addr_locked: false,
+                        idle_shut: (false, false),
+                        connect_attempt: 0,
                         peer: Some(from.clone()),
                         // An accepted socket takes the listener's options,
                         // buffer sizes included.
@@ -146,7 +150,12 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     }
                     Ok(conn)
                 }
-                None => Err(errno(libc::ECONNREFUSED)),
+                None => match crossing(st, client, attempt, &from, to_host, &to) {
+                    Crossing::Open(peer) => Ok(peer),
+                    Crossing::Crossed => return,
+                    Crossing::Aborted => Err(errno(libc::ECONNABORTED)),
+                    Crossing::None => Err(errno(libc::ECONNREFUSED)),
+                },
             };
             let server = result.as_ref().ok().copied();
             let unix = to.is_unix();
@@ -155,7 +164,11 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 to_host,
                 unix,
                 Duration::ZERO,
-                Packet::SynAck { client, result },
+                Packet::SynAck {
+                    client,
+                    attempt,
+                    result,
+                },
             );
             // What the server sends goes out after its SYN-ACK.
             if let Some(server) = server
@@ -164,13 +177,18 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 s.last_arrival = at;
             }
         }
-        Packet::SynAck { client, result } => match st.socket_mut(client) {
+        Packet::SynAck {
+            client,
+            attempt,
+            result,
+        } => match st.socket_mut(client) {
+            // Only the attempt that sent the SYN takes its SYN-ACK.
             Ok(
                 socket @ Socket {
                     state: SocketState::Connecting { result: None, .. },
                     ..
                 },
-            ) => {
+            ) if socket.connect_attempt == attempt => {
                 let SocketState::Connecting { waker, .. } = std::mem::replace(
                     &mut socket.state,
                     SocketState::Connecting {
@@ -184,9 +202,12 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 let failed = result.is_err();
                 match result {
                     Ok(server) => {
+                        let (read_shut, write_shut) = socket.idle_shut;
                         socket.state = SocketState::Stream(Stream {
                             peer: Some(server),
                             connect_pending: true,
+                            read_shut,
+                            write_shut,
                             ..Default::default()
                         });
                     }
@@ -211,9 +232,15 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 arm_keepalive(st, client);
             }
-            _ => {
-                // The client gave up or closed: reset the server side.
-                log::dropped_on_arrival(st, Reason::Closed);
+            other => {
+                // The client closed, or its connect attempt is over (it timed
+                // out, was aborted, or a later one took its place): reset the
+                // server side.
+                let why = match other {
+                    Ok(_) => Reason::StaleAttempt,
+                    _ => Reason::Closed,
+                };
+                log::dropped_on_arrival(st, why);
                 if let Ok(server) = result {
                     let unix = is_unix(st, server);
                     let host = st.socket(server).map_or(st.host, |s| s.host);
@@ -264,9 +291,14 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
         }
         Packet::Fin { to, closed } => {
             if let Some(s) = stream_mut(st, to) {
+                // A FIN the peer sends again when it closes changes nothing.
+                let first = !s.eof;
                 s.eof = true;
                 s.peer_closed |= closed;
                 s.readers.wake_all();
+                if first {
+                    connection_over(st, to);
+                }
             } else {
                 peer_fin_after_close(st, to);
             }
@@ -292,7 +324,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             if let Addr::Inet(a) = &to
                 && is_many(a.ip())
             {
-                deliver(st, to_host, &from, *a, &data, tos);
+                deliver(st, to_host, sender, &from, *a, &data, tos);
                 return;
             }
             // A NAT that was rebound passes datagrams to its address on to
@@ -345,6 +377,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             {
                 d.inbox.push_back(Received {
                     data,
+                    sender,
                     from,
                     to,
                     tos,

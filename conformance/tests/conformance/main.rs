@@ -7,9 +7,11 @@
 #![cfg(target_os = "linux")]
 
 mod address_checks;
+mod blocked_ops;
 mod close_releases;
 mod connect_names;
 mod dir_lock;
+mod dir_permissions;
 mod dns;
 mod dup;
 mod fs;
@@ -31,7 +33,11 @@ mod socket_waiters;
 mod tcp;
 mod tcp_failure;
 mod tcp_info;
+mod tcp_self_connect;
+mod tcp_shutdowns;
 mod udp;
 mod udp_sends;
 mod unix;
 mod unix_names;
+mod unix_rules;
+mod unix_shutdown;

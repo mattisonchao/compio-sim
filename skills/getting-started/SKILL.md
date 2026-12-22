@@ -9,7 +9,7 @@ compio-sim runs your compio code on a runtime whose clock is virtual. When nothi
 
 ## Install
 
-compio-sim depends on one exact compio source, and your code must use that same compio. With two copies of compio, your timers would not register with the simulated runtime. For compio-sim 0.4.8, that is `compio-dst` 0.19.2-dst.5: compio 0.19.2 with the simulation hooks, an interim fork until they are released in compio. Its library is named `compio`, so take it under `--cfg compio_sim` and the upstream release otherwise, and the code stays the same:
+compio-sim depends on one exact compio source, and your code must use that same compio. With two copies of compio, your timers would not register with the simulated runtime. For compio-sim 0.4.11, that is `compio-dst` 0.19.2-dst.5: compio 0.19.2 with the simulation hooks, an interim fork until they are released in compio. Its library is named `compio`, so take it under `--cfg compio_sim` and the upstream release otherwise, and the code stays the same:
 
 ```toml
 [target.'cfg(not(compio_sim))'.dependencies]
@@ -17,7 +17,7 @@ compio = { version = "0.19.2", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
 compio = { package = "compio-dst", version = "=0.19.2-dst.5", features = ["time"] }
-compio-sim = "0.4.8"
+compio-sim = "0.4.11"
 ```
 
 Then run the tests with `RUSTFLAGS="--cfg compio_sim" RUSTDOCFLAGS="--cfg compio_sim"`. To use compio-sim without the cfg too (virtual time and seeded randomness only, real I/O), depend on `compio-dst` and compio-sim unconditionally instead.

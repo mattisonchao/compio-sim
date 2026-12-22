@@ -31,6 +31,8 @@ mod arrive;
 mod bind;
 mod close;
 mod connect;
+mod control;
+mod crossing;
 mod failure;
 mod faults;
 mod hold;
@@ -43,6 +45,7 @@ mod settings;
 mod socket;
 mod table;
 mod transfer;
+mod unix;
 mod waiters;
 
 use self::waiters::Waiters;
@@ -50,7 +53,8 @@ use self::waiters::Waiters;
 pub(crate) use self::bind::bind;
 pub(crate) use self::close::{close, forget, release_on_close, shutdown};
 pub(crate) use self::connect::{
-    accept, cancel, connect, connect_nonblocking, connect_timed_out, listen, reset_aborted,
+    accept, accept_nonblocking, cancel, connect, connect_nonblocking, connect_timed_out, listen,
+    reset_aborted,
 };
 pub(crate) use self::failure::{set_tcp_failure, set_tcp_failure_between};
 pub(crate) use self::faults::{
@@ -171,6 +175,14 @@ pub(crate) struct Socket {
     // Whether the program ever bound a specific address: from then on, as on
     // Linux, a failed connect never gives the address back.
     addr_locked: bool,
+    // The directions (read, write) a TCP socket was shut down in before it
+    // connected: Linux records them, though the call fails, and a
+    // connection made later starts shut that way.
+    idle_shut: (bool, bool),
+    // The number of the socket's latest connect attempt, which its SYN and
+    // the SYN-ACK carry: a SYN-ACK for an earlier attempt (one aborted or
+    // timed out) matches nothing.
+    connect_attempt: u64,
     peer: Option<Addr>,
     options: BTreeMap<(i32, i32), Vec<u8>>,
     state: SocketState,
@@ -233,18 +245,23 @@ struct Stream {
 impl Stream {
     /// The connection's state as `TCP_INFO` reports it. The simulated
     /// network acknowledges a FIN at once, so the states that wait for that
-    /// ACK are skipped.
+    /// ACK are skipped. Closed both ways, the socket is closed, as on Linux:
+    /// a TIME_WAIT the side that closed first leaves is not the socket's.
     fn tcp_state(&self) -> TcpState {
-        if self.reset || self.timed_out {
+        if self.reset || self.timed_out || self.closed_both_ways() {
             return TcpState::Close;
         }
         match (self.write_shut, self.eof) {
             (false, false) => TcpState::Established,
             (false, true) => TcpState::CloseWait,
-            (true, false) => TcpState::FinWait2,
-            (true, true) if self.fin_first => TcpState::TimeWait,
-            (true, true) => TcpState::Close,
+            _ => TcpState::FinWait2,
         }
+    }
+
+    /// Both sides sent their FIN: as on Linux, the connection is over, and
+    /// the socket is no longer connected.
+    fn closed_both_ways(&self) -> bool {
+        self.write_shut && self.eof
     }
 }
 
@@ -252,6 +269,9 @@ impl Stream {
 #[derive(Clone)]
 struct Received {
     data: Vec<u8>,
+    // The socket that sent it: a Unix receiver names the sender as it is
+    // when the datagram is read.
+    sender: SimHandle,
     from: Addr,
     to: Addr,
     // The traffic class (TOS) byte the sender set, which carries ECN.
@@ -267,6 +287,11 @@ struct Dgram {
     // Shut down for writing: as on Linux, every later send fails with
     // `EPIPE`, connected or not.
     write_shut: bool,
+    // A Unix socket shut down for reading: a send to it fails with `EPIPE`.
+    read_shut: bool,
+    // The socket a Unix datagram socket connected to: as on Linux, the
+    // connection is to it, not to its name, which another socket may take.
+    unix_peer: Option<SimHandle>,
 }
 
 /// Bound addresses and the name registry.
@@ -364,12 +389,14 @@ const FIN_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) enum Packet {
     Syn {
         client: SimHandle,
+        attempt: u64,
         from: Addr,
         to: Addr,
         to_host: Host,
     },
     SynAck {
         client: SimHandle,
+        attempt: u64,
         result: io::Result<SimHandle>,
     },
     Data {

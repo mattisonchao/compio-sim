@@ -115,4 +115,22 @@ conformance! {
         let other = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
         assert_eq!(other.bind(&SockAddr::from(addr)).unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
     }
+
+    /// Pins: a bind that fails because the port is taken (EADDRINUSE) resets the address a socket still reports, after a refused connect gave its port back, to the wildcard; the port stays.
+    async fn a_failed_bind_forgets_a_kept_address() {
+        let any = |port| SockAddr::from(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+        let closed = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        closed.bind(&any(0)).unwrap();
+        let to = closed.local_addr().unwrap();
+        drop(closed);
+        let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        s.bind(&any(0)).unwrap();
+        let port = name(&s).port();
+        assert_eq!(s.connect(&to).unwrap_err().raw_os_error(), Some(libc::ECONNREFUSED));
+        assert_eq!(name(&s), SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+        let taken = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        taken.bind(&any(0)).unwrap();
+        assert_eq!(s.bind(&taken.local_addr().unwrap()).unwrap_err().raw_os_error(), Some(libc::EADDRINUSE));
+        assert_eq!(name(&s), SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)));
+    }
 }

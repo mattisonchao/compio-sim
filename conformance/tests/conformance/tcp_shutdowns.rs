@@ -1,0 +1,162 @@
+//! What a TCP socket's shutdowns leave: a connection closed both ways is
+//! over, and a shutdown before the socket connected is kept for the
+//! connection it makes later.
+
+use std::io::{ErrorKind, Read};
+use std::mem::MaybeUninit;
+use std::net::{Ipv4Addr, Shutdown, SocketAddr};
+use std::time::Duration;
+
+use compio::time::sleep;
+use compio_sim_conformance::conformance;
+use socket2::{Domain, SockAddr, Socket, Type};
+
+fn loopback(port: u16) -> SockAddr {
+    SockAddr::from(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+}
+
+fn tcp() -> Socket {
+    Socket::new(Domain::IPV4, Type::STREAM, None).unwrap()
+}
+
+fn listener() -> Socket {
+    let l = tcp();
+    l.bind(&loopback(0)).unwrap();
+    l.listen(4).unwrap();
+    l
+}
+
+fn errno<T: std::fmt::Debug>(r: std::io::Result<T>) -> Option<i32> {
+    r.unwrap_err().raw_os_error()
+}
+
+/// A port nothing listens on: one a socket held and gave back.
+fn closed_port() -> u16 {
+    let s = tcp();
+    s.bind(&loopback(0)).unwrap();
+    s.local_addr().unwrap().as_socket().unwrap().port()
+}
+
+/// Lets packets on loopback arrive.
+async fn settle() {
+    sleep(Duration::from_millis(20)).await;
+}
+
+/// Whether this runs on the readiness-based (`polling`) driver.
+fn waits_for_readiness() -> bool {
+    compio::runtime::Runtime::with_current(|r| r.driver_type()) == compio::driver::DriverType::Poll
+}
+
+/// Fills `stream`'s buffers until a write waits, shuts the stream down for
+/// writing, and checks that the waiting write fails with EPIPE.
+async fn blocked_write_ends_with_epipe<S>(mut stream: S)
+where
+    S: compio::io::AsyncWrite + std::os::fd::AsRawFd + 'static,
+{
+    let fd = stream.as_raw_fd();
+    let writer = compio::runtime::spawn(async move {
+        loop {
+            let compio::BufResult(r, _) = stream.write(vec![0_u8; 65_536]).await;
+            if let Err(e) = r {
+                return e;
+            }
+        }
+    });
+    sleep(Duration::from_millis(50)).await;
+    // SAFETY: the writer task keeps the socket open until its write ends.
+    #[allow(unsafe_code)]
+    let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+    socket2::SockRef::from(&fd)
+        .shutdown(Shutdown::Write)
+        .unwrap();
+    let err = compio::time::timeout(Duration::from_secs(5), writer)
+        .await
+        .expect("the write ends");
+    assert_eq!(err.unwrap().kind(), ErrorKind::BrokenPipe);
+}
+
+/// Whether a read on `s` would wait: nothing to read, and no end of stream.
+fn would_wait(s: &Socket) -> bool {
+    s.set_nonblocking(true).unwrap();
+    let r = s.recv(&mut [MaybeUninit::new(0); 4]);
+    s.set_nonblocking(false).unwrap();
+    r.is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
+}
+
+conformance! {
+    /// Pins: once both sides sent their FIN, a TCP socket is closed though still open: getpeername and shutdown fail with ENOTCONN, a read gives the end of the stream, a send fails with EPIPE, and a port the system picked is given back, so the socket binds again.
+    async fn a_connection_closed_both_ways_is_over() {
+        let l = listener();
+        let mut client = tcp();
+        client.connect(&l.local_addr().unwrap()).unwrap();
+        let (server, _) = l.accept().unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        settle().await;
+        server.shutdown(Shutdown::Write).unwrap();
+        settle().await;
+        for s in [&client, &server] {
+            assert_eq!(errno(s.peer_addr()), Some(libc::ENOTCONN));
+            assert_eq!(errno(s.shutdown(Shutdown::Both)), Some(libc::ENOTCONN));
+            assert_eq!(errno(s.send(b"x")), Some(libc::EPIPE));
+        }
+        assert_eq!(client.read(&mut [0; 4]).unwrap(), 0);
+        client.bind(&loopback(0)).unwrap();
+    }
+
+    /// Pins: a TCP socket shut down before it connected (the shutdown fails with ENOTCONN) keeps the shutdown for its connection: shut for writing, its sends fail with EPIPE and the peer reads nothing, not even the end of the stream; shut for reading, it reads the end of the stream.
+    async fn a_shutdown_before_connecting_shuts_the_connection() {
+        let l = listener();
+        let c = tcp();
+        assert_eq!(errno(c.shutdown(Shutdown::Write)), Some(libc::ENOTCONN));
+        c.connect(&l.local_addr().unwrap()).unwrap();
+        let (server, _) = l.accept().unwrap();
+        assert_eq!(errno(c.send(b"x")), Some(libc::EPIPE));
+        settle().await;
+        assert!(would_wait(&server));
+
+        let mut c = tcp();
+        assert_eq!(errno(c.shutdown(Shutdown::Read)), Some(libc::ENOTCONN));
+        c.connect(&l.local_addr().unwrap()).unwrap();
+        let (_server, _) = l.accept().unwrap();
+        assert_eq!(c.read(&mut [0; 4]).unwrap(), 0);
+    }
+
+    /// Pins: a connect that fails forgets a shutdown made before it: the connection made next sends.
+    async fn a_failed_connect_forgets_a_shutdown() {
+        let l = listener();
+        let c = tcp();
+        assert_eq!(errno(c.shutdown(Shutdown::Write)), Some(libc::ENOTCONN));
+        assert_eq!(errno(c.connect(&loopback(closed_port()))), Some(libc::ECONNREFUSED));
+        c.connect(&l.local_addr().unwrap()).unwrap();
+        assert_eq!(c.send(b"x").unwrap(), 1);
+    }
+
+    /// Pins: a TCP socket shut down for writing can't connect to itself (ECONNABORTED); the connection it began holds its address in TIME_WAIT, so another socket can't bind it, while the socket forgets the shutdown and binds again.
+    async fn a_socket_shut_for_writing_cannot_connect_to_itself() {
+        let s = tcp();
+        s.bind(&loopback(0)).unwrap();
+        let name = s.local_addr().unwrap();
+        assert_eq!(errno(s.shutdown(Shutdown::Write)), Some(libc::ENOTCONN));
+        assert_eq!(errno(s.connect(&name)), Some(libc::ECONNABORTED));
+        assert_eq!(errno(tcp().bind(&name)), Some(libc::EADDRINUSE));
+        s.bind(&loopback(0)).unwrap();
+        s.connect(&s.local_addr().unwrap()).unwrap();
+    }
+
+    /// Pins: a write waiting for room on a full buffer fails with EPIPE when its own socket shuts down writing, TCP or Unix. A Unix socket not on the readiness-based driver: Linux reports it neither writable nor hung up, so that driver never tries the write again.
+    async fn a_blocked_write_fails_when_its_socket_shuts_down_writing() {
+        let l = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = compio::net::TcpStream::connect(l.local_addr().unwrap()).await.unwrap();
+        let (_server, _) = l.accept().await.unwrap();
+        blocked_write_ends_with_epipe(client).await;
+        if waits_for_readiness() {
+            return;
+        }
+        let dir = compio_sim_conformance::Scratch::new();
+        let path = dir.join("sock");
+        let ul = compio::net::UnixListener::bind(&path).await.unwrap();
+        let client = compio::net::UnixStream::connect(&path).await.unwrap();
+        let (_server, _) = ul.accept().await.unwrap();
+        blocked_write_ends_with_epipe(client).await;
+    }
+}

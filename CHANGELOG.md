@@ -3,6 +3,31 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.7 (unreleased)
+
+### Fixed
+
+- A connect to the unspecified address goes to loopback, a TCP socket
+  bound to the wildcard connects from the route's address (as the server
+  sees it), and a UDP socket connected to port 0 has no peer, as on Linux
+  (#146).
+- A refused, timed-out or reset TCP connection gives back a port the
+  system picked and an address a route chose, as on Linux, though
+  `getsockname` still reports them; a reset connection fails `getpeername`
+  and `shutdown` with `ENOTCONN`; a shut-down listener keeps a port the
+  program chose (#147).
+- `bind` and `connect` check an address's family and length, an IPv6
+  socket's reach to IPv4 and back, and a stream's state before the
+  address, in Linux's order; a failed UDP connect leaves the port bound,
+  and IPv6 options on an IPv4 socket fail (#148).
+
+### Changed
+
+- Seeds whose code connects to `0.0.0.0` or `::`, connects a TCP socket
+  bound to the wildcard, or binds again after a failed connect can replay
+  differently than in 0.4.6: their sockets now get the addresses and ports
+  Linux gives them (#146, #147).
+
 ## 0.4.6 (2026-12-21)
 
 ### Changed

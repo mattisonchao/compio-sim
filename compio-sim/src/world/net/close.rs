@@ -5,6 +5,7 @@ use std::net::Shutdown;
 
 use compio::driver::sim::SimHandle;
 
+use super::bind::release_port;
 use super::connect::clear_connect_timeout;
 use super::options::clear_keepalive;
 use super::packet::{transmit, transmit_from};
@@ -13,7 +14,12 @@ use crate::world::{Host, Object, State, errno};
 
 pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Result<()> {
     let socket = st.socket_mut(h)?;
+    let unix = socket.is_unix();
     let stream = match &mut socket.state {
+        // A reset connection is closed: Linux finds nothing to shut down.
+        SocketState::Stream(stream) if stream.reset && !unix => {
+            return Err(errno(libc::ENOTCONN));
+        }
         SocketState::Stream(stream) => stream,
         // Shutting down a listener's read side stops new connections (see
         // `stop_listening`); its write side has nothing to shut.
@@ -50,8 +56,9 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
 
 /// Listener `h` is shut down for reading. A TCP listener stops listening:
 /// the connections nobody accepted are reset, waiting accepts fail with
-/// `EINVAL`, and its port is free for another socket; listening again binds
-/// a new one. A Unix listener, as on Linux, keeps its name and the
+/// `EINVAL`, and, as on Linux, a port the system picked is free for another
+/// socket (listening again binds a new one), while a port the program chose
+/// stays bound. A Unix listener, as on Linux, keeps its name and the
 /// connections already queued, which can still be accepted, but refuses
 /// new ones, even after another `listen`.
 fn stop_listening(st: &mut State, h: SimHandle) {
@@ -74,9 +81,13 @@ fn stop_listening(st: &mut State, h: SimHandle) {
         return;
     };
     accepts.wake_all();
-    if let Some(local) = socket.local.take() {
-        st.net.unbind(Kind::Stream, host, &local, h);
+    let local = socket.local.clone();
+    if let Some(local) = local
+        && st.net.listeners.get(&(host, local.clone())) == Some(&h)
+    {
+        st.net.listeners.remove(&(host, local));
     }
+    release_port(st, h);
     for (conn, _) in queue {
         if let Some(Object::Socket(s)) = st.remove_object(conn) {
             close_stream(st, host, false, s.state, true);

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use compio::driver::sim::SimHandle;
 
-use super::arrive::{stream_mut, wake_writer};
+use super::arrive::{break_connection, stream_mut};
 use super::packet::release;
 use super::{Addr, EPHEMERAL_PORTS, Kind, Net, Socket, SocketState, Stream};
 use crate::Stream as RandomStream;
@@ -115,14 +115,13 @@ pub(crate) fn reset(st: &mut State, a: &BTreeSet<Host>, b: &BTreeSet<Host>) {
         if !between || host == peer_host {
             continue;
         }
+        // What it had not read is lost; then it breaks as when an RST
+        // arrives.
         if let Some(s) = stream_mut(st, h)
             && !s.reset
         {
-            s.reset = true;
-            s.peer_closed = true;
             s.inbox.clear();
-            s.readers.wake_all();
-            wake_writer(s);
+            break_connection(st, h);
         }
     }
 }

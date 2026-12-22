@@ -30,6 +30,23 @@ pub(super) fn wake_writer(s: &mut Stream) {
     s.writers.wake_all();
 }
 
+/// Stream `h` is reset, by an RST that arrived or by the network: both
+/// directions fail, and, as on Linux, a port the system picked and an
+/// address a route chose are given back. Whether `h` is a stream.
+pub(super) fn break_connection(st: &mut State, h: SimHandle) -> bool {
+    let Some(s) = stream_mut(st, h) else {
+        clear_keepalive(st, h);
+        return false;
+    };
+    s.reset = true;
+    s.peer_closed = true;
+    s.readers.wake_all();
+    wake_writer(s);
+    release_port(st, h);
+    clear_keepalive(st, h);
+    true
+}
+
 pub(super) fn stream_mut(st: &mut State, h: SimHandle) -> Option<&mut Stream> {
     match st.objects.get_mut(&h) {
         Some(Object::Socket(Socket {
@@ -252,16 +269,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             clear_keepalive(st, to);
         }
         Packet::Rst { to } => {
-            if let Some(s) = stream_mut(st, to) {
-                s.reset = true;
-                s.peer_closed = true;
-                s.readers.wake_all();
-                wake_writer(s);
-                release_port(st, to);
-            } else {
+            if !break_connection(st, to) {
                 abort_after_close(st, to, Late::Reset);
             }
-            clear_keepalive(st, to);
         }
         Packet::Datagram {
             sender,

@@ -24,13 +24,17 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   peer, and a datagram that only sockets connected to another peer could
   take draws a port unreachable (`ECONNREFUSED` for a connected sender),
   as on Linux (#157).
+- A connection broken by `net::reset` gives back a port the system picked
+  and an address a route chose, as one broken by an RST that arrives does;
+  ports the program chose stay bound (#159).
 
 ### Changed
 
 - Seeds whose code sends UDP datagrams after a failed send, a disconnect
   or a shutdown, sends to `0.0.0.0` or `::`, or sends to a socket
-  connected to another peer, can replay differently than in 0.4.7: their
-  sockets now bind, fail and deliver as on Linux (#152-#157).
+  connected to another peer, or that call `net::reset`, can replay
+  differently than in 0.4.7: their sockets now bind, fail, deliver and
+  give back ports as on Linux (#152-#157, #159).
 
 ## 0.4.7 (2026-12-22)
 

@@ -23,6 +23,18 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   Linux: shut for writing, its sends fail with `EPIPE` and no FIN is sent;
   shut for reading, it reads the end of the stream; it can't connect to
   itself (`ECONNABORTED`). A failed connect forgets it (#177).
+- A bind that fails because the port is taken resets the address a
+  socket still reports after a refused connect to the wildcard, keeping
+  the port, as on Linux (#178).
+
+### Changed
+
+- Seeds whose code connects a TCP socket to itself or two sockets to each
+  other at once, keeps a socket whose connection closed both ways, shuts
+  down a TCP socket before it connects, or binds again after a refused
+  connect can replay differently than in 0.4.9: these sockets now
+  connect, close, and keep their names as on Linux (#150, #176, #177,
+  #178).
 
 ## 0.4.9 (2026-12-22)
 

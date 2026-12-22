@@ -60,6 +60,21 @@ pub(super) fn source_ip(net: &Net, host: Host, local: Option<&Addr>, dest: &Sock
 }
 
 pub(crate) fn bind(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
+    let result = bind_to(st, h, addr);
+    // Linux sets the address before it looks for the port, and resets it to
+    // the wildcard when the port is taken: a name the socket kept (after a
+    // failed connect) loses its address, not its port.
+    if let Err(e) = &result
+        && e.raw_os_error() == Some(libc::EADDRINUSE)
+        && let Ok(socket) = st.socket_mut(h)
+        && let Some(Addr::Inet(a)) = &mut socket.stale_name
+    {
+        a.set_ip(unspecified(a.ip()));
+    }
+    result
+}
+
+fn bind_to(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
     let mapped = addr
         .as_socket_ipv6()
         .is_some_and(|a| a.ip().to_ipv4_mapped().is_some());

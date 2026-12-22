@@ -109,6 +109,11 @@ fn a_different_wake_order_fails_at_the_first_differing_wake() {
         !message.contains("end of trace"),
         "unexpected message: {message}"
     );
+    #[cfg(compio_sim)]
+    assert!(
+        message.contains(" (spawned at compio-sim/tests/determinism.rs:"),
+        "the report names where the runnable tasks were spawned: {message}"
+    );
 }
 
 #[test]
@@ -216,4 +221,100 @@ fn the_report_explains_a_hand_built_comparison() {
         "the report names the root future and the site: {text}"
     );
     assert_eq!(first.divergence_report(&first), None);
+}
+
+/// The trace of a process whose main task spawns a task on core 1; the
+/// task on core 1 draws once more with `extra_on_core`, and the main task
+/// with `extra_in_main`.
+#[cfg(compio_sim)]
+fn process_draws(extra_in_main: bool, extra_on_core: bool) -> compio_sim::Trace {
+    compio_sim::on_fresh_thread(move || {
+        let mut sim = Builder::new()
+            .seed(5)
+            .check_determinism(true)
+            .build()
+            .unwrap();
+        sim.block_on(async move {
+            compio_sim::process::Builder::new("worker")
+                .cores(2)
+                .spawn(move || async move {
+                    let task = compio_sim::process::spawn_on_core(1, async move {
+                        if extra_on_core {
+                            let _ = compio_sim::rand::u64();
+                        }
+                        let _ = compio_sim::rand::below(5);
+                    });
+                    task.await.expect("the task finishes");
+                    if extra_in_main {
+                        let _ = compio_sim::rand::u64();
+                    }
+                    let _ = compio_sim::rand::below(5);
+                });
+            compio::time::sleep(Duration::from_secs(1)).await;
+        })
+        .unwrap();
+        sim.trace()
+    })
+}
+
+#[cfg(compio_sim)]
+#[test]
+fn the_report_names_where_tasks_were_spawned() {
+    // Every task here was spawned from this file, through compio-sim's
+    // wrappers: no report names a site inside compio-sim.
+    let named_here = |text: &str| {
+        text.contains("spawned at compio-sim/tests/determinism.rs:")
+            && !text.contains("spawned at compio-sim/src/")
+    };
+    let report = |main: bool, core: bool| {
+        process_draws(false, false)
+            .divergence_report(&process_draws(main, core))
+            .expect("the traces differ")
+            .to_string()
+    };
+
+    let on_core = report(false, true);
+    assert!(
+        on_core.contains("on process 0, core 1, spawned at"),
+        "the draw names the spawn_on_core task: {on_core}"
+    );
+    assert!(named_here(&on_core), "{on_core}");
+
+    let in_main = report(true, false);
+    assert!(
+        in_main.contains("on process 0, core 0, spawned at"),
+        "the draw names the main task: {in_main}"
+    );
+    assert!(named_here(&in_main), "{in_main}");
+}
+
+#[cfg(compio_sim)]
+#[test]
+fn spawn_sites_do_not_change_the_trace() {
+    // A spawn site is not an event: the same run gives the same events and
+    // digest whether it is spawned from one line or another.
+    fn here() -> compio::runtime::JoinHandle<()> {
+        compio::runtime::spawn(yield_once())
+    }
+    fn there() -> compio::runtime::JoinHandle<()> {
+        compio::runtime::spawn(yield_once())
+    }
+    let trace = |spawn: fn() -> compio::runtime::JoinHandle<()>| {
+        compio_sim::on_fresh_thread(move || {
+            let mut sim = Builder::new()
+                .seed(2)
+                .check_determinism(true)
+                .build()
+                .unwrap();
+            sim.block_on(async move {
+                spawn().await.expect("the task finishes");
+            })
+            .unwrap();
+            sim.trace()
+        })
+    };
+    let (first, second) = (trace(here), trace(there));
+    assert_eq!(first, second);
+    assert_eq!(first.digest(), second.digest());
+    assert_eq!(first.divergence_report(&second), None);
 }

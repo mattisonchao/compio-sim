@@ -1,6 +1,7 @@
 //! Starting processes: [`Builder`] and the shortcuts around it.
 
 use std::future::Future;
+use std::panic::Location;
 use std::rc::Rc;
 
 use crate::cluster::Main;
@@ -83,8 +84,20 @@ impl Builder {
     /// machine is down, the process boots with it on the next
     /// [`machine::reboot`].
     ///
-    /// `main` is called now, and again at every boot.
+    /// `main` is called now, and again at every boot. Divergence reports name
+    /// the caller as where the main task of each incarnation was spawned.
+    #[track_caller]
     pub fn spawn<F, Fut>(self, main: F) -> Process
+    where
+        F: Fn() -> Fut + 'static,
+        Fut: Future<Output = ()> + 'static,
+    {
+        self.spawn_from(main, Location::caller())
+    }
+
+    /// [`spawn`](Self::spawn), naming `site` as where the main task was
+    /// spawned, for callers that cannot pass `#[track_caller]` through.
+    pub(crate) fn spawn_from<F, Fut>(self, main: F, site: &'static Location<'static>) -> Process
     where
         F: Fn() -> Fut + 'static,
         Fut: Future<Output = ()> + 'static,
@@ -98,7 +111,9 @@ impl Builder {
         let (process, up) = context::with(|shared| {
             let mut cluster = shared.cluster.borrow_mut();
             let process = cluster.add_process(self.name, machine, main, self.cores);
-            cluster.process_mut(process).role = self.role;
+            let state = cluster.process_mut(process);
+            state.role = self.role;
+            state.spawned_at = Some(site);
             (process, cluster.machine(machine).up)
         });
         context::with(|shared| {
@@ -125,6 +140,7 @@ pub fn by_name(name: &str) -> Option<Process> {
 
 /// Starts a process with one core that runs `main` on a machine of its own,
 /// and returns its handle. See [`Builder`] for more.
+#[track_caller]
 pub fn spawn<F, Fut>(name: impl Into<String>, main: F) -> Process
 where
     F: Fn() -> Fut + 'static,
@@ -135,6 +151,7 @@ where
 
 /// Starts a process with one core that runs `main` on `machine`, and returns
 /// its handle. See [`Builder`] for more.
+#[track_caller]
 pub fn spawn_on<F, Fut>(machine: Machine, name: impl Into<String>, main: F) -> Process
 where
     F: Fn() -> Fut + 'static,

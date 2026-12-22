@@ -61,6 +61,9 @@ pub(crate) struct ProcessState {
     pub(crate) stopped_cores: BTreeSet<usize>,
     /// What the process is for: fault workloads never kill testers.
     pub(crate) role: crate::process::Role,
+    /// The call that spawned the process, which reports name as the spawn
+    /// site of its main task.
+    pub(crate) spawned_at: Option<&'static std::panic::Location<'static>>,
 }
 
 impl fmt::Debug for Cluster {
@@ -158,6 +161,7 @@ impl Cluster {
             runtimes: Vec::new(),
             stopped_cores: BTreeSet::new(),
             role: crate::process::Role::default(),
+            spawned_at: None,
         });
         id
     }

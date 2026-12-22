@@ -82,6 +82,9 @@ pub(crate) struct Shared {
     tracing: Cell<bool>,
     // What is running now, for the origin of the events it records.
     actor: Cell<Actor>,
+    // The call site a task spawned now is named after in reports, in place
+    // of the spawn inside compio-sim; see `spawning_at`.
+    spawn_site: Cell<Option<&'static Location<'static>>>,
 }
 
 impl Shared {
@@ -123,6 +126,7 @@ impl Shared {
             clock_spin_failed: Cell::new(None),
             tracing: Cell::new(false),
             actor: Cell::new(Actor::RunLoop),
+            spawn_site: Cell::new(None),
         }
     }
 
@@ -279,10 +283,26 @@ impl Shared {
     /// check the trace keeps what was running and the site, for the
     /// divergence report.
     pub(crate) fn record_at(&self, event: Event, site: Option<&'static Location<'static>>) {
+        self.record_with(event, site, None);
+    }
+
+    fn record_with(
+        &self,
+        event: Event,
+        site: Option<&'static Location<'static>>,
+        spawned: Option<&'static Location<'static>>,
+    ) {
         let mut trace = self.trace.borrow_mut();
         if self.tracing.get() {
             let actor = self.actor.get();
-            trace.push_with(event, Origin { actor, site });
+            trace.push_with(
+                event,
+                Origin {
+                    actor,
+                    site,
+                    spawned,
+                },
+            );
         } else {
             trace.push(event);
         }
@@ -297,6 +317,33 @@ impl Shared {
     /// Whether wakes and polls go into the trace.
     pub(crate) fn is_tracing(&self) -> bool {
         self.tracing.get()
+    }
+
+    /// Records the wake or poll `event` of a task spawned at `spawned`, if
+    /// known; see [`Origin::spawned`].
+    pub(crate) fn record_task(&self, event: Event, spawned: Option<&'static Location<'static>>) {
+        self.record_with(event, None, spawned);
+    }
+
+    /// Runs `spawn`, which spawns one task, so that reports say the task was
+    /// spawned at `site`: a call site of the user's, rather than the spawn
+    /// inside compio-sim.
+    pub(crate) fn spawning_at<R>(
+        &self,
+        site: &'static Location<'static>,
+        spawn: impl FnOnce() -> R,
+    ) -> R {
+        let outer = self.spawn_site.replace(Some(site));
+        let spawned = spawn();
+        self.spawn_site.set(outer);
+        spawned
+    }
+
+    /// The site set by [`spawning_at`](Self::spawning_at) for the task being
+    /// spawned, if any.
+    #[cfg(compio_sim)]
+    pub(crate) fn spawn_site(&self) -> Option<&'static Location<'static>> {
+        self.spawn_site.get()
     }
 
     /// Makes `actor` the one running, for the origin of later events.

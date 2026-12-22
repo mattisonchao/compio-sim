@@ -68,8 +68,32 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   copy goes through its own link's faults and shows in the network log.
   Programs that use neither replay as before (#94).
 
+- With `--cfg compio_sim`, the divergence report names where each task it
+  shows was spawned: the task that made the differing event, the task
+  woken or polled, and the runnable ones. `compio::runtime::spawn`,
+  `process::spawn_on_core` and `try_spawn_on_core` report their caller,
+  and a process's main task the call that spawned the process
+  (`process::spawn`, `spawn_on`, `process::Builder::spawn`, `Sim::host`,
+  `Sim::client`), at every boot. Spawn sites are kept beside the trace:
+  they never change the run, its digest or the replay comparison (#63).
+
 ### Changed
 
+- compio-dst 0.19.2-dst.6. With `--cfg compio_sim`, a `spawn_blocking`
+  closure no longer runs inline while the runtime's driver is borrowed:
+  the driver queues it, and the runtime runs the queue on the simulation
+  thread once it has released the driver, in the order the closures were
+  reached. A closure may now submit operations (another `spawn_blocking`,
+  for one) and spawn tasks; it used to panic with `BorrowMutError`. It
+  still must not wait on anything the simulation produces, and must not
+  cancel its own `spawn_blocking` task (#63). Replay: a seed whose code
+  runs no blocking closure replays as with 0.4.x; one that does replays
+  from its seed, but its trace can differ from the one 0.4.x recorded,
+  since its closures now run after the driver poll rather than inside it.
+  Also, a seed whose run depends on the iteration order of `std` hash maps
+  can replay differently from 0.4.x: the simulated driver no longer makes
+  maps from the thread's hash-map keys, so the maps the program makes get
+  other keys. Such seeds still replay from their seed.
 - A write or `set_len` at a huge offset no longer fails with `ENOSPC`
   for want of host memory, or against a disk's capacity for its hole:
   only the bytes written count, as on Linux (#85).

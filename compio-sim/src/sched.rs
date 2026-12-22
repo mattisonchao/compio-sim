@@ -1,6 +1,7 @@
 //! The order in which runnable tasks are polled.
 
 use std::collections::BTreeMap;
+use std::panic::Location;
 
 use compio::runtime::{Runnable, Runtime, Scheduler, SchedulerFactory, TaskKey};
 
@@ -56,6 +57,7 @@ impl Scheduling {
                 Box::new(RandomOrder {
                     runnable: Vec::new(),
                     tracer,
+                    spawns: Spawns::default(),
                 })
             })),
             Self::Pct { depth, steps } => {
@@ -65,6 +67,7 @@ impl Scheduling {
                         runnable: Vec::new(),
                         pct: pct.clone(),
                         tracer,
+                        spawns: Spawns::default(),
                     })
                 }))
             }
@@ -85,14 +88,18 @@ impl Tracer {
         Self { process, core }
     }
 
-    fn wake(self, task: TaskKey) {
+    /// Records the wake of `task`, spawned at `spawned` if known.
+    fn wake(self, task: TaskKey, spawned: Option<&'static Location<'static>>) {
         let (process, core, task) = (self.process, self.core, task.as_u64());
         context::try_with(|shared| {
-            shared.record(Event::Wake {
-                process,
-                core,
-                task,
-            });
+            shared.record_task(
+                Event::Wake {
+                    process,
+                    core,
+                    task,
+                },
+                spawned,
+            );
         });
     }
 
@@ -102,20 +109,64 @@ impl Tracer {
         context::try_with(|shared| shared.set_actor(Actor::RunLoop));
     }
 
-    fn poll(self, task: TaskKey) {
+    /// Records the poll of `task`, spawned at `spawned` if known, and makes
+    /// it the actor of the events that follow.
+    fn poll(self, task: TaskKey, spawned: Option<&'static Location<'static>>) {
         let (process, core, task) = (self.process, self.core, task.as_u64());
         context::try_with(|shared| {
-            shared.record(Event::Poll {
-                process,
-                core,
-                task,
-            });
+            shared.record_task(
+                Event::Poll {
+                    process,
+                    core,
+                    task,
+                },
+                spawned,
+            );
             shared.set_actor(Actor::Task {
                 process,
                 core,
                 task,
+                spawned,
             });
         });
+    }
+}
+
+/// Where each live task of a runtime was spawned, for the divergence report.
+///
+/// Kept only for a traced runtime, and only read when recording a wake or a
+/// poll: it never changes which task runs next, and the trace's equality and
+/// digest leave it out. A task's entry goes when it leaves the executor.
+#[derive(Debug, Default)]
+struct Spawns(BTreeMap<TaskKey, &'static Location<'static>>);
+
+impl Spawns {
+    /// The task `key` was spawned at `location`, or at the site compio-sim
+    /// spawned it for (`Shared::spawning_at`).
+    #[cfg(compio_sim)]
+    fn insert(
+        &mut self,
+        tracer: Option<Tracer>,
+        key: TaskKey,
+        location: Option<&'static Location<'static>>,
+    ) {
+        if tracer.is_none() {
+            return;
+        }
+        let site = context::try_with(|shared| shared.spawn_site())
+            .flatten()
+            .or(location);
+        if let Some(site) = site {
+            self.0.insert(key, site);
+        }
+    }
+
+    fn of(&self, key: TaskKey) -> Option<&'static Location<'static>> {
+        self.0.get(&key).copied()
+    }
+
+    fn remove(&mut self, key: TaskKey) {
+        self.0.remove(&key);
     }
 }
 
@@ -124,12 +175,13 @@ impl Tracer {
 struct RandomOrder {
     runnable: Vec<TaskKey>,
     tracer: Option<Tracer>,
+    spawns: Spawns,
 }
 
 impl Scheduler for RandomOrder {
     fn schedule(&mut self, task: Runnable) {
         if let Some(tracer) = self.tracer {
-            tracer.wake(task.key);
+            tracer.wake(task.key, self.spawns.of(task.key));
         }
         self.runnable.push(task.key);
     }
@@ -147,7 +199,7 @@ impl Scheduler for RandomOrder {
         };
         let key = self.runnable.swap_remove(index);
         if let Some(tracer) = self.tracer {
-            tracer.poll(key);
+            tracer.poll(key, self.spawns.of(key));
         }
         Some(key)
     }
@@ -156,6 +208,12 @@ impl Scheduler for RandomOrder {
         if let Some(index) = self.runnable.iter().position(|&k| k == key) {
             self.runnable.swap_remove(index);
         }
+        self.spawns.remove(key);
+    }
+
+    #[cfg(compio_sim)]
+    fn spawned(&mut self, key: TaskKey, location: Option<&'static Location<'static>>) {
+        self.spawns.insert(self.tracer, key, location);
     }
 }
 
@@ -165,12 +223,13 @@ struct PctOrder {
     runnable: Vec<TaskKey>,
     pct: Pct<TaskKey>,
     tracer: Option<Tracer>,
+    spawns: Spawns,
 }
 
 impl Scheduler for PctOrder {
     fn schedule(&mut self, task: Runnable) {
         if let Some(tracer) = self.tracer {
-            tracer.wake(task.key);
+            tracer.wake(task.key, self.spawns.of(task.key));
         }
         self.runnable.push(task.key);
     }
@@ -185,7 +244,7 @@ impl Scheduler for PctOrder {
         let key = self.pct.pick(&self.runnable);
         self.runnable.retain(|&k| k != key);
         if let Some(tracer) = self.tracer {
-            tracer.poll(key);
+            tracer.poll(key, self.spawns.of(key));
         }
         Some(key)
     }
@@ -193,6 +252,12 @@ impl Scheduler for PctOrder {
     fn remove(&mut self, key: TaskKey) {
         self.runnable.retain(|&k| k != key);
         self.pct.forget(&key);
+        self.spawns.remove(key);
+    }
+
+    #[cfg(compio_sim)]
+    fn spawned(&mut self, key: TaskKey, location: Option<&'static Location<'static>>) {
+        self.spawns.insert(self.tracer, key, location);
     }
 }
 

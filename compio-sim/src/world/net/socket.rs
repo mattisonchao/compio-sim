@@ -79,8 +79,11 @@ impl Socket {
     pub(crate) fn peer_addr(&self) -> io::Result<SockAddr> {
         match (&self.peer, &self.state) {
             (Some(Addr::Inet(a)), _) if a.port() == 0 => Err(errno(libc::ENOTCONN)),
-            // A reset connection is closed: it has no peer any more.
-            (_, SocketState::Stream(s)) if s.reset => Err(errno(libc::ENOTCONN)),
+            // A reset connection is closed, and so is one closed both ways
+            // (Unix streams aside): it has no peer any more.
+            (_, SocketState::Stream(s)) if s.reset || (s.closed_both_ways() && !self.is_unix()) => {
+                Err(errno(libc::ENOTCONN))
+            }
             (Some(peer), SocketState::Stream(_) | SocketState::Dgram(_)) => Ok(self.name(peer)),
             _ => Err(errno(libc::ENOTCONN)),
         }

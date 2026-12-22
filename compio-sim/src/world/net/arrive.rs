@@ -8,7 +8,7 @@ use compio::driver::sim::{OpId, SimHandle};
 use socket2::SockAddr;
 
 use super::bind::{forget_route, release_port};
-use super::close::{Late, abort_after_close, peer_fin_after_close};
+use super::close::{Late, abort_after_close, connection_over, peer_fin_after_close};
 use super::connect::clear_connect_timeout;
 use super::options::{arm_keepalive, clear_keepalive, heard};
 use super::packet::{flow_hash, is_unix, transmit_from};
@@ -262,9 +262,14 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
         }
         Packet::Fin { to, closed } => {
             if let Some(s) = stream_mut(st, to) {
+                // A FIN the peer sends again when it closes changes nothing.
+                let first = !s.eof;
                 s.eof = true;
                 s.peer_closed |= closed;
                 s.readers.wake_all();
+                if first {
+                    connection_over(st, to);
+                }
             } else {
                 peer_fin_after_close(st, to);
             }

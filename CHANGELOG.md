@@ -12,6 +12,12 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   socket that connects to its own address is connected to itself, and two
   sockets that connect to each other at once are connected, instead of
   being refused (#150).
+- A TCP connection closed both ways is over, as on Linux, though the
+  program still holds its socket: `getpeername` and `shutdown` fail with
+  `ENOTCONN`, `TCP_INFO` reports `TCP_CLOSE`, and a port the system
+  picked is given back, while the side that closed first holds its
+  address in TIME_WAIT; closing the socket later sends nothing and starts
+  no TIME_WAIT (#176).
 
 ## 0.4.9 (2026-12-22)
 

@@ -48,13 +48,14 @@ impl Waiters {
 
 impl SocketState {
     /// The waiter lists of the state: accepts, reads and writes.
-    fn waiters_mut(&mut self) -> Vec<&mut Waiters> {
-        match self {
-            SocketState::Listening { accepts, .. } => vec![accepts],
-            SocketState::Stream(s) => vec![&mut s.readers, &mut s.writers],
-            SocketState::Dgram(d) => vec![&mut d.readers],
-            SocketState::Idle | SocketState::Connecting { .. } => Vec::new(),
-        }
+    fn waiters_mut(&mut self) -> impl Iterator<Item = &mut Waiters> {
+        let lists = match self {
+            SocketState::Listening { accepts, .. } => [Some(accepts), None],
+            SocketState::Stream(s) => [Some(&mut s.readers), Some(&mut s.writers)],
+            SocketState::Dgram(d) => [Some(&mut d.readers), None],
+            SocketState::Idle | SocketState::Connecting { .. } => [None, None],
+        };
+        lists.into_iter().flatten()
     }
 }
 

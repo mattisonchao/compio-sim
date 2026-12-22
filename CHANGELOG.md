@@ -3,6 +3,14 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.8 (unreleased)
+
+### Fixed
+
+- A UDP send binds the socket's port before it looks at the destination,
+  so one that fails leaves the socket bound, and a `sendto` to port 0
+  fails with `EINVAL`, as on Linux (#152).
+
 ## 0.4.7 (2026-12-22)
 
 ### Fixed

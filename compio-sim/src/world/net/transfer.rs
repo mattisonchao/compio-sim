@@ -101,10 +101,20 @@ fn send_now(
     let socket = st.socket(h)?;
     match &socket.state {
         SocketState::Dgram(_) => {
+            // Linux binds an IP datagram socket's port before it looks at
+            // the destination, so a send that fails leaves it bound.
+            if !unix {
+                autobind(st, h, None)?;
+            }
+            let socket = st.socket(h)?;
             let dest = match addr {
                 Some(a) => {
                     check_length(unix, a)?;
                     socket.check_family(a)?;
+                    // As on Linux, a datagram can't be sent to port 0.
+                    if a.as_socket().is_some_and(|a| a.port() == 0) {
+                        return Err(errno(libc::EINVAL));
+                    }
                     Addr::from_sock(a)?
                 }
                 None => socket

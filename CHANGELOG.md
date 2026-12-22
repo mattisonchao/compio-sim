@@ -3,7 +3,7 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
-## 0.4.8 (unreleased)
+## 0.4.8 (2026-12-22)
 
 ### Fixed
 

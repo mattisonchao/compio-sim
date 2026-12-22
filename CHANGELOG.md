@@ -3,6 +3,23 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.12 (unreleased)
+
+### Fixed
+
+- On a simulated socket or file, libc's `fcntl(F_GETFL)` reports what Linux
+  does (a socket is read-write; a file has its access mode and the status
+  flags it was opened with, which `F_SETFL` changes for every fd of it,
+  `O_APPEND` taking effect on writes), and `posix_fadvise` and `flock` on a
+  socket succeed, instead of answering as the placeholder pipe behind the
+  fd (#192).
+
+### Changed
+
+- Seeds whose code reads a simulated fd's status flags or changes a file's
+  can replay differently than in 0.4.11: the calls return as on Linux
+  (#192).
+
 ## 0.4.11 (2026-12-22)
 
 ### Fixed

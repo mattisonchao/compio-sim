@@ -76,4 +76,13 @@ conformance! {
         let err = OpenOptions::new().read(true).custom_flags(libc::O_TRUNC).open(dir.path()).await.unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::EISDIR));
     }
+
+    /// Pins: an empty positional write past the end writes nothing and doesn't grow the file.
+    async fn an_empty_write_past_the_end_leaves_the_file() {
+        let dir = Scratch::new();
+        let mut file = File::create(dir.join("f")).await.unwrap();
+        let BufResult(res, _) = file.write_at(Vec::new(), 10).await;
+        assert_eq!(res.unwrap(), 0);
+        assert_eq!(file.metadata().await.unwrap().len(), 0);
+    }
 }

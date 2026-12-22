@@ -13,13 +13,18 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - Opening with `O_CREAT | O_DIRECTORY` fails with `EINVAL`, `O_TRUNC`
   empties a file opened only for reading, and `O_TRUNC` on a directory
   fails with `EISDIR`, as on Linux (#167).
+- An empty positional write past the end of a file writes nothing, as on
+  Linux: the file no longer grows to the offset, and a full disk no longer
+  fails it with `ENOSPC` (#168).
 
 ### Changed
 
-- Seeds whose code shuts down a Unix socket that never connected, or
-  sends on a Unix datagram socket after shutting it down for writing, can
-  replay differently than in 0.4.8: the calls now succeed or fail as on
-  Linux (#163).
+- Seeds whose code shuts down a Unix socket that never connected, sends
+  on a Unix datagram socket after shutting it down for writing, opens with
+  `O_TRUNC` for reading only or with `O_CREAT | O_DIRECTORY`, or writes
+  nothing past the end of a file can replay differently than in 0.4.8:
+  the calls now succeed or fail, and files keep their size, as on Linux
+  (#163, #167, #168).
 
 ## 0.4.8 (2026-12-22)
 

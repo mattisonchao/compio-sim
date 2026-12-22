@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use compio::BufResult;
 use compio::fs::{File, OpenOptions};
-use compio::io::{AsyncReadAt, AsyncReadAtExt, AsyncWriteAtExt};
+use compio::io::{AsyncReadAt, AsyncReadAtExt, AsyncWriteAt, AsyncWriteAtExt};
 use compio_sim::Builder;
 use compio_sim::fs::{Disk, DiskFaults};
 
@@ -76,6 +76,18 @@ fn writes_past_the_capacity_fail_with_enospc() {
         assert_eq!(disk.usage(), 8);
         disk.set_capacity(None);
         file.write_all_at(vec![3; 8], 8).await.unwrap();
+    });
+}
+
+#[test]
+fn an_empty_write_past_a_full_disk_needs_no_space() {
+    run(0, async |disk| {
+        let mut file = open_rw("/data/f").await;
+        disk.set_capacity(Some(disk.usage()));
+        // It writes nothing, so it neither fails for space nor grows the file.
+        let BufResult(res, _) = file.write_at(Vec::new(), 4096).await;
+        assert_eq!(res.unwrap(), 0);
+        assert_eq!(file.metadata().await.unwrap().len(), 0);
     });
 }
 

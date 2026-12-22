@@ -169,6 +169,11 @@ impl Fs {
             return Err(errno(libc::EISDIR));
         }
         let start = write_start(inode.data.len(), file.append, offset, data.len())?;
+        // As on Linux, writing nothing changes nothing: past the end, the
+        // file doesn't grow, and its time stays.
+        if data.is_empty() {
+            return Ok(0);
+        }
         let end = start + data.len();
         if inode.data.len() < end {
             reserve(&mut inode.data, end)?;

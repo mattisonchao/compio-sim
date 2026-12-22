@@ -66,6 +66,7 @@ Each compio-sim version works with one compio version. Your code must use that s
 
 | compio-sim | compio |
 |---|---|
+| 0.5.0 | `compio-dst` =0.19.2-dst.6: compio 0.19.2 with the simulation hooks, under the library name `compio` |
 | 0.4.6 to 0.4.8 | `compio-dst` =0.19.2-dst.5: compio 0.19.2 with the simulation hooks, under the library name `compio` |
 | 0.4.2 to 0.4.5 | `compio-dst` =0.19.2-dst.4: compio 0.19.2 with the simulation hooks, under the library name `compio` |
 | 0.4.0 | `compio-dst` =0.19.2-dst.3: compio 0.19.2 with the simulation hooks, under the library name `compio` |

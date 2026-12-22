@@ -138,3 +138,5 @@ compio sets up some futures, such as `sleep`, when they are created, so create t
 ## Limits of 0.1
 
 The simulation controls only time and randomness. Sockets, files, `spawn_blocking` and other threads still use the kernel and real time. The simulation waits up to `Builder::io_grace` (100 ms) of real time for them before it reports a deadlock. Tests that use them run, but are not guaranteed to replay from their seed.
+
+With `--cfg compio_sim`, a `spawn_blocking` closure runs on the simulation thread instead, after the runtime's driver poll and outside of the driver, so it replays. It may submit operations, such as another `spawn_blocking`, and spawn tasks; they run once it returns. It must not wait on anything the simulation produces (a channel, a socket's peer, a timer), since no other task runs and virtual time stands still until it returns, and it must not cancel its own `spawn_blocking` task.

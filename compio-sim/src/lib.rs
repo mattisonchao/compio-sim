@@ -35,12 +35,16 @@
 //! that go around compio to the real machine are reported; see [`escape`].
 //!
 //! With `--cfg compio_sim`, a closure given to
-//! `compio::runtime::spawn_blocking` runs inline on the simulation thread,
-//! not on a pool of threads. No other task runs and virtual time does not
-//! move until it returns, so it must not wait on anything the simulation
-//! produces: a channel another task sends on, a socket's peer or a timer.
-//! Such a wait hangs the run, and the deadlock check does not see it. Keep
-//! work that needs other tasks in async code.
+//! `compio::runtime::spawn_blocking` runs on the simulation thread, not on a
+//! pool of threads: the runtime queues it and runs it after its next driver
+//! poll, outside of the driver, in the order the closures were reached. It
+//! may use the runtime: submit operations, such as another `spawn_blocking`,
+//! and spawn tasks, which run once it returns. No other task runs and
+//! virtual time does not move until it returns, so it must not wait on
+//! anything the simulation produces: a channel another task sends on, a
+//! socket's peer or a timer. Such a wait hangs the run, and the deadlock
+//! check does not see it. Nor may it cancel its own `spawn_blocking` task.
+//! Keep work that needs other tasks in async code.
 //!
 //! # Hash maps and determinism
 //!

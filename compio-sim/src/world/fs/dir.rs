@@ -8,7 +8,7 @@ use std::time::Duration;
 use compio::driver::op::Mode;
 use compio::driver::sim::SimDirEntry;
 
-use super::path::{Dot, cpath, last_is_dot};
+use super::path::{Dot, cpath, last_is_dot, parent};
 use super::{ChangeOp, Fs, Kind, RenameOrdering, UMASK};
 use crate::world::errno;
 
@@ -25,6 +25,7 @@ impl Fs {
             return Err(errno(libc::EEXIST));
         }
         self.check_parent(&path)?;
+        self.check_writable(&parent(&path))?;
         let ino = self.new_inode(Kind::Dir, mode.as_raw_mode() & 0o7777 & !UMASK, now);
         self.change(ChangeOp::Add { path, ino });
         Ok(())
@@ -44,6 +45,10 @@ impl Fs {
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
         if self.inodes[&ino].kind != Kind::Dir {
             return Err(errno(libc::ENOTDIR));
+        }
+        // Listing a directory needs its read permission.
+        if self.inodes[&ino].mode & 0o400 == 0 {
+            return Err(errno(libc::EACCES));
         }
         Ok(self
             .children(&path)
@@ -70,6 +75,8 @@ impl Fs {
             _ => {}
         }
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
+        // As Linux's may_delete: the directory's permission, then the kind.
+        self.check_writable(&parent(&path))?;
         let kind = self.inodes[&ino].kind;
         if is_dir {
             if kind != Kind::Dir {
@@ -117,6 +124,9 @@ impl Fs {
         if old.starts_with(&new) {
             return Err(errno(libc::ENOTEMPTY));
         }
+        // Both directories must let entries be removed and added.
+        self.check_writable(&parent(&old))?;
+        self.check_writable(&parent(&new))?;
         let mut ordered = None;
         if let Some(existing) = self.lookup(&new) {
             let existing_kind = self.inodes[&existing].kind;
@@ -137,6 +147,11 @@ impl Fs {
                 ordered = Some((ino, moved.dirty_seq));
             }
         }
+        // A directory that moves to another parent has its `..` changed, so
+        // Linux needs write permission on it too.
+        if is_dir && parent(&old) != parent(&new) && self.inodes[&ino].mode & 0o200 == 0 {
+            return Err(errno(libc::EACCES));
+        }
         self.change_ordered(ChangeOp::Rename { from: old, to: new }, ordered);
         Ok(())
     }
@@ -156,6 +171,7 @@ impl Fs {
             return Err(errno(libc::EEXIST));
         }
         self.check_parent(&dst)?;
+        self.check_writable(&parent(&dst))?;
         if self.inodes[&ino].kind == Kind::Dir {
             return Err(errno(libc::EPERM));
         }
@@ -175,6 +191,7 @@ impl Fs {
             return Err(errno(libc::EEXIST));
         }
         self.check_parent(&link)?;
+        self.check_writable(&parent(&link))?;
         let ino = self.new_inode(Kind::Symlink, 0o777, now);
         self.inodes.get_mut(&ino).expect("inode").target = cpath(target).to_path_buf();
         self.change(ChangeOp::Add { path: link, ino });

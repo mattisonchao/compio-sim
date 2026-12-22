@@ -10,6 +10,7 @@ mod address_checks;
 mod close_releases;
 mod connect_names;
 mod dir_lock;
+mod dir_permissions;
 mod dns;
 mod dup;
 mod fs;

@@ -7,6 +7,7 @@ use std::time::Duration;
 use compio::driver::sim::{OpId, SimHandle};
 use socket2::SockAddr;
 
+use super::bind::{forget_route, release_port};
 use super::close::{Late, abort_after_close, peer_fin_after_close};
 use super::connect::clear_connect_timeout;
 use super::log::{self, Reason};
@@ -100,6 +101,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         kind: Kind::Stream,
                         protocol: st.socket(l).map(|s| s.protocol).unwrap_or(0),
                         local: Some(local),
+                        stale_name: None,
+                        routed: false,
+                        addr_locked: false,
                         peer: Some(from.clone()),
                         // An accepted socket takes the listener's options,
                         // buffer sizes included.
@@ -160,6 +164,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 ) else {
                     unreachable!()
                 };
+                let failed = result.is_err();
                 match result {
                     Ok(server) => {
                         socket.state = SocketState::Stream(Stream {
@@ -178,6 +183,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 waker.wake();
                 clear_connect_timeout(st, client);
+                if failed {
+                    forget_route(st, client);
+                }
                 heard(st, client);
                 // Established now, when the SYN-ACK arrives.
                 let now = st.now;
@@ -255,6 +263,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 s.peer_closed = true;
                 s.readers.wake_all();
                 wake_writer(s);
+                release_port(st, to);
             } else {
                 abort_after_close(st, to, Late::Reset);
             }

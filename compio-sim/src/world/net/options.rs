@@ -7,6 +7,7 @@ use std::time::Duration;
 use compio::driver::sim::SimHandle;
 
 use super::arrive::{arrive, stream_mut, wake_writer};
+use super::bind::release_port;
 use super::multicast::membership;
 use super::{Packet, Socket, SocketState, Stream};
 use crate::world::{Event, State, bpf, errno};
@@ -89,6 +90,16 @@ pub(crate) fn set_option(
 }
 
 impl Socket {
+    /// Whether this socket has the option level `level`: an IPv4 socket has
+    /// no IPv6 level, and Linux fails its options with `code` (`ENOPROTOOPT`
+    /// to set them, `EOPNOTSUPP` to get them).
+    pub(super) fn check_level(&self, level: i32, code: i32) -> io::Result<()> {
+        if level == libc::IPPROTO_IPV6 && self.family == libc::AF_INET {
+            return Err(errno(code));
+        }
+        Ok(())
+    }
+
     pub(super) fn int_option(&self, key: (i32, i32)) -> i32 {
         self.options
             .get(&key)
@@ -228,6 +239,7 @@ pub(crate) fn keepalive_due(st: &mut State, h: SimHandle) {
         s.peer_closed = true;
         s.readers.wake_all();
         wake_writer(s);
+        release_port(st, h);
         return;
     }
     match probe(st, h) {

@@ -26,6 +26,9 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
         // `stop_listening`); its write side has nothing to shut.
         SocketState::Listening { .. } => {
             if matches!(how, Shutdown::Read | Shutdown::Both) {
+                // As Linux's tcp_disconnect, which also forgets a shutdown
+                // recorded before the socket listened.
+                socket.idle_shut = (false, false);
                 stop_listening(st, h);
             }
             return Ok(());
@@ -51,6 +54,14 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
         }
         // Linux shuts a Unix socket down in any state.
         _ if unix => return Ok(()),
+        // Linux records a TCP socket's shutdown before it connects, though
+        // the call fails: a connection it makes later starts shut that way.
+        SocketState::Idle if !unix => {
+            let (read, write) = &mut socket.idle_shut;
+            *read |= matches!(how, Shutdown::Read | Shutdown::Both);
+            *write |= matches!(how, Shutdown::Write | Shutdown::Both);
+            return Err(errno(libc::ENOTCONN));
+        }
         _ => return Err(errno(libc::ENOTCONN)),
     };
     if matches!(how, Shutdown::Read | Shutdown::Both) {
@@ -89,8 +100,19 @@ pub(super) fn connection_over(st: &mut State, h: SimHandle) {
     if socket.is_unix() || !stream.closed_both_ways() {
         return;
     }
-    if stream.fin_first
-        && let Some(duration) = st.config.time_wait
+    if stream.fin_first {
+        hold_in_time_wait(st, h);
+    }
+    release_port(st, h);
+}
+
+/// The connection of `h`, a socket still open, ended in TIME_WAIT: its
+/// address stays held for the configured time, from now.
+pub(super) fn hold_in_time_wait(st: &mut State, h: SimHandle) {
+    let Ok(socket) = st.socket(h) else {
+        return;
+    };
+    if let Some(duration) = st.config.time_wait
         && let Some(Addr::Inet(addr)) = socket.local
         && !st.net.time_wait.iter().any(|t| t.conn == h)
     {
@@ -109,7 +131,6 @@ pub(super) fn connection_over(st: &mut State, h: SimHandle) {
         st.net.expire_time_wait(st.now);
         st.net.time_wait.push(entry);
     }
-    release_port(st, h);
 }
 
 /// Listener `h` is shut down for reading. A TCP listener stops listening:

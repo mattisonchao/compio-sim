@@ -147,6 +147,8 @@ pub(crate) fn connect(
             // Only a failure is left here; success turns the socket into a stream.
             Some(err) => {
                 socket.state = SocketState::Idle;
+                // As Linux's tcp_disconnect, a failed connect forgets a shutdown.
+                socket.idle_shut = (false, false);
                 Poll::Ready(Err(err))
             }
             None => {
@@ -215,6 +217,8 @@ pub(crate) fn connect(
                 SocketState::Connecting { result, .. } if result.is_some() => {
                     let err = result.take().expect("checked");
                     socket.state = SocketState::Idle;
+                    // As Linux's tcp_disconnect, a failed connect forgets a shutdown.
+                    socket.idle_shut = (false, false);
                     Poll::Ready(Err(err))
                 }
                 _ => Poll::Pending,
@@ -308,6 +312,8 @@ pub(crate) fn reset_aborted(st: &mut State, h: SimHandle) {
         && matches!(socket.state, SocketState::Connecting { .. })
     {
         socket.state = SocketState::Idle;
+        // As Linux's tcp_disconnect, a failed connect forgets a shutdown.
+        socket.idle_shut = (false, false);
     }
 }
 

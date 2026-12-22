@@ -157,6 +157,10 @@ pub(crate) struct Socket {
     // Whether the program ever bound a specific address: from then on, as on
     // Linux, a failed connect never gives the address back.
     addr_locked: bool,
+    // The directions (read, write) a TCP socket was shut down in before it
+    // connected: Linux records them, though the call fails, and a
+    // connection made later starts shut that way.
+    idle_shut: (bool, bool),
     peer: Option<Addr>,
     options: BTreeMap<(i32, i32), Vec<u8>>,
     state: SocketState,

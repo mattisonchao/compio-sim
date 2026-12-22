@@ -2,7 +2,8 @@
 //! over, and a shutdown before the socket connected is kept for the
 //! connection it makes later.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
+use std::mem::MaybeUninit;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr};
 use std::time::Duration;
 
@@ -29,9 +30,24 @@ fn errno<T: std::fmt::Debug>(r: std::io::Result<T>) -> Option<i32> {
     r.unwrap_err().raw_os_error()
 }
 
+/// A port nothing listens on: one a socket held and gave back.
+fn closed_port() -> u16 {
+    let s = tcp();
+    s.bind(&loopback(0)).unwrap();
+    s.local_addr().unwrap().as_socket().unwrap().port()
+}
+
 /// Lets packets on loopback arrive.
 async fn settle() {
     sleep(Duration::from_millis(20)).await;
+}
+
+/// Whether a read on `s` would wait: nothing to read, and no end of stream.
+fn would_wait(s: &Socket) -> bool {
+    s.set_nonblocking(true).unwrap();
+    let r = s.recv(&mut [MaybeUninit::new(0); 4]);
+    s.set_nonblocking(false).unwrap();
+    r.is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
 }
 
 conformance! {
@@ -52,5 +68,45 @@ conformance! {
         }
         assert_eq!(client.read(&mut [0; 4]).unwrap(), 0);
         client.bind(&loopback(0)).unwrap();
+    }
+
+    /// Pins: a TCP socket shut down before it connected (the shutdown fails with ENOTCONN) keeps the shutdown for its connection: shut for writing, its sends fail with EPIPE and the peer reads nothing, not even the end of the stream; shut for reading, it reads the end of the stream.
+    async fn a_shutdown_before_connecting_shuts_the_connection() {
+        let l = listener();
+        let c = tcp();
+        assert_eq!(errno(c.shutdown(Shutdown::Write)), Some(libc::ENOTCONN));
+        c.connect(&l.local_addr().unwrap()).unwrap();
+        let (server, _) = l.accept().unwrap();
+        assert_eq!(errno(c.send(b"x")), Some(libc::EPIPE));
+        settle().await;
+        assert!(would_wait(&server));
+
+        let mut c = tcp();
+        assert_eq!(errno(c.shutdown(Shutdown::Read)), Some(libc::ENOTCONN));
+        c.connect(&l.local_addr().unwrap()).unwrap();
+        let (_server, _) = l.accept().unwrap();
+        assert_eq!(c.read(&mut [0; 4]).unwrap(), 0);
+    }
+
+    /// Pins: a connect that fails forgets a shutdown made before it: the connection made next sends.
+    async fn a_failed_connect_forgets_a_shutdown() {
+        let l = listener();
+        let c = tcp();
+        assert_eq!(errno(c.shutdown(Shutdown::Write)), Some(libc::ENOTCONN));
+        assert_eq!(errno(c.connect(&loopback(closed_port()))), Some(libc::ECONNREFUSED));
+        c.connect(&l.local_addr().unwrap()).unwrap();
+        assert_eq!(c.send(b"x").unwrap(), 1);
+    }
+
+    /// Pins: a TCP socket shut down for writing can't connect to itself (ECONNABORTED); the connection it began holds its address in TIME_WAIT, so another socket can't bind it, while the socket forgets the shutdown and binds again.
+    async fn a_socket_shut_for_writing_cannot_connect_to_itself() {
+        let s = tcp();
+        s.bind(&loopback(0)).unwrap();
+        let name = s.local_addr().unwrap();
+        assert_eq!(errno(s.shutdown(Shutdown::Write)), Some(libc::ENOTCONN));
+        assert_eq!(errno(s.connect(&name)), Some(libc::ECONNABORTED));
+        assert_eq!(errno(tcp().bind(&name)), Some(libc::EADDRINUSE));
+        s.bind(&loopback(0)).unwrap();
+        s.connect(&s.local_addr().unwrap()).unwrap();
     }
 }

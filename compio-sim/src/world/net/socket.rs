@@ -43,6 +43,7 @@ impl Socket {
             stale_name: None,
             routed: false,
             addr_locked: false,
+            idle_shut: (false, false),
             peer: None,
             options: BTreeMap::new(),
             state: match kind {

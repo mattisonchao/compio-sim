@@ -8,7 +8,9 @@ use compio::driver::sim::{OpId, SimHandle};
 use socket2::SockAddr;
 
 use super::bind::{forget_route, release_port};
-use super::close::{Late, abort_after_close, connection_over, peer_fin_after_close};
+use super::close::{
+    Late, abort_after_close, connection_over, hold_in_time_wait, peer_fin_after_close,
+};
 use super::connect::clear_connect_timeout;
 use super::options::{arm_keepalive, clear_keepalive, heard};
 use super::packet::{flow_hash, is_unix, transmit_from};
@@ -119,6 +121,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         stale_name: None,
                         routed: false,
                         addr_locked: false,
+                        idle_shut: (false, false),
                         peer: Some(from.clone()),
                         // An accepted socket takes the listener's options,
                         // buffer sizes included.
@@ -147,6 +150,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 None => match crossing(st, client, &from, to_host, &to) {
                     Crossing::Open(peer) => Ok(peer),
                     Crossing::Crossed => return,
+                    Crossing::Aborted => Err(errno(libc::ECONNABORTED)),
                     Crossing::None => Err(errno(libc::ECONNREFUSED)),
                 },
             };
@@ -186,9 +190,12 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 let failed = result.is_err();
                 match result {
                     Ok(server) => {
+                        let (read_shut, write_shut) = socket.idle_shut;
                         socket.state = SocketState::Stream(Stream {
                             peer: Some(server),
                             connect_pending: true,
+                            read_shut,
+                            write_shut,
                             ..Default::default()
                         });
                     }
@@ -385,6 +392,9 @@ enum Crossing {
     Open(SimHandle),
     /// The other SYN of a simultaneous open that already paired the two.
     Crossed,
+    /// A socket that meets itself, shut down for writing: the connect is
+    /// aborted.
+    Aborted,
     /// Nothing that takes it: the connect is refused.
     None,
 }
@@ -418,12 +428,22 @@ fn crossing(st: &mut State, client: SimHandle, from: &Addr, to_host: Host, to: &
     {
         return Crossing::None;
     }
+    let (read_shut, write_shut) = socket.idle_shut;
+    // As on Linux, a socket shut down for writing before it connected
+    // can't open with itself: the connection ends at once in TIME_WAIT,
+    // which holds the address.
+    if target == client && write_shut {
+        hold_in_time_wait(st, client);
+        return Crossing::Aborted;
+    }
     if target != client {
         let SocketState::Connecting { waker, .. } = std::mem::replace(
             &mut socket.state,
             SocketState::Stream(Stream {
                 peer: Some(client),
                 connect_pending: true,
+                read_shut,
+                write_shut,
                 ..Default::default()
             }),
         ) else {

@@ -18,6 +18,11 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   picked is given back, while the side that closed first holds its
   address in TIME_WAIT; closing the socket later sends nothing and starts
   no TIME_WAIT (#176).
+- A shutdown of a TCP socket that never connected, which fails with
+  `ENOTCONN`, is kept for the connection the socket makes later, as on
+  Linux: shut for writing, its sends fail with `EPIPE` and no FIN is sent;
+  shut for reading, it reads the end of the stream; it can't connect to
+  itself (`ECONNABORTED`). A failed connect forgets it (#177).
 
 ## 0.4.9 (2026-12-22)
 

@@ -151,4 +151,41 @@ conformance! {
             assert_eq!(got, expected, "connected {connected}, {how:?}");
         }
     }
+
+    /// Pins: an accept that waits fails with EINVAL when its listener shuts down reading (alone or with writing), TCP or Unix; a write shutdown alone leaves a TCP accept waiting.
+    async fn a_waiting_accept() {
+        for (unix, how, expected) in [(false, Shutdown::Read, "errno Some(22)"), (false, Shutdown::Write, "waits"), (false, Shutdown::Both, "errno Some(22)"), (true, Shutdown::Read, "errno Some(22)"), (true, Shutdown::Both, "errno Some(22)")] {
+            if waits_for_readiness() && unix {
+                continue;
+            }
+            let dir = Scratch::new();
+            let (fd, wait) = if unix {
+                let l = UnixListener::bind(dir.join("sock")).await.unwrap();
+                let fd = l.as_raw_fd();
+                (fd, compio::runtime::spawn(async move { l.accept().await.map(|_| 0) }))
+            } else {
+                let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let fd = l.as_raw_fd();
+                (fd, compio::runtime::spawn(async move { l.accept().await.map(|_| 0) }))
+            };
+            let got = after(wait, || shut(fd, how), || shut(fd, Shutdown::Read)).await;
+            assert_eq!(got, expected, "unix {unix}, {how:?}");
+        }
+    }
+
+    /// Pins: a Unix listener whose path was unlinked and bound by another listener (a graceful restart) was never shut down: its accept keeps waiting, while the new listener gets the connections.
+    async fn a_unix_listener_whose_path_was_taken_keeps_waiting() {
+        let dir = Scratch::new();
+        let path = dir.join("sock");
+        let old = UnixListener::bind(&path).await.unwrap();
+        let fd = old.as_raw_fd();
+        compio::fs::remove_file(&path).await.unwrap();
+        let new = UnixListener::bind(&path).await.unwrap();
+        let _client = UnixStream::connect(&path).await.unwrap();
+        new.accept().await.unwrap();
+        // The old listener, never shut down, waits for connections still.
+        let wait = compio::runtime::spawn(async move { old.accept().await.map(|_| 0) });
+        let got = after(wait, || {}, || shut(fd, Shutdown::Read)).await;
+        assert_eq!(got, "waits");
+    }
 }

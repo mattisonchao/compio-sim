@@ -177,6 +177,12 @@ fn stop_listening(st: &mut State, h: SimHandle) {
     let host = socket.host;
     if socket.is_unix() {
         let local = socket.local.clone();
+        // It refuses connections from now on, and accepts waiting on an
+        // empty queue fail now (see `accept`).
+        socket.idle_shut.0 = true;
+        if let SocketState::Listening { accepts, .. } = &mut socket.state {
+            accepts.wake_all();
+        }
         if let Some(local) = local
             && st.net.listeners.get(&(host, local.clone())) == Some(&h)
         {

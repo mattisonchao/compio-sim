@@ -10,12 +10,15 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - A receive that waits on a datagram socket, UDP or Unix, ends with 0
   bytes when its socket shuts down reading, as on Linux, instead of
   waiting forever; one that may not wait still finds nothing (#184).
+- An accept that waits on a Unix listener fails with `EINVAL` when the
+  listener shuts down reading, as on Linux, instead of waiting forever; a
+  non-blocking one still fails with `EAGAIN` (#185).
 
 ### Changed
 
 - Seeds whose code shuts down a datagram socket or a Unix listener while a
   call waits on it can replay differently than in 0.4.10: the calls end as
-  on Linux (#184).
+  on Linux (#184, #185).
 
 ## 0.4.10 (2026-12-22)
 

@@ -302,3 +302,40 @@ fn a_connect_across_a_partition_times_out_when_configured() {
         );
     }
 }
+
+#[test]
+fn a_shutdown_aborts_a_connect_waiting_for_its_handshake() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            process::spawn_on(m, "server", || async {
+                let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                let _conn = listener.accept().await;
+                std::future::pending::<()>().await;
+            });
+            sleep(Duration::from_millis(1)).await;
+            // The SYN is held, so the connect waits in SYN-SENT.
+            net::partition(m, Group::outside());
+            let socket = compio::net::TcpSocket::new_v4().await.unwrap();
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&socket);
+            let to = SocketAddr::new(m.ip(), 80);
+            let connect = compio::runtime::spawn(async move { socket.connect(to).await.map(drop) });
+            sleep(Duration::from_millis(100)).await;
+            // SAFETY: the connecting task keeps the socket open.
+            #[allow(unsafe_code)]
+            let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+            // As on Linux, the shutdown succeeds, in any direction, and
+            // aborts the connect.
+            socket2::SockRef::from(&fd)
+                .shutdown(std::net::Shutdown::Write)
+                .unwrap();
+            let err = timeout(Duration::from_secs(1), connect)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::ECONNRESET));
+        })
+        .unwrap();
+}

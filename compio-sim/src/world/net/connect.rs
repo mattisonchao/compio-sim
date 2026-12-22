@@ -57,6 +57,10 @@ pub(crate) fn accept(
     h: SimHandle,
 ) -> Poll<io::Result<(SimHandle, SockAddr)>> {
     let socket = st.socket_mut(h)?;
+    // A Unix listener shut down for reading, before or while it listened,
+    // refuses connections. Not being listed under its name isn't enough:
+    // another socket may have taken a name that was unlinked.
+    let refusing = socket.is_unix() && socket.idle_shut.0;
     let SocketState::Listening { queue, accepts } = &mut socket.state else {
         // As on Linux: a datagram socket can't accept at all, a stream
         // socket only while it listens.
@@ -73,11 +77,35 @@ pub(crate) fn accept(
             let name = st.socket(h)?.name(&from);
             Poll::Ready(Ok((conn, name)))
         }
+        // As on Linux, a Unix listener shut down for reading fails an
+        // accept with nothing queued.
+        None if refusing => {
+            accepts.remove(cx.id());
+            Poll::Ready(Err(errno(libc::EINVAL)))
+        }
         None => {
             accepts.wait(cx);
             Poll::Pending
         }
     }
+}
+
+/// An accept on `h` that may not wait (`O_NONBLOCK`). As Linux's
+/// `unix_accept`, a Unix listener with nothing queued has nothing to give
+/// (`EAGAIN`), even when shut down for reading, where an accept that waits
+/// fails with `EINVAL`.
+pub(crate) fn accept_nonblocking(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+) -> Poll<io::Result<(SimHandle, SockAddr)>> {
+    if let Ok(socket) = st.socket(h)
+        && socket.is_unix()
+        && matches!(&socket.state, SocketState::Listening { queue, .. } if queue.is_empty())
+    {
+        return Poll::Pending;
+    }
+    accept(st, cx, h)
 }
 
 pub(crate) fn connect(
@@ -242,11 +270,14 @@ pub(crate) fn connect(
                 waker: cx.waker().clone(),
                 result: None,
             };
+            socket.connect_attempt += 1;
+            let attempt = socket.connect_attempt;
             transmit(
                 st,
                 h,
                 Packet::Syn {
                     client: h,
+                    attempt,
                     from,
                     to: dest,
                     to_host,

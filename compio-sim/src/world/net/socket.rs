@@ -44,6 +44,7 @@ impl Socket {
             routed: false,
             addr_locked: false,
             idle_shut: (false, false),
+            connect_attempt: 0,
             peer: None,
             options: BTreeMap::new(),
             state: match kind {

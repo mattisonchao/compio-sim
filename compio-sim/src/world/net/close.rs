@@ -6,7 +6,7 @@ use std::net::Shutdown;
 use compio::driver::sim::SimHandle;
 
 use super::arrive::{stream_mut, wake_writer};
-use super::bind::release_port;
+use super::bind::{forget_route, release_port};
 use super::connect::clear_connect_timeout;
 use super::options::clear_keepalive;
 use super::packet::{transmit, transmit_from};
@@ -23,6 +23,21 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
             return Err(errno(libc::ENOTCONN));
         }
         SocketState::Stream(stream) => stream,
+        // A TCP connect still waiting for its handshake is aborted, as
+        // Linux's tcp_disconnect does in any direction: it fails with
+        // `ECONNRESET`, and the socket can connect again.
+        SocketState::Connecting {
+            result: result @ None,
+            waker,
+            ..
+        } if !unix => {
+            *result = Some(errno(libc::ECONNRESET));
+            waker.wake_by_ref();
+            socket.idle_shut = (false, false);
+            clear_connect_timeout(st, h);
+            forget_route(st, h);
+            return Ok(());
+        }
         // Shutting down a listener's read side stops new connections (see
         // `stop_listening`); its write side has nothing to shut.
         SocketState::Listening { .. } => {
@@ -42,6 +57,10 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
             if matches!(how, Shutdown::Write | Shutdown::Both) {
                 dgram.write_shut = true;
             }
+            if matches!(how, Shutdown::Read | Shutdown::Both) {
+                dgram.read_shut = true;
+                dgram.readers.wake_all();
+            }
             return match socket.peer {
                 Some(_) => Ok(()),
                 None => Err(errno(libc::ENOTCONN)),
@@ -56,6 +75,7 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
             }
             if matches!(how, Shutdown::Read | Shutdown::Both) {
                 dgram.read_shut = true;
+                dgram.readers.wake_all();
             }
             return Ok(());
         }
@@ -172,6 +192,12 @@ fn stop_listening(st: &mut State, h: SimHandle) {
     let host = socket.host;
     if socket.is_unix() {
         let local = socket.local.clone();
+        // It refuses connections from now on, and accepts waiting on an
+        // empty queue fail now (see `accept`).
+        socket.idle_shut.0 = true;
+        if let SocketState::Listening { accepts, .. } = &mut socket.state {
+            accepts.wake_all();
+        }
         if let Some(local) = local
             && st.net.listeners.get(&(host, local.clone())) == Some(&h)
         {

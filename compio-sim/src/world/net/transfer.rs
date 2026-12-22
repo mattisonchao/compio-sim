@@ -11,6 +11,7 @@ use socket2::SockAddr;
 
 use super::arrive::{named_by, read_by_peer, stream_mut};
 use super::bind::{autobind, source_ip};
+use super::connect::this_host;
 use super::packet::transmit;
 use super::socket::recv_control;
 use super::waiters;
@@ -101,11 +102,22 @@ fn send_now(
     let socket = st.socket(h)?;
     match &socket.state {
         SocketState::Dgram(_) => {
+            // Linux binds an IP datagram socket's port before it looks at
+            // the destination, so a send that fails leaves it bound.
+            if !unix {
+                autobind(st, h, None)?;
+            }
+            let socket = st.socket(h)?;
             let dest = match addr {
                 Some(a) => {
                     check_length(unix, a)?;
                     socket.check_family(a)?;
-                    Addr::from_sock(a)?
+                    // As on Linux, a datagram can't be sent to port 0.
+                    if a.as_socket().is_some_and(|a| a.port() == 0) {
+                        return Err(errno(libc::EINVAL));
+                    }
+                    let v4_local = matches!(&socket.local, Some(Addr::Inet(SocketAddr::V4(_))));
+                    this_host(Addr::from_sock(a)?, v4_local)
                 }
                 None => socket
                     .peer
@@ -117,6 +129,16 @@ fn send_now(
                 && data.len() > max_datagram(to)
             {
                 return Err(errno(libc::EMSGSIZE));
+            }
+            // As on Linux, the send reports, and clears, an error that came
+            // back from an earlier datagram, then a shutdown.
+            if let SocketState::Dgram(d) = &mut st.socket_mut(h)?.state {
+                if let Some(e) = d.error.take() {
+                    return Err(errno(e));
+                }
+                if d.write_shut {
+                    return Err(errno(libc::EPIPE));
+                }
             }
             let socket = st.socket(h)?;
             let tos = socket.send_tos(control);

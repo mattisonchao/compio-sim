@@ -40,8 +40,16 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
                 None => Err(errno(libc::ENOTCONN)),
             };
         }
-        // A connected datagram socket has a peer to shut down towards.
-        SocketState::Dgram(_) if socket.peer.is_some() => return Ok(()),
+        // A Unix datagram socket, connected or not, keeps its shutdown, as
+        // on Linux: a send after `SHUT_WR` fails with `EPIPE`.
+        SocketState::Dgram(dgram) => {
+            if matches!(how, Shutdown::Write | Shutdown::Both) {
+                dgram.write_shut = true;
+            }
+            return Ok(());
+        }
+        // Linux shuts a Unix socket down in any state.
+        _ if unix => return Ok(()),
         _ => return Err(errno(libc::ENOTCONN)),
     };
     if matches!(how, Shutdown::Read | Shutdown::Both) {

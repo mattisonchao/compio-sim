@@ -31,3 +31,4 @@ mod udp;
 mod udp_sends;
 mod unix;
 mod unix_names;
+mod unix_shutdown;

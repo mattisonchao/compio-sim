@@ -1,0 +1,155 @@
+name: Patch release (daily)
+
+# Once a day, releases the next patch version if the maintenance branch changed
+# the published crates since its last tag. The version bump is tested in full
+# before anything is pushed or published, so a failing check stops the release.
+#
+# Publishing uses crates.io Trusted Publishing: the repository keeps no
+# crates.io token. Each crate must list this workflow file and the `release`
+# environment as a trusted publisher in its crates.io settings.
+#
+# Scheduled workflows run from the default branch, so this file and the scripts
+# in release/ are used from there, whatever the maintenance branch holds.
+
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only run the checks, without pushing or publishing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: patch-release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # Patch releases come from here. Change it when a new minor version ships.
+  BRANCH: 0.4.x
+  GIT_AUTHOR_NAME: github-actions[bot]
+  GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+  GIT_COMMITTER_NAME: github-actions[bot]
+  GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      ref: ${{ steps.plan.outputs.ref }}
+      bump: ${{ steps.plan.outputs.bump }}
+      date: ${{ steps.plan.outputs.date }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BRANCH }}
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        working-directory: repo
+        run: |
+          plan=$(../tools/release/plan.sh)
+          { echo "$plan"; echo "date=$(date -u +%F)"; } | tee -a "$GITHUB_OUTPUT"
+
+  checks:
+    name: checks (${{ matrix.recipes }})
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      matrix:
+        recipes:
+          - release-check
+          - lint-sim test-sim
+          - conformance conformance-sim
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.40.0
+      - name: Bump the version
+        if: needs.plan.outputs.bump == 'true'
+        working-directory: repo
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          DATE: ${{ needs.plan.outputs.date }}
+        run: ../tools/release/bump.sh "$VERSION" "$DATE"
+      - name: Check
+        working-directory: repo
+        run: just ${{ matrix.recipes }}
+
+  publish:
+    needs: [plan, checks]
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          path: repo
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      # Before the push: without a trusted publisher, nothing is changed.
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      # Fails if the branch moved during the checks, since the new commits were
+      # not tested. The next run picks them up.
+      - name: Push the version bump
+        if: needs.plan.outputs.bump == 'true'
+        working-directory: repo
+        env:
+          DATE: ${{ needs.plan.outputs.date }}
+        run: |
+          ../tools/release/bump.sh "$VERSION" "$DATE"
+          git push origin "HEAD:refs/heads/$BRANCH"
+      - name: Publish the crates
+        working-directory: repo
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: ../tools/release/publish.sh "$VERSION"
+      # A tag pushed with the workflow's own token starts no other workflow, so
+      # release.yml does not run for it.
+      - name: Tag and open the GitHub release
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag -a "v$VERSION" -m "compio-sim $VERSION"
+          git push origin "v$VERSION"
+          ../tools/release/notes.sh "$VERSION" >"$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" --title "compio-sim $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" --verify-tag

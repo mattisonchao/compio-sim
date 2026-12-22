@@ -2,7 +2,8 @@ name: Release
 
 # A version tag such as v0.2.0 opens a GitHub release for it, unless one
 # exists already. The crates are published by hand before the tag is pushed
-# (`just publish`): the repository keeps no crates.io token. Tests don't run
+# (`just publish`): the repository keeps no crates.io token. Daily patch
+# releases (patch-release.yml) open their own GitHub release. Tests don't run
 # again here: a tag only goes on a commit that already passed CI and
 # `just release-check`.
 

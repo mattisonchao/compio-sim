@@ -347,6 +347,63 @@ pub(super) fn release_port(st: &mut State, h: SimHandle) {
     }
 }
 
+/// Datagram socket `h` dissolves its association (a connect to `AF_UNSPEC`).
+/// As on Linux, a port the system picked is given back (the socket reports
+/// port 0 again), and an address a route chose goes back to the unspecified
+/// one; a port or an address the program bound stays.
+pub(super) fn dissolve(st: &mut State, h: SimHandle) {
+    let picked = st.net.picked_port.contains(&h);
+    let Ok(socket) = st.socket(h) else {
+        return;
+    };
+    let (kind, host, locked, dual) = (
+        socket.kind,
+        socket.host,
+        socket.addr_locked,
+        socket.family == libc::AF_INET6 && socket.dual_stack(),
+    );
+    let family = socket.family;
+    let Some(Addr::Inet(old)) = socket.local.clone() else {
+        return;
+    };
+    if picked {
+        st.net.unbind(kind, host, &Addr::Inet(old), h);
+        // Port 0 again, on an address the program bound.
+        let ip = if locked {
+            old.ip()
+        } else {
+            unspecified(old.ip())
+        };
+        if let Ok(socket) = st.socket_mut(h) {
+            socket.local = None;
+            socket.stale_name = Some(Addr::Inet(SocketAddr::new(ip, 0)));
+            socket.routed = false;
+        }
+        return;
+    }
+    if locked || old.ip().is_unspecified() {
+        return;
+    }
+    let ip = if family == libc::AF_INET6 {
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    };
+    let new = (kind, host, Addr::Inet(SocketAddr::new(ip, old.port())));
+    if st.net.bound.contains_key(&new) {
+        return;
+    }
+    st.net.unbind(kind, host, &Addr::Inet(old), h);
+    st.net.bound.insert(new.clone(), h);
+    if dual {
+        st.net.dual_stack.insert(h);
+    }
+    if let Ok(socket) = st.socket_mut(h) {
+        socket.local = Some(new.2);
+        socket.routed = false;
+    }
+}
+
 /// The unspecified address of `ip`'s family.
 fn unspecified(ip: IpAddr) -> IpAddr {
     match ip {

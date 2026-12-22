@@ -94,6 +94,39 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   the next driver poll look at the placeholders. The binary counts the
   driver's `fstat` calls with hooks of its own.
 
+## 0.4.8 (2026-12-22)
+
+### Fixed
+
+- A UDP send binds the socket's port before it looks at the destination,
+  so one that fails leaves the socket bound, and a `sendto` to port 0
+  fails with `EINVAL`, as on Linux (#152).
+- Dissolving a UDP association (a connect to `AF_UNSPEC`) gives back a
+  port the system picked and an address a route chose, as on Linux; an
+  address or a port the program bound stays (#153).
+- Shutting down a UDP socket for writing makes later sends fail with
+  `EPIPE`, as on Linux, even when the shutdown itself fails with
+  `ENOTCONN` (#154).
+- A UDP `sendto` the unspecified address goes to this host over loopback,
+  as a connect does (#155).
+- A UDP send reports, and clears, an ICMP refusal an earlier datagram drew
+  (`ECONNREFUSED`), as on Linux (#156).
+- A UDP socket connected to port 0 takes datagrams from any port of its
+  peer, and a datagram that only sockets connected to another peer could
+  take draws a port unreachable (`ECONNREFUSED` for a connected sender),
+  as on Linux (#157).
+- A connection broken by `net::reset` gives back a port the system picked
+  and an address a route chose, as one broken by an RST that arrives does;
+  ports the program chose stay bound (#159).
+
+### Changed
+
+- Seeds whose code sends UDP datagrams after a failed send, a disconnect
+  or a shutdown, sends to `0.0.0.0` or `::`, or sends to a socket
+  connected to another peer, or that call `net::reset`, can replay
+  differently than in 0.4.7: their sockets now bind, fail, deliver and
+  give back ports as on Linux (#152-#157, #159).
+
 ## 0.4.7 (2026-12-22)
 
 ### Fixed

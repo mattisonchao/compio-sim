@@ -29,6 +29,17 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
             }
             return Ok(());
         }
+        // Linux records an IP datagram socket's shutdown even when it has no
+        // peer and the call fails with `ENOTCONN`.
+        SocketState::Dgram(dgram) if !unix => {
+            if matches!(how, Shutdown::Write | Shutdown::Both) {
+                dgram.write_shut = true;
+            }
+            return match socket.peer {
+                Some(_) => Ok(()),
+                None => Err(errno(libc::ENOTCONN)),
+            };
+        }
         // A connected datagram socket has a peer to shut down towards.
         SocketState::Dgram(_) if socket.peer.is_some() => return Ok(()),
         _ => return Err(errno(libc::ENOTCONN)),

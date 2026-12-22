@@ -182,6 +182,29 @@ fn a_reset_fails_both_ends() {
 }
 
 #[test]
+fn a_reset_gives_back_a_picked_port() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            process::spawn_on(m, "server", || async {
+                let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                let _conn = listener.accept().await.unwrap();
+                sleep(Duration::from_secs(10)).await;
+            });
+            sleep(Duration::from_millis(1)).await;
+            let conn = TcpStream::connect("server:80").await.unwrap();
+            let picked = conn.local_addr().unwrap();
+            net::reset(m, Group::outside());
+            // As after an RST that arrives, the name stays but the port is
+            // free for another socket.
+            assert_eq!(conn.local_addr().unwrap(), picked);
+            TcpListener::bind(picked).await.unwrap();
+        })
+        .unwrap();
+}
+
+#[test]
 fn datagrams_can_be_duplicated() {
     sim(0)
         .block_on(async {

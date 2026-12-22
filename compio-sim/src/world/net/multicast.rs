@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use compio::driver::sim::SimHandle;
 
+use super::arrive::takes_from;
 use super::bind::source_ip;
 use super::log::{self, Reason};
 use super::packet::transmit_from;
@@ -248,7 +249,7 @@ pub(super) fn deliver(
             joined || (all && member_here)
         };
         let Ok(socket) = st.socket(h) else { continue };
-        if !takes(socket) || socket.peer.as_ref().is_some_and(|p| p != from) {
+        if !takes(socket) || !takes_from(st, h, from) {
             continue;
         }
         if let Ok(Socket {

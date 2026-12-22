@@ -264,6 +264,9 @@ struct Dgram {
     readers: Waiters,
     error: Option<i32>,
     last_arrival: Duration,
+    // Shut down for writing: as on Linux, every later send fails with
+    // `EPIPE`, connected or not.
+    write_shut: bool,
 }
 
 /// Bound addresses and the name registry.

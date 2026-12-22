@@ -32,5 +32,6 @@ mod tcp;
 mod tcp_failure;
 mod tcp_info;
 mod udp;
+mod udp_sends;
 mod unix;
 mod unix_names;

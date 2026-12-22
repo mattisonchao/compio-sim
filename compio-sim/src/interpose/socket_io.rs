@@ -251,7 +251,15 @@ fn recv_on(
         flags
     };
     serve(call, fd, wait, |world, h, cx| {
-        SimWorld::recv_msg(world, cx, h, bufs, control, recv_flags(flags))
+        // A call that may not wait says so: on a datagram socket shut down
+        // for reading it finds nothing (`EAGAIN`) where a waiting one ends.
+        let dontwait = if wait == Wait::Never {
+            libc::MSG_DONTWAIT as u32
+        } else {
+            0
+        };
+        let flags = RecvFlags::from_bits_retain(recv_flags(flags).bits() | dontwait);
+        SimWorld::recv_msg(world, cx, h, bufs, control, flags)
     })
 }
 

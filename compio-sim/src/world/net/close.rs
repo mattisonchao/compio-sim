@@ -42,6 +42,10 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
             if matches!(how, Shutdown::Write | Shutdown::Both) {
                 dgram.write_shut = true;
             }
+            if matches!(how, Shutdown::Read | Shutdown::Both) {
+                dgram.read_shut = true;
+                dgram.readers.wake_all();
+            }
             return match socket.peer {
                 Some(_) => Ok(()),
                 None => Err(errno(libc::ENOTCONN)),
@@ -56,6 +60,7 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
             }
             if matches!(how, Shutdown::Read | Shutdown::Both) {
                 dgram.read_shut = true;
+                dgram.readers.wake_all();
             }
             return Ok(());
         }

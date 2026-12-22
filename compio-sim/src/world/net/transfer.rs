@@ -434,6 +434,13 @@ fn poll_recv(
             } else {
                 dgram.inbox.pop_front()
             }) else {
+                // Shut down for reading, a receive that would wait ends with
+                // 0 bytes, as on Linux; one that may not wait finds nothing.
+                if dgram.read_shut
+                    && !flags.contains(RecvFlags::from_bits_retain(libc::MSG_DONTWAIT as u32))
+                {
+                    return Poll::Ready(Ok(RecvMeta::new(0)));
+                }
                 dgram.readers.wait(cx);
                 return Poll::Pending;
             };

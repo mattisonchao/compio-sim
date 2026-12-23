@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use socket2::SockAddr;
@@ -402,5 +402,22 @@ impl Socket {
             ),
             _ => default_option(key),
         }
+    }
+}
+
+/// As on Linux, the unspecified address `named` means this host, over
+/// loopback; a socket on an IPv4 address of its own (`v4_local`) takes `::`
+/// as IPv4 loopback.
+pub(super) fn this_host(named: Addr, v4_local: bool) -> Addr {
+    match named {
+        Addr::Inet(a) if a.ip().is_unspecified() => {
+            let ip = match a {
+                SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                SocketAddr::V6(_) if v4_local => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            };
+            Addr::Inet(SocketAddr::new(ip, a.port()))
+        }
+        named => named,
     }
 }

@@ -12,13 +12,13 @@ use socket2::SockAddr;
 
 use super::arrive::{named_by, read_by_peer, stream_mut};
 use super::bind::{autobind, source_ip};
-use super::connect::this_host;
 use super::control::recv_control;
 use super::failure::unreported_reset;
 use super::flags::{check_recv, check_send};
 use super::log;
 use super::multicast::{self, is_many};
 use super::packet::transmit;
+use super::socket::this_host;
 use super::unix::unix_receiver;
 use super::waiters;
 use super::{Addr, Kind, Packet, Socket, SocketState};

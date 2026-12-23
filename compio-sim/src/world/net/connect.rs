@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::task::{Poll, Waker};
 
 use compio::driver::sim::{OpCx, OpId, SimHandle};
@@ -12,6 +12,7 @@ use socket2::SockAddr;
 use super::bind::{autobind, bind_to_route, dissolve, forget_route};
 use super::multicast::is_broadcast;
 use super::packet::transmit;
+use super::socket::this_host;
 use super::unix::{leave_peer, listener_for, unix_dgram_peer, unix_peer, unix_target};
 use super::waiters::{self, Waiters};
 use super::{Addr, Kind, Packet, Socket, SocketState};
@@ -481,22 +482,5 @@ pub(crate) fn connect_nonblocking(st: &mut State, h: SimHandle, addr: &SockAddr)
     match connect(st, &mut cx, h, addr) {
         Poll::Ready(result) => result,
         Poll::Pending => Err(errno(libc::EINPROGRESS)),
-    }
-}
-
-/// As on Linux, the unspecified address `named` means this host, over
-/// loopback; a socket on an IPv4 address of its own (`v4_local`) takes `::`
-/// as IPv4 loopback.
-pub(super) fn this_host(named: Addr, v4_local: bool) -> Addr {
-    match named {
-        Addr::Inet(a) if a.ip().is_unspecified() => {
-            let ip = match a {
-                SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
-                SocketAddr::V6(_) if v4_local => IpAddr::V4(Ipv4Addr::LOCALHOST),
-                SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
-            };
-            Addr::Inet(SocketAddr::new(ip, a.port()))
-        }
-        named => named,
     }
 }

@@ -492,3 +492,60 @@ fn a_reset_from_a_closed_socket_waits_behind_a_held_fin() {
         |m| net::release(m, Group::outside()),
     );
 }
+
+#[test]
+fn a_reply_broken_by_a_tcp_failure_resets_both_ends_before_its_repair() {
+    // A TCP failure breaks the server's reply: both ends are reset at once,
+    // and the client's later data reaches no closed socket to answer with a
+    // late RST (#268). Once the link is repaired, a new connection works.
+    sim(0)
+        .block_on(async move {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            process::spawn_on(m, "server", move || async move {
+                let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let BufResult(res, _) = conn.read_exact(vec![0u8; 5]).await;
+                res.unwrap();
+                let failure = net::TcpFailure::new()
+                    .rate(1.0)
+                    .repair(Duration::from_millis(200), Duration::from_millis(200));
+                net::set_tcp_failure_between(
+                    machine::current().unwrap(),
+                    Group::outside(),
+                    failure,
+                );
+                // Breaks: the reply is lost and both ends are reset.
+                let _ = conn.write_all(b"reply").await;
+                drop(conn);
+                net::set_tcp_failure_between(
+                    machine::current().unwrap(),
+                    Group::outside(),
+                    net::TcpFailure::new(),
+                );
+                let (mut conn, _) = listener.accept().await.unwrap();
+                conn.write_all(b"again").await.unwrap();
+            });
+            sleep(Duration::from_millis(1)).await;
+            let mut conn = TcpStream::connect("server:80").await.unwrap();
+            conn.write_all(b"hello").await.unwrap();
+            sleep(Duration::from_millis(50)).await;
+            let read = timeout(Duration::from_secs(1), conn.read_to_end(Vec::new()))
+                .await
+                .expect("the reset is reported at once");
+            let BufResult(res, buf) = read;
+            assert_eq!(
+                res.unwrap_err().kind(),
+                io::ErrorKind::ConnectionReset,
+                "the broken reply resets the client"
+            );
+            assert!(buf.is_empty(), "nothing of the reply arrived");
+            // After the repair time, the link carries a new connection.
+            sleep(Duration::from_millis(300)).await;
+            let mut again = TcpStream::connect("server:80").await.unwrap();
+            let BufResult(res, buf) = again.read_exact(vec![0u8; 5]).await;
+            res.unwrap();
+            assert_eq!(buf, b"again");
+        })
+        .unwrap();
+}

@@ -405,6 +405,11 @@ fn close_stream(
     if stream.closed_both_ways() && !unix {
         return Duration::ZERO;
     }
+    // So is one that was reset: Linux's socket is closed already and sends
+    // nothing, so the peer never reads a FIN after its own reset.
+    if stream.reset && !unix {
+        return Duration::ZERO;
+    }
     // Closing with unread data resets the connection, as Linux does.
     if force_reset || !stream.inbox.is_empty() {
         transmit_from(st, src, unix, stream.last_arrival, Packet::Rst { to: peer })

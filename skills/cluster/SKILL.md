@@ -40,6 +40,8 @@ while !sim.step(Duration::from_secs(1))? {
 
 A step runs everything due by its end and leaves the clock there. Stepping alone doesn't change the run: a seed stepped to its end has the same trace as `sim.run()`. Whatever the test changes between steps (a partition, a new task) is part of the run like any other event. A step reports a deadlock or the time limit as `run` does.
 
+Over simulated hours or days three things grow with the run: a hand-built `Sim` keeps its whole trace (the runner keeps only the newest events), each disk records every operation it ran (#273), and directory changes no fsync made durable stay pending, with the files they still show (#274).
+
 ## Processes
 
 ```rust

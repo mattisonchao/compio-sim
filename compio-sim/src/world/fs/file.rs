@@ -14,8 +14,8 @@ use crate::world::errno;
 
 impl Fs {
     pub(crate) fn make_socket_node(&mut self, path: &Path, now: Duration) -> io::Result<()> {
-        let path = self.resolve(&joined(Path::new("/"), path), false)?;
-        if self.lookup(&path).is_some() {
+        let (path, existing) = self.resolve_ino(&joined(Path::new("/"), path), false)?;
+        if existing.is_some() {
             return Err(errno(libc::EADDRINUSE));
         }
         self.check_parent(&path)?;
@@ -45,8 +45,8 @@ impl Fs {
         // With O_EXCL, Linux never follows a final symlink: the link itself
         // is there, dangling or not.
         let follow = !flags.contains(OFlags::NOFOLLOW) && !exclusive;
-        let resolved = self.resolve_path(base, path, follow)?;
-        let ino = match self.lookup(&resolved) {
+        let (resolved, found) = self.resolve_path_ino(base, path, follow)?;
+        let ino = match found {
             Some(ino) => {
                 if exclusive {
                     return Err(errno(libc::EEXIST));
@@ -120,7 +120,7 @@ impl Fs {
             inode.locks.retain(|(o, _)| *o != h);
             inode.wake_lock_waiters();
         }
-        if inode.opens == 0 {
+        if inode.opens == 0 && self.may_free(file.ino) {
             self.collect();
         }
     }

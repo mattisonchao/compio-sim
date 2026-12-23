@@ -76,6 +76,16 @@ impl Fs {
     /// Resolve symlinks in every component but the last, and in the last too
     /// when `follow`. Returns the path of the entry, which may not exist.
     pub(super) fn resolve(&self, path: &Path, follow: bool) -> io::Result<PathBuf> {
+        self.resolve_ino(path, follow).map(|(path, _)| path)
+    }
+
+    /// [`resolve`](Self::resolve), with the inode the entry names, if it
+    /// exists: found on the way, so the caller needs no second lookup.
+    pub(super) fn resolve_ino(
+        &self,
+        path: &Path,
+        follow: bool,
+    ) -> io::Result<(PathBuf, Option<u64>)> {
         let mut pending: Vec<PathBuf> = vec![path.to_path_buf()];
         let mut hops = 0;
         'restart: while let Some(path) = pending.pop() {
@@ -94,14 +104,15 @@ impl Fs {
                 if *c == Component::ParentDir {
                     cur.pop();
                     if last {
-                        return Ok(cur);
+                        let ino = self.lookup(&cur);
+                        return Ok((cur, ino));
                     }
                     continue;
                 }
                 cur.push(c);
                 let Some(ino) = self.entries.get(&cur) else {
                     if last {
-                        return Ok(cur);
+                        return Ok((cur, None));
                     }
                     return Err(errno(libc::ENOENT));
                 };
@@ -125,32 +136,34 @@ impl Fs {
                     _ => return Err(errno(libc::ENOTDIR)),
                 }
             }
-            return Ok(cur);
+            // The last component's inode, or `/`'s when there was none.
+            let ino = cur_ino.or_else(|| self.lookup(&cur));
+            return Ok((cur, ino));
         }
         unreachable!("resolve always returns from inside the loop")
     }
 
-    /// Resolve `path`, as a caller wrote it, from `base`; see
-    /// [`resolve`](Self::resolve). A last `.` names the directory before
-    /// it, its symlink followed: that must be a directory (`ENOTDIR`) that
-    /// exists (`ENOENT`), as on Linux. [`Path`] drops a last `.`, so it is
-    /// read from the bytes.
-    pub(super) fn resolve_path(
+    /// Resolve `path`, as a caller wrote it, from `base`, with the inode the
+    /// entry names if it exists; see [`resolve_ino`](Self::resolve_ino). A
+    /// last `.` names the directory before it, its symlink followed: that
+    /// must be a directory (`ENOTDIR`) that exists (`ENOENT`), as on Linux.
+    /// [`Path`] drops a last `.`, so it is read from the bytes.
+    pub(super) fn resolve_path_ino(
         &self,
         base: &Path,
         path: &CStr,
         follow: bool,
-    ) -> io::Result<PathBuf> {
+    ) -> io::Result<(PathBuf, Option<u64>)> {
         let dot = last_is_dot(path) == Some(Dot::Current);
-        let resolved = self.resolve(&joined(base, cpath(path)), follow || dot)?;
+        let (resolved, ino) = self.resolve_ino(&joined(base, cpath(path)), follow || dot)?;
         if dot {
-            match self.lookup(&resolved).map(|ino| self.inodes[&ino].kind) {
+            match ino.map(|ino| self.inodes[&ino].kind) {
                 Some(Kind::Dir) => {}
                 Some(_) => return Err(errno(libc::ENOTDIR)),
                 None => return Err(errno(libc::ENOENT)),
             }
         }
-        Ok(resolved)
+        Ok((resolved, ino))
     }
 
     pub(super) fn lookup(&self, path: &Path) -> Option<u64> {

@@ -52,8 +52,8 @@ impl Fs {
     }
 
     pub(crate) fn path_stat(&self, base: &Path, path: &CStr, follow: bool) -> io::Result<Stat> {
-        let path = self.resolve_path(base, path, follow)?;
-        let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
+        let (_, ino) = self.resolve_path_ino(base, path, follow)?;
+        let ino = ino.ok_or_else(|| errno(libc::ENOENT))?;
         Ok(self.stat_ino(ino))
     }
 
@@ -63,8 +63,8 @@ impl Fs {
         path: &CStr,
         mode: u32,
     ) -> io::Result<()> {
-        let path = self.resolve_path(base, path, true)?;
-        let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
+        let (_, ino) = self.resolve_path_ino(base, path, true)?;
+        let ino = ino.ok_or_else(|| errno(libc::ENOENT))?;
         self.set_mode(ino, mode);
         Ok(())
     }

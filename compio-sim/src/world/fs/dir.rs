@@ -20,8 +20,8 @@ impl Fs {
         mode: Mode,
         now: Duration,
     ) -> io::Result<()> {
-        let path = self.resolve_path(base, path, false)?;
-        if self.lookup(&path).is_some() {
+        let (path, existing) = self.resolve_path_ino(base, path, false)?;
+        if existing.is_some() {
             return Err(errno(libc::EEXIST));
         }
         self.check_parent(&path)?;
@@ -41,8 +41,8 @@ impl Fs {
     }
 
     pub(crate) fn read_dir(&self, base: &Path, path: &CStr) -> io::Result<Vec<SimDirEntry>> {
-        let path = self.resolve_path(base, path, true)?;
-        let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
+        let (path, ino) = self.resolve_path_ino(base, path, true)?;
+        let ino = ino.ok_or_else(|| errno(libc::ENOENT))?;
         if self.inodes[&ino].kind != Kind::Dir {
             return Err(errno(libc::ENOTDIR));
         }
@@ -67,14 +67,14 @@ impl Fs {
 
     pub(crate) fn unlink(&mut self, base: &Path, path: &CStr, is_dir: bool) -> io::Result<()> {
         let dot = last_is_dot(path);
-        let path = self.resolve_path(base, path, false)?;
+        let (path, ino) = self.resolve_path_ino(base, path, false)?;
         // As Linux: rmdir of `.` is invalid, and of `..` finds it not empty.
         match (is_dir, dot) {
             (true, Some(Dot::Current)) => return Err(errno(libc::EINVAL)),
             (true, Some(Dot::Parent)) => return Err(errno(libc::ENOTEMPTY)),
             _ => {}
         }
-        let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
+        let ino = ino.ok_or_else(|| errno(libc::ENOENT))?;
         // As Linux's may_delete: the directory's permission, then the kind.
         self.check_writable(&parent(&path))?;
         let kind = self.inodes[&ino].kind;
@@ -103,16 +103,16 @@ impl Fs {
         new: &CStr,
     ) -> io::Result<()> {
         let dots = last_is_dot(old).is_some() || last_is_dot(new).is_some();
-        let old = self.resolve_path(old_base, old, false)?;
-        let new = self.resolve_path(new_base, new, false)?;
+        let (old, old_ino) = self.resolve_path_ino(old_base, old, false)?;
+        let (new, new_ino) = self.resolve_path_ino(new_base, new, false)?;
         // As Linux: `.` or `..` can't be renamed, nor renamed over.
         if dots {
             return Err(errno(libc::EBUSY));
         }
-        let ino = self.lookup(&old).ok_or_else(|| errno(libc::ENOENT))?;
+        let ino = old_ino.ok_or_else(|| errno(libc::ENOENT))?;
         self.check_parent(&new)?;
         // Two names of one file: rename(2) does nothing and keeps both.
-        if old == new || self.lookup(&new) == Some(ino) {
+        if old == new || new_ino == Some(ino) {
             return Ok(());
         }
         let is_dir = self.inodes[&ino].kind == Kind::Dir;
@@ -128,7 +128,7 @@ impl Fs {
         self.check_writable(&parent(&old))?;
         self.check_writable(&parent(&new))?;
         let mut ordered = None;
-        if let Some(existing) = self.lookup(&new) {
+        if let Some(existing) = new_ino {
             let existing_kind = self.inodes[&existing].kind;
             match (is_dir, existing_kind == Kind::Dir) {
                 (true, true) if !self.children(&new).is_empty() => {
@@ -164,10 +164,10 @@ impl Fs {
         dst: &CStr,
     ) -> io::Result<()> {
         // As Linux, the source must exist before the destination is looked at.
-        let src = self.resolve_path(src_base, src, false)?;
-        let ino = self.lookup(&src).ok_or_else(|| errno(libc::ENOENT))?;
-        let dst = self.resolve_path(dst_base, dst, false)?;
-        if self.lookup(&dst).is_some() {
+        let (_, ino) = self.resolve_path_ino(src_base, src, false)?;
+        let ino = ino.ok_or_else(|| errno(libc::ENOENT))?;
+        let (dst, existing) = self.resolve_path_ino(dst_base, dst, false)?;
+        if existing.is_some() {
             return Err(errno(libc::EEXIST));
         }
         self.check_parent(&dst)?;
@@ -186,8 +186,8 @@ impl Fs {
         link: &CStr,
         now: Duration,
     ) -> io::Result<()> {
-        let link = self.resolve_path(base, link, false)?;
-        if self.lookup(&link).is_some() {
+        let (link, existing) = self.resolve_path_ino(base, link, false)?;
+        if existing.is_some() {
             return Err(errno(libc::EEXIST));
         }
         self.check_parent(&link)?;

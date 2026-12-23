@@ -436,3 +436,6 @@ fn starts<'a>(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

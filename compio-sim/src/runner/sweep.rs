@@ -28,7 +28,7 @@ impl Config {
         Fut: Future,
         Fut::Output: TestResult,
     {
-        self.run_test(name, &AsyncTest(body))
+        self.run_bounded(name, &AsyncTest(body))
     }
 
     /// Runs `test` under a fresh simulation for each seed, and returns what
@@ -43,10 +43,33 @@ impl Config {
     /// the sweep cannot be written to [`Config::report_dir`],
     /// or if there are no seeds to run.
     pub fn run_test<T: Test + Sync + ?Sized>(&self, name: &str, test: &T) -> Sweep {
+        self.run_with(name, test, false)
+    }
+
+    /// [`Config::run_test`], with the trace of each unchecked seed bounded
+    /// to its newest events, as `Trace::bounded` keeps them. A checked
+    /// seed keeps every event, as its two runs are compared event by event.
+    ///
+    /// Only for tests that never hold the `Sim`, so that no code can read a
+    /// trace that lost its older events: the async body of [`Config::run`]
+    /// and the workload spec of [`run_spec`](super::run_spec), which is what
+    /// `#[compio_sim::test]` expands to. Don't use it for
+    /// [`Config::run_test`]: [`Test`] is public, and its `run` gets the
+    /// `Sim`, so a test of the caller's own could read
+    /// [`Sim::trace`](crate::Sim::trace). The runner reads an unchecked
+    /// seed's events only for the report of a stuck workload, which shows
+    /// the last 20, fewer than a bounded trace holds.
+    pub(crate) fn run_bounded<T: Test + Sync + ?Sized>(&self, name: &str, test: &T) -> Sweep {
+        self.run_with(name, test, true)
+    }
+
+    /// Runs the seeds of `test`, its traces bounded if `bounded`.
+    fn run_with<T: Test + Sync + ?Sized>(&self, name: &str, test: &T, bounded: bool) -> Sweep {
         let mut report = coverage::Report::default();
         let test = WithDefaults {
             defaults: self.configure.as_deref(),
             test,
+            bounded,
         };
         assert!(
             self.seed_count() > 0,
@@ -158,6 +181,8 @@ impl Config {
 struct WithDefaults<'a, T: ?Sized> {
     defaults: Option<&'a (dyn Fn(&mut Builder) + Send + Sync)>,
     test: &'a T,
+    // Unchecked seeds keep only the newest events: see `Config::run_bounded`.
+    bounded: bool,
 }
 
 impl<T: Test + ?Sized> Test for WithDefaults<'_, T> {
@@ -166,6 +191,9 @@ impl<T: Test + ?Sized> Test for WithDefaults<'_, T> {
             defaults(builder);
         }
         self.test.configure(builder);
+        if self.bounded {
+            builder.bounded_trace();
+        }
     }
 
     fn run(&self, sim: &mut Sim) -> Result<(), Error> {

@@ -116,3 +116,75 @@ fn a_divergence_names_the_processes_it_is_about() {
         "stop core 1 of process 0 (\"server\" on \"db-1\")"
     );
 }
+
+#[test]
+fn a_bounded_trace_keeps_the_digest_and_the_newest_events() {
+    let events: Vec<Event> = (0..1000u64)
+        .map(|value| Event::Random {
+            stream: Stream::User,
+            value,
+        })
+        .collect();
+    let full = trace(&events);
+    let mut bounded = Trace::bounded();
+    for event in &events {
+        let origin = Origin {
+            actor: Actor::default(),
+            site: None,
+            spawned: None,
+        };
+        bounded.push_with(*event, origin);
+    }
+    assert_eq!(bounded.digest(), full.digest());
+    assert!(bounded.len() >= BOUNDED_EVENTS && bounded.len() < 2 * BOUNDED_EVENTS);
+    assert_eq!(
+        bounded.events(),
+        &full.events()[full.len() - bounded.len()..]
+    );
+    assert!(
+        bounded.origin(0).is_none(),
+        "a bounded trace keeps no origins"
+    );
+}
+
+/// The events a long simulation holds, bounded or not, and its digest.
+fn long_run(bounded: bool) -> (usize, u64) {
+    let mut builder = crate::Builder::new();
+    builder.seed(11);
+    if bounded {
+        builder.bounded_trace();
+    }
+    let mut sim = builder.build().expect("a simulation");
+    sim.block_on(async {
+        for _ in 0..20_000 {
+            let _ = crate::rand::below(10);
+            compio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .expect("the run ends");
+    let trace = sim.trace();
+    (trace.len(), trace.digest())
+}
+
+#[test]
+fn a_long_bounded_run_holds_a_bounded_number_of_events() {
+    let (full_len, full_digest) = long_run(false);
+    let (len, digest) = long_run(true);
+    assert!(full_len > 20_000, "the run makes many events: {full_len}");
+    assert!(len < 2 * BOUNDED_EVENTS, "it holds {len} events");
+    assert_eq!(digest, full_digest);
+}
+
+#[test]
+fn the_determinism_check_keeps_every_event_of_a_bounded_trace() {
+    let mut builder = crate::Builder::new();
+    builder.seed(3).bounded_trace().check_determinism(true);
+    let mut sim = builder.build().expect("a simulation");
+    sim.block_on(async {
+        for _ in 0..500 {
+            let _ = crate::rand::below(10);
+        }
+    })
+    .expect("the run ends");
+    assert!(sim.trace().len() >= 500);
+}

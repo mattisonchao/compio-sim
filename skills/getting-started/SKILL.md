@@ -86,9 +86,12 @@ When a seed fails, the test prints that seed and the command that replays it:
 ```text
 compio-sim: `gives_up_after_the_last_attempt` failed with seed 17
 replay with COMPIO_SIM_SEED=17 cargo test gives_up_after_the_last_attempt
+(built with --cfg compio_sim: keep the same RUSTFLAGS, or the replay runs no simulated test)
 ```
 
-A project with its own variable names reads them with `Config::from_env_with_prefix`, and the replay line names the same variables. To replay some other way, give `Config::replay_hint` the line to print:
+The last line appears in builds with `--cfg compio_sim`: the command alone would rebuild without the cfg, run no simulated test and pass. (A project that sets the cfg in `.cargo/config.toml` needs nothing more.)
+
+A project with its own variable names reads them with `Config::from_env_with_prefix`, and the replay line names the same variables. To replay some other way, give `Config::replay_hint` the line to print, which is printed alone, without the reminder:
 
 ```rust
 use compio_sim::runner::Config;

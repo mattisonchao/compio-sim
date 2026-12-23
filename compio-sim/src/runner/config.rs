@@ -378,14 +378,26 @@ impl Config {
         }
         let seed_var = env_name(&self.env_prefix, "SEED");
         match determinism {
-            Determinism::Unchecked => format!("replay with {seed_var}={seed} cargo test {name}"),
+            Determinism::Unchecked => {
+                format!("replay with {seed_var}={seed} cargo test {name}{CFG_NOTE}")
+            }
             Determinism::Failed => {
                 let check_var = env_name(&self.env_prefix, "CHECK_DETERMINISM");
-                format!("replay with {seed_var}={seed} {check_var}=1 cargo test {name}")
+                format!("replay with {seed_var}={seed} {check_var}=1 cargo test {name}{CFG_NOTE}")
             }
         }
     }
 }
+
+/// Follows the default replay line in a build with `--cfg compio_sim`: the
+/// command alone rebuilds without it (unless `build.rustflags` sets it),
+/// and then runs no simulated test and passes (#254). A line from
+/// [`Config::replay_hint`] is the project's own and gets none.
+pub(super) const CFG_NOTE: &str = if cfg!(compio_sim) {
+    "\n(built with --cfg compio_sim: keep the same RUSTFLAGS, or the replay runs no simulated test)"
+} else {
+    ""
+};
 
 /// Whether a failed seed's replay line should turn the determinism check on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

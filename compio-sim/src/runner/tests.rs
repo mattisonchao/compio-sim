@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use super::config::Determinism;
+use super::config::{CFG_NOTE, Determinism};
 use super::report::json_string;
 use super::*;
 
@@ -94,7 +94,9 @@ fn a_prefixed_seed_runs_alone_and_replays_with_the_prefix() {
     let (seeds, message) = failing_run(&config);
     assert_eq!(seeds, [7]);
     assert!(
-        message.ends_with("\nreplay with MYAPP_SIM_SEED=7 cargo test fails"),
+        message.ends_with(&format!(
+            "\nreplay with MYAPP_SIM_SEED=7 cargo test fails{CFG_NOTE}"
+        )),
         "unexpected message: {message}"
     );
 }
@@ -104,7 +106,9 @@ fn the_default_hint_names_compio_sim() {
     let (seeds, message) = failing_run(&Config::default().seeds(2..4).jobs(1));
     assert_eq!(seeds, [2]);
     assert!(
-        message.ends_with("\nreplay with COMPIO_SIM_SEED=2 cargo test fails"),
+        message.ends_with(&format!(
+            "\nreplay with COMPIO_SIM_SEED=2 cargo test fails{CFG_NOTE}"
+        )),
         "unexpected message: {message}"
     );
 }
@@ -122,6 +126,25 @@ fn a_custom_hint_replaces_the_line() {
         !message.contains("cargo test"),
         "unexpected message: {message}"
     );
+    assert!(
+        !message.contains("RUSTFLAGS"),
+        "unexpected message: {message}"
+    );
+}
+
+/// A build with `--cfg compio_sim` says to keep the cfg, since the printed
+/// command alone would rebuild without it and run no simulated test (#254).
+#[cfg(compio_sim)]
+#[test]
+fn the_replay_line_says_to_keep_the_cfg() {
+    let (_, message) = failing_run(&Config::default().seeds(2..3));
+    assert!(
+        message.ends_with(
+            "\nreplay with COMPIO_SIM_SEED=2 cargo test fails\n(built with --cfg compio_sim: keep the \
+             same RUSTFLAGS, or the replay runs no simulated test)"
+        ),
+        "unexpected message: {message}"
+    );
 }
 
 #[test]
@@ -129,7 +152,9 @@ fn the_determinism_hint_turns_the_check_on() {
     let config = Config::from_lookup("MYAPP_SIM", lookup(&[]));
     assert_eq!(
         config.replay_line(4, "t", Determinism::Failed),
-        "replay with MYAPP_SIM_SEED=4 MYAPP_SIM_CHECK_DETERMINISM=1 cargo test t"
+        format!(
+            "replay with MYAPP_SIM_SEED=4 MYAPP_SIM_CHECK_DETERMINISM=1 cargo test t{CFG_NOTE}"
+        )
     );
 }
 
@@ -382,7 +407,9 @@ fn run_once_prints_the_replay_hint_on_failure() {
         .expect("the runner panics with a String");
     assert!(
         message.contains("`stuck` failed with seed 4: ")
-            && message.ends_with("\nreplay with MYAPP_SIM_SEED=4 cargo test stuck"),
+            && message.ends_with(&format!(
+                "\nreplay with MYAPP_SIM_SEED=4 cargo test stuck{CFG_NOTE}"
+            )),
         "unexpected message: {message}"
     );
 }

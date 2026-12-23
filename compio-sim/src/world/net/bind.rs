@@ -223,8 +223,8 @@ pub(super) fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io:
     if matches!(dest, Some(Addr::Inet(_))) && kind == Kind::Stream {
         // Connections to other peers may hold the port too: the table
         // keeps the first.
-        st.net.connect_bound.insert(h, (host, local));
-        st.net.bound.entry((kind, host, addr.clone())).or_insert(h);
+        st.net.connect_bind(h, host, local);
+        st.net.bound.insert_if_absent((kind, host, addr.clone()), h);
         st.socket_mut(h)?.routed = true;
     } else {
         st.net.bound.insert((kind, host, addr.clone()), h);
@@ -443,23 +443,25 @@ fn connect_port(st: &mut State, host: Host, ip: IpAddr, dest: &SocketAddr) -> io
 /// `local`'s port.
 fn taken_for(st: &State, host: Host, local: SocketAddr, peer: &Addr) -> bool {
     let net = &st.net;
-    let bound = net.bound.iter().any(|((kind, other_host, addr), other)| {
-        let Addr::Inet(addr) = addr else {
-            return false;
-        };
-        *kind == Kind::Stream
-            && *other_host == host
-            && !net.connect_bound.contains_key(other)
-            && overlaps(local, false, *addr, net.dual_stack.contains(other))
-    });
-    bound
-        || net.connect_bound.iter().any(|(other, (other_host, addr))| {
+    // Each walk runs only when a socket holds the port, or the address.
+    let bound = net.bound.port_used(Kind::Stream, host, local.port())
+        && net.bound.iter().any(|((kind, other_host, addr), other)| {
+            let Addr::Inet(addr) = addr else { return false };
+            *kind == Kind::Stream
+                && *other_host == host
+                && !net.connect_bound.contains_key(other)
+                && overlaps(local, false, *addr, net.dual_stack.contains(other))
+        });
+    let connected = net.connect_addr_used(host, local)
+        && net.connect_bound.iter().any(|(other, (other_host, addr))| {
             *other_host == host
                 && *addr == local
                 && st
                     .socket(*other)
                     .is_ok_and(|s| s.peer.as_ref() == Some(peer))
-        })
+        });
+    bound
+        || connected
         || net.time_wait.iter().any(|t| {
             t.host == host
                 && t.until > st.now

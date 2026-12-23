@@ -395,9 +395,13 @@ pub(crate) enum Packet {
         // The Unix socket a path led to, found through its file: it, not the
         // socket bound to its name now, takes the packet.
         target: Option<SimHandle>,
+        // The client's machine, which the answer goes back to.
+        from_host: Host,
     },
     SynAck {
         client: SimHandle,
+        // The client's machine, even once its socket is gone.
+        client_host: Host,
         attempt: u64,
         result: io::Result<SimHandle>,
     },

@@ -543,3 +543,40 @@ fn a_reset_socket_sends_no_fin_when_it_closes() {
 fn a_reset_socket_sends_no_fin_when_its_process_dies() {
     reset_then_close(true);
 }
+
+/// A FIN still on its way when the connection is reset arrives at a socket
+/// Linux has closed already: it is dropped, and the read reports the reset.
+#[test]
+fn a_fin_in_flight_when_a_reset_hits_is_dropped() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            let read = Rc::new(Cell::new(None));
+            let r = read.clone();
+            process::spawn_on(m, "server", move || {
+                let r = r.clone();
+                async move {
+                    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                    let (mut conn, _) = listener.accept().await.unwrap();
+                    sleep(Duration::from_secs(2)).await;
+                    let BufResult(res, _) = conn.read(Vec::with_capacity(8)).await;
+                    r.set(Some(res.map_err(|e| e.kind())));
+                }
+            });
+            sleep(Duration::from_millis(1)).await;
+            let mut conn = TcpStream::connect("server:80").await.unwrap();
+            net::add_latency(m, Group::outside(), Duration::from_millis(500));
+            conn.shutdown().await.unwrap();
+            // The FIN is on its way for 500 ms; the reset hits now.
+            sleep(Duration::from_millis(10)).await;
+            net::reset(m, Group::outside());
+            sleep(Duration::from_secs(3)).await;
+            assert_eq!(
+                read.get(),
+                Some(Err(io::ErrorKind::ConnectionReset)),
+                "the reset, not the FIN behind it"
+            );
+        })
+        .unwrap();
+}

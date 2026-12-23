@@ -23,7 +23,7 @@ impl Fs {
             Kind::Symlink => inode.target.as_os_str().len() as u64,
             Kind::Socket => 0,
         };
-        let nlink = self.entries.values().filter(|i| **i == ino).count();
+        let nlink = self.entries.links(ino);
         let mut stat = zeroed_stat();
         stat.st_dev = 1;
         stat.st_ino = ino as _;

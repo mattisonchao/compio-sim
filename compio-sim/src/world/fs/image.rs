@@ -160,7 +160,7 @@ impl Fs {
             .reachable(&self.entries)
             .map(|(path, ino)| (path.clone(), *ino))
             .collect();
-        self.entries = reachable;
+        self.entries = reachable.into();
         let named: BTreeSet<u64> = self.entries.values().copied().collect();
         self.inodes.retain(|ino, _| named.contains(ino));
         self.durable = tree_of(&self.entries);

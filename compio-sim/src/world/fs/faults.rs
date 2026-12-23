@@ -38,7 +38,7 @@ impl Fs {
             change.op.apply(&mut self.durable);
         }
         // A name whose directory did not reach the disk is lost with it.
-        self.entries = self.durable_paths();
+        self.entries = self.durable_paths().into();
         self.durable = tree_of(&self.entries);
         self.collect();
     }

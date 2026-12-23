@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
+use super::names::Names;
 use super::path::parent;
 use super::{Fs, Kind};
 
@@ -80,7 +81,7 @@ impl DirOp {
 }
 
 /// Apply a directory change to the live namespace.
-fn apply_live(entries: &mut BTreeMap<PathBuf, u64>, op: &ChangeOp) {
+fn apply_live(entries: &mut Names, op: &ChangeOp) {
     match op {
         ChangeOp::Add { path, ino } => {
             entries.insert(path.clone(), *ino);
@@ -239,7 +240,7 @@ impl Fs {
     /// Whether a live name, durable entry or pending change refers to `ino`,
     /// as [`collect`](Self::collect) counts it.
     fn referenced(&self, ino: u64) -> bool {
-        self.entries.values().any(|&i| i == ino)
+        self.entries.links(ino) > 0
             || self
                 .durable
                 .values()

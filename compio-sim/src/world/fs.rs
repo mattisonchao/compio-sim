@@ -35,6 +35,7 @@ mod faults;
 mod file;
 mod image;
 mod meta;
+mod names;
 mod namespace;
 mod path;
 
@@ -264,7 +265,7 @@ impl OpenFile {
 /// The file system of one disk.
 pub(crate) struct Fs {
     /// The live namespace.
-    entries: BTreeMap<PathBuf, u64>,
+    entries: names::Names,
     /// The durable namespace.
     durable: Tree,
     pending: Vec<Change>,
@@ -277,7 +278,7 @@ pub(crate) struct Fs {
 impl Fs {
     pub(crate) fn new() -> Self {
         let mut fs = Self {
-            entries: BTreeMap::new(),
+            entries: names::Names::default(),
             durable: Tree::new(),
             pending: Vec::new(),
             inodes: BTreeMap::new(),

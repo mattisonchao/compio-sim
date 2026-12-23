@@ -8,7 +8,7 @@ use std::time::Duration;
 use socket2::SockAddr;
 
 use super::arrive::named_by;
-use super::options::{default_option, is_switch, normalized, refused};
+use super::options::{default_option, is_switch, normalized, peer_cred, refused};
 use super::{Addr, Dgram, Kind, Received, Socket, SocketState};
 use crate::world::tcp_info::{self, TcpState};
 use crate::world::{Host, cmsg, errno};
@@ -161,6 +161,7 @@ impl Socket {
                 Kind::Dgram => libc::SOCK_DGRAM,
             }),
             (libc::SOL_SOCKET, libc::SO_PROTOCOL) => int(self.protocol),
+            (libc::SOL_SOCKET, libc::SO_PEERCRED) => peer_cred(self),
             // Linux reads a device name only into room for the longest.
             key @ (libc::SOL_SOCKET, libc::SO_BINDTODEVICE)
                 if buf.len() < libc::IFNAMSIZ

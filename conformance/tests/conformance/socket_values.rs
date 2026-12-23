@@ -94,4 +94,42 @@ conformance! {
         assert_eq!(get(&s, sol, libc::SO_BINDTODEVICE, 16).unwrap(), b"lo\0");
         assert_eq!(get(&s, sol, libc::SO_BINDTODEVICE, 15), Err(libc::EINVAL));
     }
+
+    /// Pins: SO_PEERCRED of a Unix stream socket that listens or is
+    /// connected names the process that made its peer (here this one: its
+    /// pid, uid and gid), and still does after the peer closes; any other
+    /// socket (TCP, an unconnected Unix stream, a Unix datagram) names
+    /// nobody: pid 0, ids -1. A short buffer takes the start of it.
+    async fn so_peercred_names_a_unix_streams_peer() {
+        let dir = compio_sim_conformance::Scratch::new();
+        let path = dir.join("s");
+        let ucred = |s: &Socket| get(s, libc::SOL_SOCKET, libc::SO_PEERCRED, 12).unwrap();
+        // SAFETY: these calls take nothing and only read the process's ids.
+        let mine = unsafe { [libc::getpid().cast_unsigned(), libc::getuid(), libc::getgid()] };
+        let mine: Vec<u8> = mine.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let nobody: Vec<u8> = [0u32, u32::MAX, u32::MAX].iter().flat_map(|v| v.to_ne_bytes()).collect();
+
+        let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        listener.bind(&socket2::SockAddr::unix(&path).unwrap()).unwrap();
+        listener.listen(4).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        client.set_nonblocking(true).unwrap();
+        client.connect(&socket2::SockAddr::unix(&path).unwrap()).unwrap();
+        compio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let (server, _) = listener.accept().unwrap();
+        for s in [&listener, &client, &server] {
+            assert_eq!(ucred(s), mine);
+        }
+        assert_eq!(get(&client, libc::SOL_SOCKET, libc::SO_PEERCRED, 8).unwrap(), mine[..8]);
+        drop(server);
+        assert_eq!(ucred(&client), mine);
+
+        let tcp = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        let unconnected = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        let datagram = Socket::new(Domain::UNIX, Type::DGRAM, None).unwrap();
+        for s in [&tcp, &unconnected, &datagram] {
+            assert_eq!(ucred(s), nobody);
+        }
+    }
 }

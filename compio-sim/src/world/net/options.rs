@@ -9,6 +9,7 @@ use compio::driver::sim::SimHandle;
 use super::arrive::{arrive, stream_mut, wake_writer};
 use super::bind::release_port;
 use super::{Kind, Packet, Socket, SocketState, Stream};
+use crate::world::fs::{GID, UID};
 use crate::world::{Event, State, bpf, errno};
 
 /// Attaches a classic BPF program to the `SO_REUSEPORT` group of socket `h`
@@ -469,4 +470,23 @@ fn timeout(value: &[u8]) -> io::Result<Vec<u8>> {
     } else {
         tv.to_vec()
     })
+}
+
+/// `SO_PEERCRED`'s `struct ucred` for `socket`, as Linux gives it: a Unix
+/// stream socket that listens or is (or was) connected names the process
+/// that made its peer, here the test process, whose pid every simulated
+/// process shares, running as the simulated user; any other socket names
+/// nobody (pid 0, ids -1).
+pub(super) fn peer_cred(socket: &Socket) -> Vec<u8> {
+    let named = socket.is_unix()
+        && matches!(
+            socket.state,
+            SocketState::Listening { .. } | SocketState::Stream(_)
+        );
+    let (pid, uid, gid) = if named {
+        (std::process::id(), UID, GID)
+    } else {
+        (0, u32::MAX, u32::MAX)
+    };
+    [pid.to_ne_bytes(), uid.to_ne_bytes(), gid.to_ne_bytes()].concat()
 }

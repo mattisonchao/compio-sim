@@ -362,14 +362,20 @@ fn fadvise_is_traced_and_changes_nothing() {
 
 #[test]
 #[allow(unsafe_code)]
-fn fadvise_on_a_socket_is_espipe() {
+fn fadvise_on_a_socket_does_nothing() {
     use std::os::fd::AsRawFd;
 
     run(10, async |_| {
         let socket = compio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        // As on Linux (6.18): the advice is taken, and checked, but does
+        // nothing; the socket isn't a file on the disk.
+        let fd = socket.as_raw_fd();
         // SAFETY: the fd is the socket's.
-        let res = unsafe { libc::posix_fadvise(socket.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM) };
-        assert_eq!(res, libc::ESPIPE);
+        let res = unsafe { libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_RANDOM) };
+        assert_eq!(res, 0);
+        // SAFETY: as above.
+        let res = unsafe { libc::posix_fadvise(fd, 0, 0, 99) };
+        assert_eq!(res, libc::EINVAL);
     });
 }
 

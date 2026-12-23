@@ -10,8 +10,9 @@ use compio::driver::sim::{OpCx, OpId, SimHandle, SimWorld};
 use socket2::SockAddr;
 
 use super::disk::DiskOp;
+use super::fs::OpenFile;
 use super::state::OpDesc;
-use super::{Config, Event, State, errno, net};
+use super::{Config, Event, Object, State, errno, net};
 use crate::context::Shared;
 
 mod driver;
@@ -163,7 +164,9 @@ impl World {
     pub(crate) fn advise(&self, h: SimHandle, offset: i64, len: i64, advice: i32) -> i32 {
         self.with_state(|st| {
             let file = match st.file(h) {
-                Ok(file) => file.clone(),
+                Ok(file) => Some(file.clone()),
+                // Linux takes the advice on a socket too, and does nothing.
+                Err(_) if st.socket(h).is_ok() => None,
                 Err(e) => return e.raw_os_error().unwrap_or(libc::EBADF),
             };
             let known = [
@@ -177,6 +180,9 @@ impl World {
             if len < 0 || !known.contains(&advice) {
                 return libc::EINVAL;
             }
+            let Some(file) = file else {
+                return 0;
+            };
             let mut desc = OpDesc::new(DiskOp::Advise, file.path().to_path_buf())
                 .range(offset as u64, len as usize);
             desc.advice = Some(advice);
@@ -184,6 +190,32 @@ impl World {
                 Ok(()) => 0,
                 Err(e) => e.raw_os_error().unwrap_or(libc::EIO),
             }
+        })
+    }
+
+    /// What `fcntl(F_GETFL)` reports for `h`, whose placeholder fd has status
+    /// flags `placeholder`: a socket is read-write, with the blocking mode
+    /// its placeholder carries; a file as it was opened. `None` for a handle
+    /// that is neither.
+    pub(crate) fn status_flags(&self, h: SimHandle, placeholder: i32) -> Option<i32> {
+        self.with_state(|st| {
+            if st.socket(h).is_ok() {
+                return Some((placeholder & !libc::O_ACCMODE) | libc::O_RDWR);
+            }
+            st.file(h).ok().map(OpenFile::status_flags)
+        })
+    }
+
+    /// `fcntl(F_SETFL, flags)` on `h`: for a file, the status flags change on
+    /// the open file itself, which every fd of it shares and later ops see.
+    /// `None` for a handle that isn't a file, whose placeholder carries them.
+    pub(crate) fn set_status_flags(&self, h: SimHandle, flags: i32) -> Option<i32> {
+        self.with_state(|st| match st.objects.find_mut(&h) {
+            Some(Object::File(file)) => {
+                file.set_status_flags(flags);
+                Some(0)
+            }
+            _ => None,
         })
     }
 

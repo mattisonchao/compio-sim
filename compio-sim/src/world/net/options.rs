@@ -181,10 +181,14 @@ impl Socket {
         ))
     }
 
-    /// The keep-alive settings of a connection that may still probe its peer.
+    /// The keep-alive settings of a connection that may still probe its peer:
+    /// connected, not reset, and not closed both ways. As Linux's
+    /// `tcp_keepalive_timer`, it probes in CLOSE_WAIT too, after the peer's FIN.
     fn probing(&self) -> Option<(Duration, Duration, u32)> {
         match &self.state {
-            SocketState::Stream(s) if s.peer.is_some() && !s.reset && !s.eof => self.keepalive(),
+            SocketState::Stream(s) if s.peer.is_some() && !s.reset && !s.closed_both_ways() => {
+                self.keepalive()
+            }
             _ => None,
         }
     }

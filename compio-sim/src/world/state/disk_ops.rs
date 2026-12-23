@@ -111,8 +111,19 @@ impl State {
         }
         // An op in flight was cut by the power loss, or targets a disk that
         // is gone: it fails, and never runs on the restarted disk.
+        self.lose_in_flight();
         let disk = self.disk_mut();
         disk.crashed = false;
+        if let Some(image) = image {
+            disk.fs.boot(image);
+        }
+    }
+
+    /// The power of the disk was cut: every op in flight on it fails with
+    /// `EIO`, traced so, when next polled, and a write of them that is
+    /// cancelled never lands.
+    pub(in crate::world) fn lose_in_flight(&mut self) {
+        let disk = self.disk_mut();
         let mut lost: Vec<usize> = Vec::new();
         for gate in disk.gates.values_mut().filter(|g| !g.lost) {
             gate.lost = true;
@@ -120,9 +131,6 @@ impl State {
         }
         for entry in lost {
             disk.finish(entry, Err(libc::EIO));
-        }
-        if let Some(image) = image {
-            disk.fs.boot(image);
         }
     }
 

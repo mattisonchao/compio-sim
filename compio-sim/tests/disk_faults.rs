@@ -405,3 +405,41 @@ fn a_crash_after_a_failed_op_still_loses_power() {
         assert_eq!(disk.snapshot().read("/data/f"), Some(&b"old"[..]));
     });
 }
+
+/// A write still in flight when its machine powers off never lands: the
+/// power is cut before the process's ops are cancelled, so after the
+/// reboot the file holds only what was durable.
+#[test]
+fn a_write_in_flight_when_its_machine_powers_off_never_lands() {
+    use compio_sim::fs::{DiskOp, OpFilter};
+    use compio_sim::{machine, process};
+
+    let mut sim = Builder::new().seed(0).build().unwrap();
+    sim.block_on(async {
+        let m = machine::add("m", machine::add_datacenter());
+        let disk = Disk::from_machine(m);
+        disk.create_dir_all("/data").unwrap();
+        process::spawn_on(m, "writer", || async {
+            let mut file = durable_file(Disk::current()).await;
+            file.write_all_at(b"new".to_vec(), 0).await.unwrap();
+        });
+        let writes = OpFilter::any().under("/data/f").kinds([DiskOp::Write]);
+        // The second write, "new", lands although cancelled.
+        disk.land_cancelled_at(2, writes);
+        let in_flight = || {
+            disk.trace("/data/f")
+                .iter()
+                .filter(|e| e.kind == DiskOp::Write)
+                .nth(1)
+                .is_some_and(|e| e.result.is_none())
+        };
+        while !in_flight() {
+            compio::time::sleep(Duration::from_micros(1)).await;
+        }
+        machine::kill(m);
+        compio::time::sleep(Duration::from_millis(100)).await;
+        machine::reboot(m);
+        assert_eq!(disk.image().read("/data/f"), Some(&b"old"[..]));
+    })
+    .unwrap();
+}

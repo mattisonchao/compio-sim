@@ -230,6 +230,9 @@ impl State {
         }
         let caller = std::mem::replace(&mut self.host, host);
         self.power_loss();
+        // Before the processes' ops are cancelled: what was in flight was
+        // cut, and a write of it does not land after the power is gone.
+        self.lose_in_flight();
         self.host = caller;
     }
 

@@ -75,7 +75,12 @@ impl Net {
     }
 
     pub(crate) fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-        let host = host.to_ascii_lowercase();
+        // As getaddrinfo, a name ending in a dot is the same absolute name.
+        let host = host
+            .strip_suffix('.')
+            .filter(|h| !h.is_empty())
+            .unwrap_or(host)
+            .to_ascii_lowercase();
         if host == "localhost" && !self.hosts.contains_key(&host) {
             return Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))]);
         }

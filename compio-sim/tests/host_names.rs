@@ -62,3 +62,25 @@ fn each_machine_has_its_own_host_name() {
         })
         .unwrap();
 }
+
+#[test]
+fn a_machine_name_ending_in_a_dot_is_the_same_name() {
+    Builder::new()
+        .seed(0)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let m = machine::add("srv", machine::add_datacenter());
+            process::spawn_on(m, "server", || async {
+                let l = compio::net::TcpListener::bind("0.0.0.0:80").await.unwrap();
+                loop {
+                    let _ = l.accept().await;
+                }
+            });
+            compio::time::sleep(Duration::from_millis(2)).await;
+            for name in ["srv:80", "srv.:80", "SRV.:80"] {
+                compio::net::TcpStream::connect(name).await.unwrap();
+            }
+        })
+        .unwrap();
+}

@@ -104,4 +104,21 @@ conformance! {
         let _b = waiter.await.unwrap();
         assert!(!a.try_lock_shared().await.unwrap());
     }
+
+    /// Pins: a lock belongs to the file, not its name: an exclusive lock taken on a file opened read-only (or on a directory) holds; after the file is renamed or unlinked, another open of it still conflicts; a new file created at the old path is another file, free to lock, so deleting and re-creating a lock file lets two holders in.
+    async fn a_lock_follows_the_file_not_its_name() {
+        let dir = Scratch::new();
+        let p = dir.join("lock");
+        compio::fs::write(&p, b"x".to_vec()).await.0.unwrap();
+        let held = File::open(&p).await.unwrap();
+        assert!(held.try_lock().await.unwrap());
+        assert!(File::open(dir.join(".")).await.unwrap().try_lock().await.unwrap());
+        compio::fs::rename(&p, dir.join("moved")).await.unwrap();
+        let other = File::open(dir.join("moved")).await.unwrap();
+        assert!(!other.try_lock().await.unwrap());
+        compio::fs::write(&p, b"y".to_vec()).await.0.unwrap();
+        assert!(File::open(&p).await.unwrap().try_lock().await.unwrap());
+        compio::fs::remove_file(dir.join("moved")).await.unwrap();
+        assert!(!other.try_lock().await.unwrap());
+    }
 }

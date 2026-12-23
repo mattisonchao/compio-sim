@@ -37,4 +37,13 @@ conformance! {
         let (_server, from) = listener.accept().await.unwrap();
         assert_eq!(from, client.local_addr().unwrap());
     }
+
+    /// Pins: a name is looked up whatever its case, and a name ending in a dot is the same absolute name: "localhost." and "LOCALHOST" reach a listener on 127.0.0.1 as "localhost" does.
+    async fn a_trailing_dot_and_case_name_the_same_host() {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        for name in ["localhost", "localhost.", "LOCALHOST"] {
+            TcpStream::connect(format!("{name}:{port}")).await.unwrap();
+        }
+    }
 }

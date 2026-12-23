@@ -648,3 +648,46 @@ fn a_reply_broken_by_a_tcp_failure_resets_both_ends_before_its_repair() {
         })
         .unwrap();
 }
+
+/// A FIN that a hold keeps while a TCP failure resets the connection is
+/// dropped when the release delivers it, as one in flight is (#272): the
+/// read reports the reset, not the end of the stream.
+#[test]
+fn a_fin_held_while_a_tcp_failure_resets_is_dropped_at_the_release() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            process::spawn_on(m, "server", || async {
+                let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                let (conn, _) = listener.accept().await.unwrap();
+                compio::time::sleep(Duration::from_millis(100)).await;
+                // Closes during the hold: its FIN is kept.
+                drop(conn);
+                std::future::pending::<()>().await;
+            });
+            sleep(Duration::from_millis(1)).await;
+            let mut conn = TcpStream::connect("server:80").await.unwrap();
+            net::hold_oneway(m, Group::outside());
+            sleep(Duration::from_millis(200)).await;
+            assert_eq!(
+                net::in_flight(m, Group::outside()).len(),
+                1,
+                "the FIN is held"
+            );
+            // The client's data breaks the connection both ways.
+            let failing = net::TcpFailure::new().rate(1.0);
+            net::set_tcp_failure_between(Group::outside(), m, failing);
+            conn.write_all(b"lost").await.unwrap();
+            net::set_tcp_failure_between(Group::outside(), m, net::TcpFailure::new());
+            net::release(m, Group::outside());
+            sleep(Duration::from_millis(100)).await;
+            let BufResult(res, _) = conn.read_to_end(Vec::new()).await;
+            assert_eq!(
+                res.map_err(|e| e.kind()),
+                Err(io::ErrorKind::ConnectionReset),
+                "the reset, not the held FIN"
+            );
+        })
+        .unwrap();
+}

@@ -10,7 +10,9 @@
     reason = "the tests that call `closefrom` take turns through a static lock"
 )]
 
+use std::cell::Cell;
 use std::os::fd::AsRawFd;
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -18,7 +20,7 @@ use compio::BufResult;
 use compio::io::AsyncRead;
 use compio::net::{TcpListener, TcpStream};
 use compio::time::{sleep, timeout};
-use compio_sim::{Builder, on_fresh_thread};
+use compio_sim::{Builder, machine, on_fresh_thread, process};
 use libc::{c_int, c_uint};
 
 unsafe extern "C" {
@@ -265,4 +267,61 @@ fn errno_is_as_the_real_call_leaves_it() {
         let errno = errno_after(|| assert_eq!(libc::syscall(libc::SYS_close_range, 5, 3, 0), -1));
         assert_eq!(errno, libc::EINVAL);
     }
+}
+
+/// Whether a client on another machine reads the end of the stream within
+/// a second of virtual time after core 0 of the server's process closes by
+/// `how` the fd of a connection core 1 accepted: fds belong to the process,
+/// so the close is seen by the runtime that owns the socket, though that
+/// runtime has nothing else to do and the run skips idle runtimes.
+fn another_cores_close_seen(how: &'static str) -> bool {
+    let _high = high_fds();
+    on_fresh_thread(|| {
+        let mut sim = Builder::new().seed(11).build().unwrap();
+        sim.block_on(async move {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            let accepted: Rc<Cell<c_int>> = Rc::new(Cell::new(-1));
+            let fd = accepted.clone();
+            process::Builder::new("server")
+                .machine(m)
+                .cores(2)
+                .spawn(move || {
+                    let fd = fd.clone();
+                    async move {
+                        let owner = fd.clone();
+                        process::spawn_on_core(1, async move {
+                            let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                            let (conn, _) = listener.accept().await.unwrap();
+                            owner.set(conn.as_raw_fd());
+                            // The stream must not close the fd again.
+                            std::mem::forget(conn);
+                            std::future::pending::<()>().await;
+                        })
+                        .detach();
+                        while fd.get() < 0 {
+                            sleep(Duration::from_millis(1)).await;
+                        }
+                        close_by(how, fd.get());
+                    }
+                });
+            sleep(Duration::from_millis(1)).await;
+            let mut client = TcpStream::connect("server:80").await.unwrap();
+            matches!(
+                timeout(Duration::from_secs(1), client.read(vec![0u8; 8])).await,
+                Ok(BufResult(Ok(0), _))
+            )
+        })
+        .unwrap()
+    })
+}
+
+#[test]
+fn a_close_on_one_core_reaches_the_idle_core_that_owns_the_socket() {
+    // `closefrom` would close the other runtimes' fds too.
+    let missed: Vec<&str> = PATHS
+        .into_iter()
+        .filter(|how| *how != "closefrom" && !another_cores_close_seen(how))
+        .collect();
+    assert!(missed.is_empty(), "the peer missed closes by {missed:?}");
 }

@@ -115,4 +115,28 @@ conformance! {
         assert_eq!(res.unwrap(), 4);
         assert_eq!(buf, b"resp");
     }
+
+    /// Pins: SO_LINGER with a zero timeout does not make a Unix stream's close abortive, as it does TCP's: its peer reads the end. The peer reads ECONNRESET, then the end, only when the closed side left data unread, as without the option.
+    async fn linger_zero_does_not_reset_a_unix_peer() {
+        for unread in [false, true] {
+            let dir = Scratch::new();
+            let (client, mut server) = pair(&dir).await;
+            if unread {
+                server.write_all(b"unread".to_vec()).await.0.unwrap();
+            }
+            socket2::SockRef::from(&client)
+                .set_linger(Some(std::time::Duration::ZERO))
+                .unwrap();
+            drop(client);
+            compio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let compio::BufResult(first, _) = server.read(Vec::with_capacity(8)).await;
+            if unread {
+                assert_eq!(first.unwrap_err().kind(), ErrorKind::ConnectionReset);
+                let compio::BufResult(then, _) = server.read(Vec::with_capacity(8)).await;
+                assert_eq!(then.unwrap(), 0);
+            } else {
+                assert_eq!(first.unwrap(), 0, "unread {unread}");
+            }
+        }
+    }
 }

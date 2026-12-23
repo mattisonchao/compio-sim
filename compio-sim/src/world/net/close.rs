@@ -249,8 +249,10 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
     clear_connect_timeout(st, h);
     clear_keepalive(st, h);
     let unix = socket.is_unix();
-    // `SO_LINGER` with a zero timeout aborts: a RST, and no TIME_WAIT.
-    let abort = socket.lingers_zero();
+    // `SO_LINGER` with a zero timeout aborts a TCP connection: a RST, and no
+    // TIME_WAIT. Linux ignores it on a Unix socket, which resets its peer only
+    // for data it leaves unread.
+    let abort = socket.lingers_zero() && !unix;
     let mut socket = socket;
     release_local(st, h, &mut socket);
     st.net.programs.remove(&h);

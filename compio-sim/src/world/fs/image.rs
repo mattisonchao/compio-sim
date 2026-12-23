@@ -120,6 +120,7 @@ impl Fs {
         self.durable.clear();
         self.pending.clear();
         self.inodes.clear();
+        self.free_inos.clear();
         for (path, entry) in &image.entries {
             let (kind, mode) = match entry {
                 ImageEntry::File { mode, .. } => (Kind::File, *mode),

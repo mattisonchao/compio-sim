@@ -15,7 +15,7 @@
 //! that keeps the rename keeps those changes whole, as ext4 does in its
 //! default `data=ordered` mode with `auto_da_alloc`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::task::Waker;
@@ -287,6 +287,9 @@ pub(crate) struct Fs {
     pending: Vec<Change>,
     inodes: BTreeMap<u64, Inode>,
     next_ino: u64,
+    // Numbers of freed inodes, handed out again lowest first, as ext4's
+    // bitmap search reuses them, before any fresh number.
+    free_inos: BTreeSet<u64>,
     sector: usize,
     rename_ordering: RenameOrdering,
     // The time of the op being run, for the times it leaves on inodes.
@@ -302,6 +305,7 @@ impl Fs {
             pending: Vec::new(),
             inodes: BTreeMap::new(),
             next_ino: 1,
+            free_inos: BTreeSet::new(),
             sector: 512,
             rename_ordering: RenameOrdering::Strict,
             now,
@@ -336,10 +340,12 @@ impl Fs {
     }
 
     fn new_inode(&mut self, kind: Kind, mode: u32, now: Duration) -> u64 {
-        self.next_ino += 1;
-        self.inodes
-            .insert(self.next_ino, Inode::new(kind, mode, now));
-        self.next_ino
+        let ino = self.free_inos.pop_first().unwrap_or_else(|| {
+            self.next_ino += 1;
+            self.next_ino
+        });
+        self.inodes.insert(ino, Inode::new(kind, mode, now));
+        ino
     }
 
     /// Create a directory and its missing parents, durable at once. For test

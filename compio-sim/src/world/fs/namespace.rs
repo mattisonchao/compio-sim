@@ -228,8 +228,14 @@ impl Fs {
                 }
             }
             let before = self.inodes.len();
-            self.inodes
-                .retain(|ino, inode| inode.opens > 0 || used.contains(ino));
+            let free = &mut self.free_inos;
+            self.inodes.retain(|ino, inode| {
+                let keep = inode.opens > 0 || used.contains(ino);
+                if !keep {
+                    free.insert(*ino);
+                }
+                keep
+            });
             let inodes = &self.inodes;
             self.durable.retain(|dir, _| inodes.contains_key(dir));
             // A freed directory may have held the last entry of another.

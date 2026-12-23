@@ -8,7 +8,7 @@ use compio::driver::sim::SimHandle;
 
 use super::arrive::{arrive, stream_mut, wake_writer};
 use super::bind::release_port;
-use super::{Packet, Socket, SocketState, Stream};
+use super::{Kind, Packet, Socket, SocketState, Stream};
 use crate::world::{Event, State, bpf, errno};
 
 /// Attaches a classic BPF program to the `SO_REUSEPORT` group of socket `h`
@@ -70,7 +70,9 @@ pub(crate) fn set_option(
         }
         _ => {}
     }
-    st.socket_mut(h)?.setsockopt(level, name, value)?;
+    refuse_on_tcp(st.socket(h)?, level, name)?;
+    let value = without_ecn(st.socket(h)?, level, name, value);
+    st.socket_mut(h)?.setsockopt(level, name, &value)?;
     if matches!(
         (level, name),
         (libc::SOL_SOCKET, libc::SO_KEEPALIVE)
@@ -84,15 +86,73 @@ pub(crate) fn set_option(
     Ok(())
 }
 
-impl Socket {
-    /// Whether this socket has the option level `level`: an IPv4 socket has
-    /// no IPv6 level, and Linux fails its options with `code` (`ENOPROTOOPT`
-    /// to set them, `EOPNOTSUPP` to get them).
-    pub(super) fn check_level(&self, level: i32, code: i32) -> io::Result<()> {
-        if level == libc::IPPROTO_IPV6 && self.family == libc::AF_INET {
-            return Err(errno(code));
+/// The multicast options a TCP socket refuses, as Linux does: the IPv4
+/// multicast TTL and interface with `EINVAL`, the IPv6 hop limit and
+/// interface with `ENOPROTOOPT`. A level the socket lacks fails first.
+fn refuse_on_tcp(socket: &Socket, level: i32, name: i32) -> io::Result<()> {
+    socket.check_level(level, false)?;
+    if socket.kind != Kind::Stream || socket.is_unix() {
+        return Ok(());
+    }
+    match (level, name) {
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL | libc::IP_MULTICAST_IF) => {
+            Err(errno(libc::EINVAL))
         }
-        Ok(())
+        (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS | libc::IPV6_MULTICAST_IF) => {
+            Err(errno(libc::ENOPROTOOPT))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The value a TCP socket keeps of an `IP_TOS` or `IPV6_TCLASS` of `value`:
+/// as on Linux, without the two ECN bits, which TCP itself sets. Any other
+/// option, or a value Linux would refuse or take as the default, is kept as
+/// given.
+fn without_ecn(socket: &Socket, level: i32, name: i32, value: &[u8]) -> Vec<u8> {
+    let tos = matches!(
+        (level, name),
+        (libc::IPPROTO_IP, libc::IP_TOS) | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
+    );
+    if !tos || socket.kind != Kind::Stream || socket.is_unix() {
+        return value.to_vec();
+    }
+    let v = match value.len() {
+        4.. => i32::from_ne_bytes(value[..4].try_into().expect("four bytes")),
+        1.. if level == libc::IPPROTO_IP => i32::from(value[0]),
+        _ => return value.to_vec(),
+    };
+    if !(0..=0xff).contains(&v) {
+        return value.to_vec();
+    }
+    (v & !0b11).to_ne_bytes().to_vec()
+}
+
+impl Socket {
+    /// Whether this socket has the option level `level` (for a get with
+    /// `get`), as on Linux: a Unix socket has only `SOL_SOCKET` and fails
+    /// the others with `EOPNOTSUPP`; an IPv4 socket has no IPv6 level, a TCP
+    /// socket no UDP level and a UDP socket no TCP level, whose options
+    /// fail with `ENOPROTOOPT`, or with `EOPNOTSUPP` to get them on an IPv4
+    /// socket.
+    pub(super) fn check_level(&self, level: i32, get: bool) -> io::Result<()> {
+        if level == libc::SOL_SOCKET {
+            return Ok(());
+        }
+        if self.is_unix() {
+            return Err(errno(libc::EOPNOTSUPP));
+        }
+        let has = match level {
+            libc::IPPROTO_IPV6 => self.family == libc::AF_INET6,
+            libc::IPPROTO_TCP => self.kind == Kind::Stream,
+            libc::SOL_UDP => self.kind == Kind::Dgram,
+            _ => true,
+        };
+        match has {
+            true => Ok(()),
+            false if get && self.family == libc::AF_INET => Err(errno(libc::EOPNOTSUPP)),
+            false => Err(errno(libc::ENOPROTOOPT)),
+        }
     }
 
     pub(super) fn int_option(&self, key: (i32, i32)) -> i32 {
@@ -250,4 +310,56 @@ pub(crate) fn keepalive_due(st: &mut State, h: SimHandle) {
         }
     }
     arm_keepalive(st, h);
+}
+
+/// What Linux reports for an option that was never set, the same for every
+/// socket; see [`Socket::default_option`].
+pub(super) fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
+    let int = |v: i32| Some(v.to_ne_bytes().to_vec());
+    match key {
+        (libc::SOL_SOCKET, libc::SO_LINGER) => Some(vec![0; 8]),
+        (libc::SOL_SOCKET, libc::SO_SNDBUF) => int(16384),
+        (libc::SOL_SOCKET, libc::SO_RCVBUF) => int(131072),
+        (libc::SOL_SOCKET, libc::SO_BINDTODEVICE) => Some(Vec::new()),
+        // Linux's `net.ipv4.tcp_keepalive_time`, `_intvl` and `_probes`.
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE) => int(7200),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL) => int(75),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPCNT) => int(9),
+        (libc::IPPROTO_IP, libc::IP_TTL) => int(64),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL) => int(1),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP) => int(1),
+        (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP) => int(1),
+        // A zero `struct timeval`: no timeout.
+        (libc::SOL_SOCKET, libc::SO_RCVTIMEO | libc::SO_SNDTIMEO) => {
+            Some(vec![0; size_of::<libc::timeval>()])
+        }
+        (libc::SOL_SOCKET, libc::SO_RCVLOWAT | libc::SO_SNDLOWAT) => int(1),
+        (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS) => int(64),
+        (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS) => int(1),
+        (
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR | libc::SO_REUSEPORT | libc::SO_KEEPALIVE | libc::SO_BROADCAST,
+        )
+        | (libc::IPPROTO_TCP, libc::TCP_NODELAY | libc::TCP_QUICKACK)
+        | (libc::SOL_SOCKET, libc::SO_OOBINLINE | libc::SO_PRIORITY)
+        | (libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT | libc::TCP_CORK)
+        | (
+            libc::IPPROTO_IP,
+            libc::IP_TOS
+            | libc::IP_RECVERR
+            | libc::IP_MULTICAST_IF
+            | libc::IP_PKTINFO
+            | libc::IP_RECVTOS,
+        )
+        | (
+            libc::IPPROTO_IPV6,
+            libc::IPV6_TCLASS
+            | libc::IPV6_V6ONLY
+            | libc::IPV6_MULTICAST_IF
+            | libc::IPV6_RECVPKTINFO
+            | libc::IPV6_RECVTCLASS,
+        )
+        | (libc::SOL_UDP, libc::UDP_CORK) => int(0),
+        _ => None,
+    }
 }

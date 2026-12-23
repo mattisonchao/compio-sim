@@ -80,7 +80,7 @@ impl Config {
             let seed = self.first_seed();
             let note = format!("(the warm-up run of seed {seed}, ignored)");
             let check = self.checks_determinism_of(seed);
-            if run_seed(name, seed, &test, check, &note).is_err() {
+            if run_seed(name, seed, &test, check, None, &note).is_err() {
                 eprintln!("compio-sim: the warm-up run of `{name}` failed; running the seeds");
             }
             // The warm-up run's coverage does not count.
@@ -306,15 +306,20 @@ impl Config {
         // One flag: a seed the sample checks runs twice, and its builder
         // checks what is known to break replay (`Builder::check_determinism`).
         let check = self.checks_determinism_of(seed);
-        let (first, first_datagrams, report) = match run_seed(name, seed, test, check, &replay) {
-            Ok(run) => run,
-            Err(payload) => return SeedEnd::Panicked(payload),
-        };
-        if check {
-            let (second, second_datagrams, _) = match run_seed(name, seed, test, check, &replay) {
+        let (first, first_datagrams, report) =
+            match run_seed(name, seed, test, check, None, &replay) {
                 Ok(run) => run,
                 Err(payload) => return SeedEnd::Panicked(payload),
             };
+        if check {
+            // The second run needs about the room the first took: its trace is
+            // allocated once instead of growing and faulting in fresh pages.
+            let room = Some((first.len(), first.origins_len()));
+            let (second, second_datagrams, _) =
+                match run_seed(name, seed, test, check, room, &replay) {
+                    Ok(run) => run,
+                    Err(payload) => return SeedEnd::Panicked(payload),
+                };
             let replay = self.replay_line(seed, name, Determinism::Failed);
             if let Some(report) = first.divergence_report(&second) {
                 return SeedEnd::Diverged(format!(
@@ -345,9 +350,12 @@ fn run_seed<T: Test + Sync + ?Sized>(
     seed: u64,
     test: &T,
     check: bool,
+    room: Option<(usize, usize)>,
     replay: &str,
 ) -> thread::Result<(Trace, u64, coverage::Report)> {
-    crate::fresh_thread::on_fresh_thread_caught(|| run_seed_here(name, seed, test, check, replay))
+    crate::fresh_thread::on_fresh_thread_caught(|| {
+        run_seed_here(name, seed, test, check, room, replay)
+    })
 }
 
 /// Runs one seed on this thread. Returns its trace, the digest of the UDP
@@ -358,6 +366,7 @@ fn run_seed_here<T: Test + ?Sized>(
     seed: u64,
     test: &T,
     check: bool,
+    room: Option<(usize, usize)>,
     replay: &str,
 ) -> (Trace, u64, coverage::Report) {
     // Catch the panic to report the seed that failed, then re-raise it.
@@ -370,6 +379,9 @@ fn run_seed_here<T: Test + ?Sized>(
         builder.seed(seed);
         if check {
             builder.check_determinism(true);
+        }
+        if let Some((events, origins)) = room {
+            builder.reserve_trace(events, origins);
         }
         let mut sim = builder
             .build()
@@ -384,7 +396,7 @@ fn run_seed_here<T: Test + ?Sized>(
         } else {
             coverage::Report::default()
         };
-        (result, (sim.trace(), datagrams, report))
+        (result, (sim.take_trace(), datagrams, report))
     }));
     match outcome {
         Ok((Ok(()), run)) => run,

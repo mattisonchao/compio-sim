@@ -26,4 +26,17 @@ impl Shared {
     pub(crate) fn trace(&self) -> Trace {
         self.trace.borrow().clone()
     }
+
+    /// The trace, taken out of the simulation without a copy, for a caller
+    /// that is done with it: the runner, once a seed has run.
+    pub(crate) fn take_trace(&self) -> Trace {
+        std::mem::take(&mut self.trace.borrow_mut())
+    }
+
+    /// Makes room in the trace for `events` events and `origins` origins
+    /// before the simulation records anything, so it is allocated once
+    /// instead of growing; see `Builder::reserve_trace`.
+    pub(crate) fn reserve_trace(&self, events: usize, origins: usize) {
+        self.trace.borrow_mut().reserve(events, origins);
+    }
 }

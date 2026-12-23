@@ -168,6 +168,19 @@ impl Trace {
         self.push(event);
     }
 
+    /// Makes room for `events` events and `origins` origins, so a trace of
+    /// about that length is allocated once.
+    pub(crate) fn reserve(&mut self, events: usize, origins: usize) {
+        self.events.reserve_exact(events);
+        self.origins.reserve_exact(origins);
+    }
+
+    /// The number of origins recorded: one per event under the determinism
+    /// check, otherwise none.
+    pub(crate) fn origins_len(&self) -> usize {
+        self.origins.len()
+    }
+
     /// Where the event at `step` came from, if recorded.
     pub(crate) fn origin(&self, step: usize) -> Option<Origin> {
         (self.origins.len() == self.events.len())

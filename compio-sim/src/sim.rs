@@ -114,6 +114,11 @@ impl Sim {
         self.shared.trace()
     }
 
+    /// The trace, without a copy, for the runner once the run is over.
+    pub(crate) fn take_trace(&self) -> Trace {
+        self.shared.take_trace()
+    }
+
     /// A hash of the payload of every UDP datagram sent on the simulated
     /// network so far, in order, lost ones included (`--cfg compio_sim`
     /// only). Two runs of a seed send the same bytes when their digests

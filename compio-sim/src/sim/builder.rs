@@ -63,6 +63,8 @@ pub struct Builder {
     check_determinism: bool,
     // Keep only the newest events of the trace; see `bounded_trace`.
     bounded_trace: bool,
+    // Room to make in the trace before the run; see `reserve_trace`.
+    reserve_trace: Option<(usize, usize)>,
 }
 
 impl Default for Builder {
@@ -90,6 +92,7 @@ impl Builder {
             buggify: crate::buggify::Plan::default(),
             check_determinism: false,
             bounded_trace: false,
+            reserve_trace: None,
         }
     }
 
@@ -273,6 +276,15 @@ impl Builder {
         self
     }
 
+    /// Makes room in the trace for `events` events and `origins` origins
+    /// before the run: the runner gives the second run of a checked seed the
+    /// size of the first, so its trace is allocated once instead of growing.
+    /// Nothing the program sees changes.
+    pub(crate) fn reserve_trace(&mut self, events: usize, origins: usize) -> &mut Self {
+        self.reserve_trace = Some((events, origins));
+        self
+    }
+
     /// Builds the simulation, with its own compio runtime.
     ///
     /// With `--cfg compio_sim` it also creates the simulated network and
@@ -300,6 +312,9 @@ impl Builder {
         shared.set_tracing(self.check_determinism);
         if self.bounded_trace && !self.check_determinism {
             shared.bound_trace();
+        }
+        if let Some((events, origins)) = self.reserve_trace {
+            shared.reserve_trace(events, origins);
         }
         for (name, planned) in &self.buggify.forces {
             shared.forces.apply(&shared, name, planned.forcing());

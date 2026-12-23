@@ -1,6 +1,7 @@
 mod event;
 mod hash;
 mod origin;
+mod store;
 
 use std::fmt;
 
@@ -12,6 +13,7 @@ use self::hash::{core_code, mix, runtime_code, site_hash, str_hash};
 
 pub use self::event::{Event, Stream};
 pub(crate) use self::origin::{Actor, Origin, RuntimeName, TaskName};
+use self::store::Events;
 
 /// The fewest newest events a [bounded](Trace::bounded) trace holds: more
 /// than the report of a stuck run shows.
@@ -36,8 +38,8 @@ impl fmt::Display for Described<'_> {
 
 impl fmt::Display for Trace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for event in &self.events {
-            writeln!(f, "{}", self.describe(event))?;
+        for event in self.events.iter() {
+            writeln!(f, "{}", self.describe(&event))?;
         }
         Ok(())
     }
@@ -54,7 +56,8 @@ impl fmt::Display for Trace {
 /// [`Display`]: fmt::Display
 #[derive(Debug, Clone, Default)]
 pub struct Trace {
-    events: Vec<Event>,
+    // Compact: built back into `Event`s when read.
+    events: Events,
     hash: u64,
     // Who caused each event and where, for the divergence report: one per
     // event under the determinism check, otherwise empty.
@@ -209,20 +212,20 @@ impl Trace {
             } => (10, mix(runtime_code(process, core)) ^ task),
         };
         self.hash = mix(mix(self.hash ^ tag) ^ value);
-        self.events.push(event);
+        self.events.push(&event);
         // Drop the older half at twice the bound: the newest stay in one
         // slice, at a cost of one move per event.
         if let Some(keep) = self.keep
             && self.events.len() >= 2 * keep
         {
-            self.events.drain(..self.events.len() - keep);
+            self.events.drop_oldest(self.events.len() - keep);
         }
     }
 
     /// The recorded events, oldest first.
     #[must_use]
     pub fn events(&self) -> &[Event] {
-        &self.events
+        self.events.as_slice()
     }
 
     /// The number of recorded events.
@@ -234,7 +237,7 @@ impl Trace {
     /// Whether no event was recorded.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.events.is_empty()
+        self.events.len() == 0
     }
 
     /// A hash of every event in order: the value two runs of one seed must
@@ -261,8 +264,8 @@ impl Trace {
     pub fn first_divergence(&self, other: &Trace) -> Option<Divergence> {
         let len = self.events.len().max(other.events.len());
         (0..len).find_map(|step| {
-            let left = self.events.get(step).copied();
-            let right = other.events.get(step).copied();
+            let left = self.events.get(step);
+            let right = other.events.get(step);
             (left != right).then_some(Divergence { step, left, right })
         })
     }

@@ -39,6 +39,10 @@ core_local! {
 }
 
 /// A few milliseconds, drawn from every source that must follow the seed.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "reads the std clocks inside a simulation, where they are virtual"
+)]
 fn mix() -> u64 {
     let map: HashMap<u64, u64> = (0..8).map(|i| (i, i)).collect();
     let order = map
@@ -177,6 +181,10 @@ fn digest(seed: u64) -> u64 {
 }
 
 #[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "runs the seeds at once, each on a real thread of its own"
+)]
 fn seeds_replay_in_any_order() {
     let in_order: Vec<u64> = (0..SEEDS).map(digest).collect();
     let mut reversed: Vec<u64> = (0..SEEDS).rev().map(digest).collect();

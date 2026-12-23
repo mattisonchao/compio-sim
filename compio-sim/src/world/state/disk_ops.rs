@@ -20,6 +20,9 @@ impl State {
     /// `land_cancelled_at` chose it, else with the disk's probability. A
     /// write still in flight when a crash cut the power never lands.
     pub(in crate::world) fn cancel_disk_op(&mut self, gate: Gate) {
+        if gate.lost {
+            return;
+        }
         if self.disk_mut().crashed {
             self.disk_mut().finish(gate.entry, Err(libc::EIO));
             return;
@@ -102,9 +105,18 @@ impl State {
         for h in files {
             self.close_object(h, false);
         }
+        // An op in flight was cut by the power loss, or targets a disk that
+        // is gone: it fails, and never runs on the restarted disk.
         let disk = self.disk_mut();
         disk.crashed = false;
-        disk.gates.clear();
+        let mut lost: Vec<usize> = Vec::new();
+        for gate in disk.gates.values_mut().filter(|g| !g.lost) {
+            gate.lost = true;
+            lost.push(gate.entry);
+        }
+        for entry in lost {
+            disk.finish(entry, Err(libc::EIO));
+        }
         if let Some(image) = image {
             disk.fs.boot(image);
         }
@@ -125,6 +137,10 @@ impl State {
     {
         let id = cx.id();
         let gate = match self.disk_mut().gates.get(&id).cloned() {
+            Some(gate) if gate.lost => {
+                self.disk_mut().gates.remove(&id);
+                return Poll::Ready(Err(errno(libc::EIO)));
+            }
             Some(gate) => gate,
             None => {
                 if self.disk_mut().crashed {
@@ -165,6 +181,7 @@ impl State {
                                 crash_after,
                                 landing: None,
                                 land,
+                                lost: false,
                             },
                         );
                         self.schedule(ready_at, Event::Wake(cx.waker().clone()));

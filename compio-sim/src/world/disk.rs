@@ -150,6 +150,9 @@ pub(crate) struct Gate {
     pub(crate) landing: Option<Landing>,
     // `land_cancelled_at` chose it: if cancelled, its write lands for sure.
     pub(crate) land: bool,
+    // In flight when the disk restarted: it failed with `EIO`, traced so,
+    // and fails so when it is next polled.
+    pub(crate) lost: bool,
 }
 
 /// What a disk does with a new operation.

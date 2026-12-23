@@ -332,3 +332,30 @@ fn a_cancelled_write_that_lands_still_needs_space() {
         assert_eq!(writes, [Some(Ok(8)), Some(Err(libc::ENOSPC))]);
     });
 }
+
+#[test]
+fn an_op_in_flight_when_power_is_lost_fails_after_the_restart() {
+    use compio_sim::fs::{CrashPoint, DiskOp, OpFilter};
+
+    run(0, async |disk| {
+        drop(durable_file(disk).await);
+        disk.crash_at(1, CrashPoint::Before, OpFilter::any().under("/data/g"));
+        let rename = compio::runtime::spawn(compio::fs::rename("/data/f", "/data/h"));
+        compio::time::sleep(Duration::from_nanos(1)).await;
+        let err = open_rw_result("/data/g").await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EIO));
+        disk.restart();
+        // The rename was cut by the power loss: it fails, and doesn't run
+        // on the restarted disk.
+        let err = rename.await.unwrap().unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EIO));
+        assert!(compio::fs::metadata("/data/f").await.is_ok());
+        let renames: Vec<_> = disk
+            .trace("/data/f")
+            .into_iter()
+            .filter(|e| e.kind == DiskOp::Rename)
+            .map(|e| e.result)
+            .collect();
+        assert_eq!(renames, [Some(Err(libc::EIO))]);
+    });
+}

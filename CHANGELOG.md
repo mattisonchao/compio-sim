@@ -12,12 +12,17 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   with `ENOSPC`, without effect, when it would grow the files past the
   disk's capacity, as a write that runs does, instead of growing them past
   `Disk::set_capacity` (#200).
+- A disk op still in flight when a `crash_at` cuts the power fails with
+  `EIO` once the disk restarts (`Disk::restart`, `Disk::boot`), and is traced
+  so, instead of running again on the restarted disk with its first trace
+  entry left in flight (#202).
 
 ### Changed
 
-- Seeds that cancel disk writes on a disk with a capacity can replay
-  differently than in 0.4.12: a cancelled write that lands where it has no
-  room now fails (#200).
+- Seeds that cancel disk writes on a disk with a capacity, or restart a
+  disk while ops are in flight on it, can replay differently than in
+  0.4.12: a cancelled write that lands where it has no room now fails, and
+  an op cut by a power loss no longer runs after the restart (#200, #202).
 
 ## 0.4.12 (2026-12-23)
 

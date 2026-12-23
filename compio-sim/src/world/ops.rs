@@ -17,6 +17,10 @@ use crate::context::Shared;
 
 mod driver;
 
+/// The size `fstatvfs` reports for a disk with no capacity set: 1 TiB, the
+/// same on every machine, so a program that checks for room finds plenty.
+pub(crate) const UNLIMITED_DISK: u64 = 1 << 40;
+
 /// The simulated network and disks of one simulation.
 pub(crate) struct World {
     pub(super) shared: Rc<Shared>,
@@ -157,6 +161,21 @@ impl World {
     /// Whether `h` is a socket (and not a file or directory).
     pub(crate) fn is_socket(&self, h: SimHandle) -> bool {
         self.state.borrow().socket(h).is_ok()
+    }
+
+    /// The size of the disk that holds file `h`, and the bytes free on it,
+    /// for `fstatvfs`: its [capacity](crate::fs::Disk::set_capacity), or
+    /// [`UNLIMITED_DISK`] without one, less what its files hold.
+    pub(crate) fn disk_space(&self, h: SimHandle) -> io::Result<(u64, u64)> {
+        self.with_state(|st| {
+            st.file(h)?;
+            let host = st.owners.get(&h).map_or(st.host, |o| o.host);
+            let Some(disk) = st.disks.get(&host) else {
+                return Ok((UNLIMITED_DISK, UNLIMITED_DISK));
+            };
+            let size = disk.capacity.unwrap_or(UNLIMITED_DISK);
+            Ok((size, size.saturating_sub(disk.fs.used())))
+        })
     }
 
     /// `posix_fadvise` on `h`: counted and traced as a disk op that changes

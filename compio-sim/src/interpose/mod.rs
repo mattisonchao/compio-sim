@@ -31,6 +31,8 @@
 //! - [`dup`]: `dup`, `dup2`, `dup3` and `fcntl(F_DUPFD)` of a simulated
 //!   socket's fd make another fd of the same socket.
 //! - `posix_fadvise` on a simulated file is recorded in its disk's trace.
+//! - `fstatvfs` and `fstatfs` on a simulated file report its disk's capacity
+//!   and free space; `statvfs` and `statfs` on a path are escapes.
 //!
 //! The functions must never panic or unwind: they are called through C
 //! signatures.

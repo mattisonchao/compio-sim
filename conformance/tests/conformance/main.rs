@@ -12,6 +12,7 @@ mod close_releases;
 mod connect_names;
 mod dir_lock;
 mod dir_permissions;
+mod disk_space;
 mod dns;
 mod dup;
 mod file_privileges;

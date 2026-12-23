@@ -344,6 +344,33 @@ path_call!(
     at = Some((dir, flags))
 );
 path_call!(
+    /// `statvfs(3)`, as `fs2::available_space` and `nix` call it. A path
+    /// names the real file system; `fstatvfs` on a simulated file answers
+    /// from its disk.
+    "statfs", c"statvfs", fn statvfs(path: *const c_char, buf: *mut libc::statvfs) -> c_int,
+    path = path,
+    at = None
+);
+path_call!(
+    /// `statvfs64(3)`.
+    "statfs", c"statvfs64",
+    fn statvfs64(path: *const c_char, buf: *mut libc::statvfs64) -> c_int,
+    path = path,
+    at = None
+);
+path_call!(
+    /// `statfs(2)`.
+    "statfs", c"statfs", fn statfs(path: *const c_char, buf: *mut libc::statfs) -> c_int,
+    path = path,
+    at = None
+);
+path_call!(
+    /// `statfs64(2)`.
+    "statfs", c"statfs64", fn statfs64(path: *const c_char, buf: *mut libc::statfs64) -> c_int,
+    path = path,
+    at = None
+);
+path_call!(
     /// `mkdir(2)`.
     "mkdir", c"mkdir", fn mkdir(path: *const c_char, mode: mode_t) -> c_int, path = path,
     at = None

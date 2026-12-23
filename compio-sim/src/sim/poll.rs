@@ -1,0 +1,40 @@
+//! The run loop's pass that polls the runtimes with something to pick up.
+
+use std::time::Duration;
+
+use compio::runtime::Runtime;
+
+use super::Sim;
+use crate::context::Active;
+
+impl Sim {
+    /// Polls each of `runtimes` that has finished I/O, expired timers,
+    /// deferred work or cross-thread wakes to pick up, in order. A runtime
+    /// with none would do nothing: skipping it changes nothing, in order or
+    /// otherwise. A single runtime is always polled.
+    ///
+    /// Whether a world event is due, which any driver's poll runs, is the
+    /// same for every runtime until one is polled: it is asked only for a
+    /// runtime with no work of its own, and the answer is kept until the
+    /// next poll, rather than asked again for each such runtime.
+    pub(super) fn poll_runtimes(&self, runtimes: &[(Active, Runtime)]) {
+        let poll = |(process, rt): &(Active, Runtime)| {
+            self.shared
+                .as_active(*process, || rt.poll_with(Some(Duration::ZERO)));
+        };
+        #[cfg(compio_sim)]
+        if runtimes.len() > 1 {
+            let mut due = None;
+            for runtime in runtimes {
+                if runtime.1.needs_poll() || *due.get_or_insert_with(|| self.world.event_due()) {
+                    poll(runtime);
+                    due = None;
+                }
+            }
+            return;
+        }
+        for runtime in runtimes {
+            poll(runtime);
+        }
+    }
+}

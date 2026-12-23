@@ -20,6 +20,7 @@ use crate::world::World;
 mod builder;
 mod deadline;
 mod error;
+mod poll;
 mod root_wake;
 
 pub use self::builder::Builder;
@@ -293,18 +294,8 @@ impl Sim {
             if self.tick_ready(&runtimes) || root.is_woken() {
                 continue;
             }
-            // Nothing is queued. Pick up finished I/O, expired timers,
-            // deferred and cross-thread wakes in every runtime that has any.
-            // A runtime with none would do nothing: skipping it changes
-            // nothing, in order or otherwise.
-            for (process, rt) in runtimes.iter() {
-                #[cfg(compio_sim)]
-                if runtimes.len() > 1 && !self.world.needs_poll(rt) {
-                    continue;
-                }
-                self.shared
-                    .as_active(*process, || rt.poll_with(Some(Duration::ZERO)));
-            }
+            // Nothing is queued: pick up what each runtime has.
+            self.poll_runtimes(&runtimes);
             if Self::any_scheduled(&runtimes) || root.is_woken() {
                 continue;
             }

@@ -7,7 +7,7 @@ description: Test a distributed system the FoundationDB way with compio-sim - a 
 
 A `TestSpec` describes a whole run: the cluster, the work it serves, and the faults it suffers. Every seed draws its own cluster shape, the fault workloads that are on, knob values and whether `buggify!` fires (swarm testing), so a sweep of seeds covers many configurations. Network and disk faults need `--cfg compio_sim` (Linux); crashes and clock skew work without it.
 
-The example in this folder is a tiny replicated register ([`src/register.rs`](src/register.rs)): three to five servers keep a value on their disks, and clients read and write it through majorities. The test in [`tests/register.rs`](tests/register.rs) runs it under every built-in fault and checks the history is linearizable.
+The example in this folder is a tiny replicated register ([`src/register.rs`](src/register.rs)): three to five servers keep a value on their disks, and clients read and write it through majorities. The test in [`tests/register.rs`](tests/register.rs) runs it under every built-in fault, plus disk and connection failures in half the seeds each, and checks the history is linearizable.
 
 ## A spec
 
@@ -18,7 +18,11 @@ fn the_register_is_linearizable_under_faults() -> TestSpec {
         .cluster(ClusterSpec::new().datacenters(1..=3).class("server", 3..=5, server))
         .workload(Clients::new())
         .knob("clients", 2..=4)
-        .faults(Faults::random().maybe(DiskFailures::new(), 0.5))
+        .faults(
+            Faults::random()
+                .maybe(DiskFailures::new(), 0.5)
+                .maybe(ConnectionFailures::new(), 0.5),
+        )
         .duration(Duration::from_secs(30))
 }
 ```

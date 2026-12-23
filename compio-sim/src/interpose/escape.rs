@@ -6,7 +6,7 @@ use std::backtrace::Backtrace;
 use std::ffi::CStr;
 
 use libc::{
-    addrinfo, c_char, c_int, c_void, clockid_t, mode_t, pthread_attr_t, pthread_t, timespec,
+    FILE, addrinfo, c_char, c_int, c_void, clockid_t, mode_t, pthread_attr_t, pthread_t, timespec,
 };
 
 use crate::context;
@@ -377,3 +377,23 @@ path_call!(
     path = from,
     at = None
 );
+
+/// `fdopen(3)`. On a simulated socket it is an escape: glibc's stdio checks
+/// the fd's mode and reads and writes through calls of its own that no hook
+/// sees, so a stream would act on the placeholder, not on the socket.
+/// Denied, it fails with `EPERM`; let through, it is libc's.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fdopen(fd: c_int, mode: *const c_char) -> *mut FILE {
+    let socket = fds::simulated_socket(fd, |_, _| Ok(())).is_some_and(|r| r.is_ok());
+    if socket && !allowed("fdopen", || format!("fd {fd}, mode {}", text(mode))) {
+        set_errno(libc::EPERM);
+        return std::ptr::null_mut();
+    }
+    let real = real!(c"fdopen" as unsafe extern "C" fn(c_int, *const c_char) -> *mut FILE);
+    // SAFETY: forwarded unchanged.
+    unsafe { real(fd, mode) }
+}

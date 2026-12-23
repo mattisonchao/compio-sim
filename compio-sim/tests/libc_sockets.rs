@@ -740,3 +740,26 @@ async fn stopping_a_server_with_an_accept_in_flight_frees_its_address_at_once() 
         assert_eq!(compio_sim::time::elapsed(), stopped_at, "cycle {cycle}");
     }
 }
+
+/// stdio on a simulated socket would check its mode and do its I/O through
+/// calls the simulation never sees, on the placeholder: `fdopen` on one is
+/// an escape (it failed with `EINVAL` for writing, unreported).
+#[test]
+fn fdopen_on_a_simulated_socket_is_an_escape() {
+    let mut stream = std::ptr::null_mut();
+    let mut errno = None;
+    let result = sim(0).block_on(async {
+        let listener = std::net::TcpListener::bind("127.0.0.1:80").unwrap();
+        let conn = std::net::TcpStream::connect("127.0.0.1:80").unwrap();
+        drop(listener);
+        // SAFETY: a dup of an open fd, and a C string.
+        stream = unsafe { libc::fdopen(libc::dup(conn.as_raw_fd()), c"w".as_ptr()) };
+        errno = std::io::Error::last_os_error().raw_os_error();
+    });
+    match result {
+        Err(Error::Escape(escape)) => assert_eq!(escape.call, "fdopen"),
+        other => panic!("expected an escape, got {other:?}"),
+    }
+    assert!(stream.is_null());
+    assert_eq!(errno, Some(libc::EPERM));
+}

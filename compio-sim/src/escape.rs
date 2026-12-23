@@ -13,6 +13,7 @@
 //! | `pthread_create` | `std::thread::spawn` |
 //! | `syscall(SYS_io_uring_setup)` (reported as `io_uring_setup`), and `SYS_io_uring_enter`, `SYS_io_uring_register` on a ring made inside (`io_uring_enter`, `io_uring_register`) | a copy of compio, or the `io-uring` crate, that is not the simulated compio |
 //! | `getaddrinfo` | `ToSocketAddrs` for host names |
+//! | `fdopen` on a simulated socket | C code that wraps a socket in a `FILE*` (stdio would read and write past the world) |
 //! | `nanosleep`, `clock_nanosleep` | `std::thread::sleep` |
 //! | `stat`, `lstat`, `fstatat`, `statx` and their `64` forms (reported as `stat`) | `std::fs::metadata`, `Path::exists` |
 //! | `mkdir`, `mkdirat` (`mkdir`) | `std::fs::create_dir` |

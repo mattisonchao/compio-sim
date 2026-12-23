@@ -2,7 +2,7 @@
 
 use std::ffi::CStr;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use compio::driver::op::{Mode, OFlags};
@@ -49,6 +49,25 @@ impl Fs {
         let access = flags & OFlags::RWMODE;
         let read = access == OFlags::RDONLY || access == OFlags::RDWR;
         let write = access == OFlags::WRONLY || access == OFlags::RDWR;
+        // O_TMPFILE (which holds O_DIRECTORY) makes an unnamed regular file
+        // in the directory `path` names, as Linux does: it needs write
+        // access (EINVAL), a directory (ENOTDIR), and the directory's write
+        // and search permission (EACCES). Linux names it `#<ino>` in /proc.
+        if flags.contains(OFlags::TMPFILE) {
+            if !write {
+                return Err(errno(libc::EINVAL));
+            }
+            let dir = self.resolve_path(base, path, true)?;
+            match self.lookup(&dir).map(|ino| self.inodes[&ino].kind) {
+                Some(Kind::Dir) => {}
+                Some(_) => return Err(errno(libc::ENOTDIR)),
+                None => return Err(errno(libc::ENOENT)),
+            }
+            self.check_writable(&dir)?;
+            let ino = self.new_inode(Kind::File, mode.as_raw_mode() & 0o7777 & !UMASK, now);
+            let path = dir.join(format!("#{ino}"));
+            return Ok(self.opened(ino, path, read, write, flags));
+        }
         let exclusive = flags.contains(OFlags::CREATE) && flags.contains(OFlags::EXCL);
         // With O_EXCL, Linux never follows a final symlink: the link itself
         // is there, dangling or not.
@@ -109,16 +128,28 @@ impl Fs {
                 ino
             }
         };
+        Ok(self.opened(ino, resolved, read, write, flags))
+    }
+
+    /// A new handle on `ino`, opened at `path` with `flags`.
+    fn opened(
+        &mut self,
+        ino: u64,
+        path: PathBuf,
+        read: bool,
+        write: bool,
+        flags: OFlags,
+    ) -> OpenFile {
         self.inodes.get_mut(&ino).expect("inode").opens += 1;
-        Ok(OpenFile {
+        OpenFile {
             ino,
-            path: resolved,
+            path,
             read,
             write,
             append: flags.contains(OFlags::APPEND),
             sync: write_sync(flags),
             status: flags.bits().cast_signed() & KEPT_FLAGS,
-        })
+        }
     }
 
     pub(crate) fn is_dir(&self, file: &OpenFile) -> bool {

@@ -1,5 +1,5 @@
-//! Opening files: `O_CREAT` on a symlink or a directory, and offsets out of
-//! range.
+//! Opening files: `O_CREAT` on a symlink or a directory, offsets out of
+//! range, and `O_TMPFILE`.
 
 use std::io::ErrorKind;
 
@@ -103,5 +103,49 @@ conformance! {
         let BufResult(res, _) = file.write_at(Vec::new(), 10).await;
         assert_eq!(res.unwrap(), 0);
         assert_eq!(file.metadata().await.unwrap().len(), 0);
+    }
+
+    /// Pins: O_TMPFILE makes an unnamed regular file in a directory: it
+    /// reads and writes like any file, has no link and no entry, and
+    /// F_GETFL reports O_TMPFILE. It needs write access (EINVAL), not
+    /// O_CREAT (EINVAL), a directory (ENOTDIR, ENOENT) and the directory's
+    /// write permission (EACCES).
+    async fn o_tmpfile_makes_an_unnamed_file() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = Scratch::new();
+        let tmpfile = |read: bool, write: bool, extra: i32, path: std::path::PathBuf| async move {
+            OpenOptions::new()
+                .read(read)
+                .write(write)
+                .custom_flags(libc::O_TMPFILE | extra)
+                .open(path)
+                .await
+        };
+        let mut f = tmpfile(true, true, 0, dir.path().to_path_buf()).await.unwrap();
+        // SAFETY: F_GETFL takes no argument and only reads the fd's flags.
+        #[allow(unsafe_code)]
+        let flags = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFL) };
+        assert_eq!(flags & libc::O_TMPFILE, libc::O_TMPFILE);
+        let BufResult(r, _) = f.write_at(b"xyz".to_vec(), 0).await;
+        assert_eq!(r.unwrap(), 3);
+        let BufResult(r, buf) = f.read_at(Vec::with_capacity(8), 0).await;
+        assert_eq!((r.unwrap(), &buf[..]), (3, &b"xyz"[..]));
+        let m = f.metadata().await.unwrap();
+        assert_eq!((m.is_file(), m.len(), m.nlink()), (true, 3, 0));
+        assert_eq!(fs::read_dir(dir.path()).await.unwrap().count(), 0);
+
+        let errno = |r: std::io::Result<File>| r.err().and_then(|e| e.raw_os_error());
+        fs::write(dir.join("file"), b"x".to_vec()).await.0.unwrap();
+        let path = dir.path().to_path_buf();
+        assert_eq!(errno(tmpfile(true, false, 0, path.clone()).await), Some(libc::EINVAL));
+        assert_eq!(errno(tmpfile(true, true, libc::O_CREAT, path.clone()).await), Some(libc::EINVAL));
+        assert_eq!(errno(tmpfile(true, true, 0, dir.join("file")).await), Some(libc::ENOTDIR));
+        assert_eq!(errno(tmpfile(true, true, 0, dir.join("missing")).await), Some(libc::ENOENT));
+        fs::create_dir(dir.join("ro")).await.unwrap();
+        fs::set_permissions(dir.join("ro"), fs::Permissions::from_mode(0o555)).await.unwrap();
+        let r = tmpfile(true, true, 0, dir.join("ro")).await;
+        fs::set_permissions(dir.join("ro"), fs::Permissions::from_mode(0o755)).await.unwrap();
+        assert_eq!(errno(r), Some(libc::EACCES));
     }
 }

@@ -205,8 +205,8 @@ enum WriteSync {
 }
 
 /// The open flags Linux keeps as a file's status flags, which `F_GETFL`
-/// reports; `O_CREAT`, `O_EXCL`, `O_TRUNC`, `O_NOCTTY` and `O_CLOEXEC` act
-/// at the open only.
+/// reports (with `O_TMPFILE` for an unnamed file); `O_CREAT`, `O_EXCL`,
+/// `O_TRUNC`, `O_NOCTTY` and `O_CLOEXEC` act at the open only.
 pub(super) const KEPT_FLAGS: i32 = libc::O_APPEND
     | libc::O_NONBLOCK
     | libc::O_DIRECT
@@ -215,7 +215,8 @@ pub(super) const KEPT_FLAGS: i32 = libc::O_APPEND
     | libc::O_DIRECTORY
     | libc::O_SYNC
     | libc::O_DSYNC
-    | libc::O_ASYNC;
+    | libc::O_ASYNC
+    | libc::O_TMPFILE;
 
 /// The status flags `F_SETFL` changes on a regular file, as Linux does on
 /// ext4 (`O_ASYNC` needs a driver that signals, which a file has not).

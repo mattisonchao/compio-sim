@@ -280,7 +280,7 @@ impl Disk {
     /// counted as operations. For test setup.
     pub fn create_dir_all(self, path: impl AsRef<Path>) -> io::Result<()> {
         self.with(|st| {
-            let now = st.now();
+            let now = st.file_time();
             st.fs().create_dir_all(path.as_ref(), now)
         })
     }

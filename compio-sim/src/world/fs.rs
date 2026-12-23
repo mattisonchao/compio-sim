@@ -294,7 +294,8 @@ pub(crate) struct Fs {
 }
 
 impl Fs {
-    pub(crate) fn new() -> Self {
+    /// A new file system, its standard directories made at `now`.
+    pub(crate) fn new(now: Duration) -> Self {
         let mut fs = Self {
             entries: BTreeMap::new(),
             durable: Tree::new(),
@@ -303,7 +304,7 @@ impl Fs {
             next_ino: 1,
             sector: 512,
             rename_ordering: RenameOrdering::Strict,
-            now: Duration::ZERO,
+            now,
         };
         let mut image = DiskImage::default();
         image

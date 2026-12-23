@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use super::namespace::tree_of;
 use super::path::parent;
@@ -134,7 +133,7 @@ impl Fs {
                     self.next_ino
                 }
             };
-            let mut inode = Inode::new(kind, mode, Duration::ZERO);
+            let mut inode = Inode::new(kind, mode, self.now);
             match entry {
                 ImageEntry::File { data, .. } => {
                     inode.data = data.clone();
@@ -149,7 +148,7 @@ impl Fs {
         if !self.entries.contains_key(Path::new("/")) {
             self.next_ino += 1;
             self.inodes
-                .insert(self.next_ino, Inode::new(Kind::Dir, 0o755, Duration::ZERO));
+                .insert(self.next_ino, Inode::new(Kind::Dir, 0o755, self.now));
             self.entries.insert(PathBuf::from("/"), self.next_ino);
         }
         // An entry under a directory the image lacks, or under a file, can't

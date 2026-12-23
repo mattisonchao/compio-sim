@@ -8,7 +8,7 @@ use std::time::Duration;
 use compio::driver::op::Stat;
 use compio::driver::sim::{OpCx, SimDirEntry, SimHandle};
 
-use super::{Event, Object, State, errno};
+use super::{Event, Host, Object, State, errno};
 use crate::Stream;
 use crate::world::disk::{Admit, Disk, DiskOp, Gate};
 use crate::world::fs;
@@ -76,14 +76,28 @@ impl State {
     /// The time a file change takes, as Linux stamps it from the machine's
     /// wall clock: the simulation's wall-clock start
     /// ([`Builder::wall_clock`](crate::Builder::wall_clock)), the virtual time
-    /// since, and the skew of the machine the op runs for. Comparing a file's
-    /// times with `SystemTime::now()` then gives its age.
+    /// since, and the skew of the machine whose disk it is. Comparing a
+    /// file's times with `SystemTime::now()` then gives its age.
     pub(crate) fn file_time(&self) -> Duration {
+        self.file_time_on(self.host)
+    }
+
+    /// [`file_time`](Self::file_time) on the disk of `host`: the skew is the
+    /// disk's machine's, whoever calls (an op that lands after its latency,
+    /// or the test driver through `Disk::from_machine`); the root host has
+    /// none.
+    pub(crate) fn file_time_on(&self, host: Host) -> Duration {
         let wall = self.shared.wall_epoch() + self.now;
-        #[cfg(target_os = "linux")]
-        let skew = crate::time::active_skew(&self.shared);
-        #[cfg(not(target_os = "linux"))]
-        let skew = 0i64;
+        let skew = match host.0 {
+            0 => 0,
+            n => self
+                .shared
+                .clock_skews
+                .borrow()
+                .get(&crate::machine::Machine(n - 1))
+                .copied()
+                .unwrap_or(0),
+        };
         if skew >= 0 {
             wall + Duration::from_nanos(skew.unsigned_abs())
         } else {
@@ -91,9 +105,14 @@ impl State {
         }
     }
 
-    /// The disk of the machine ops run on.
+    /// The disk of the machine ops run on, made on first use with the
+    /// standard directories stamped at that time.
     pub(crate) fn disk_mut(&mut self) -> &mut Disk {
-        self.disks.entry(self.host).or_insert_with(Disk::new)
+        if !self.disks.contains_key(&self.host) {
+            let now = self.file_time();
+            self.disks.insert(self.host, Disk::new(now));
+        }
+        self.disks.get_mut(&self.host).expect("made above")
     }
 
     pub(crate) fn fs(&mut self) -> &mut Fs {
@@ -133,9 +152,12 @@ impl State {
         // An op in flight was cut by the power loss, or targets a disk that
         // is gone: it fails, and never runs on the restarted disk.
         self.lose_in_flight();
+        let now = self.file_time();
         let disk = self.disk_mut();
         disk.crashed = false;
         if let Some(image) = image {
+            // An image keeps no times: what it holds is stamped at the boot.
+            disk.fs.set_now(now);
             disk.fs.boot(image);
         }
     }

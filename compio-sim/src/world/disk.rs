@@ -188,9 +188,10 @@ pub(crate) struct Disk {
 }
 
 impl Disk {
-    pub(crate) fn new() -> Self {
+    /// A new disk, its standard directories made at `now`.
+    pub(crate) fn new(now: Duration) -> Self {
         Self {
-            fs: Fs::new(),
+            fs: Fs::new(now),
             rules: Vec::new(),
             trace: Vec::new(),
             crashed: false,

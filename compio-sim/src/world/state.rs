@@ -142,10 +142,6 @@ impl State {
         }
     }
 
-    pub(crate) fn now(&self) -> Duration {
-        self.now
-    }
-
     /// Make `h` owned by whoever owns `from`, as an accepted connection is
     /// owned by the owner of its listener.
     pub(crate) fn inherit_owner(&mut self, h: SimHandle, from: SimHandle) {
@@ -247,7 +243,8 @@ impl State {
         for h in files {
             self.remove_object(h);
         }
-        self.disks.insert(host, Disk::new());
+        let now = self.file_time_on(host);
+        self.disks.insert(host, Disk::new(now));
     }
 
     /// `host` boots: its disk serves operations again after a crash.

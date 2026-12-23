@@ -134,6 +134,12 @@ impl SimWorld for World {
         flags: RecvFlags,
     ) -> Poll<io::Result<RecvMeta>> {
         self.with_state(|st| {
+            // The simulated network sends no urgent data: a stream socket has
+            // none to read, which Linux fails with `EINVAL`.
+            let oob = flags.bits() & libc::MSG_OOB.cast_unsigned() != 0;
+            if oob && !st.socket(h)?.is_datagram() {
+                return Poll::Ready(Err(errno(libc::EINVAL)));
+            }
             st.hold(h);
             net::recv(st, cx, h, bufs, control, flags)
         })

@@ -39,6 +39,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   into the buffer, as on Linux (#227).
 - A send with `MSG_OOB` on a datagram socket fails with `EOPNOTSUPP`, as
   on Linux, instead of ignoring the flag (#228).
+- A read with `MSG_OOB` on a stream socket fails with `EINVAL`, as on Linux
+  with no urgent data pending (the simulated network sends none), instead
+  of reading ordinary data or waiting for it (#229).
 
 ### Changed
 
@@ -55,7 +58,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - Seeds whose code reads a socket's error queue can replay differently
   than in 0.4.12: the read fails at once (#226). So can seeds that read
   TCP with `MSG_TRUNC`, whose buffer now stays as it was (#227), or send
-  urgent data on a datagram socket, which now fails (#228).
+  urgent data on a datagram socket, or read it from a stream, which now
+  fail (#228, #229).
 
 ## 0.4.12 (2026-12-23)
 

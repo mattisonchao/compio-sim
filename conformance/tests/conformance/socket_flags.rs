@@ -109,4 +109,20 @@ conformance! {
         let err = socket.send_with_flags(b"x", libc::MSG_OOB).unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::EOPNOTSUPP));
     }
+
+    /// Pins: recv with MSG_OOB on a TCP stream with no urgent data fails with EINVAL, data waiting or not, and leaves the data to read.
+    async fn tcp_recv_oob_without_urgent_data_is_invalid() {
+        let listener = TcpListener::bind(any_local()).await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let socket = SockRef::from(&client);
+        let mut buf = [MaybeUninit::<u8>::uninit(); 4];
+        let err = socket.recv_with_flags(&mut buf, libc::MSG_OOB).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+        server.write_all(b"data".to_vec()).await.0.unwrap();
+        sleep(Duration::from_millis(20)).await;
+        let err = socket.recv_with_flags(&mut buf, libc::MSG_OOB).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+        assert_eq!(socket.recv_with_flags(&mut buf, libc::MSG_WAITALL).unwrap(), 4);
+    }
 }

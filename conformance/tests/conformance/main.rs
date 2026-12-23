@@ -47,3 +47,4 @@ mod unix_names;
 mod unix_paths;
 mod unix_rules;
 mod unix_shutdown;
+mod users;

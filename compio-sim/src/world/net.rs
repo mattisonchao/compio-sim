@@ -247,6 +247,26 @@ impl Stream {
     fn closed_both_ways(&self) -> bool {
         self.write_shut && self.eof
     }
+
+    /// Whether a read reports the reset: one no call has reported yet, unless
+    /// it came after the peer's FIN on a TCP stream, which a read sees
+    /// instead, as on Linux (`tcp_recvmsg` checks `SOCK_DONE` first): the
+    /// error is left for `SO_ERROR` or the next write.
+    fn read_reports_reset(&self, unix: bool) -> bool {
+        self.reset && !self.reset_reported && (unix || !self.eof)
+    }
+
+    /// The error a reset leaves, as Linux's `sk_err`: `ETIMEDOUT` when
+    /// keep-alive gave up (`tcp_write_err`, in any state), `EPIPE` for an RST
+    /// after the peer's FIN on a TCP stream (`tcp_reset` in CLOSE_WAIT), and
+    /// `ECONNRESET` otherwise.
+    fn reset_error(&self, unix: bool) -> i32 {
+        match (self.timed_out, self.eof && !unix) {
+            (true, _) => libc::ETIMEDOUT,
+            (false, true) => libc::EPIPE,
+            (false, false) => libc::ECONNRESET,
+        }
+    }
 }
 
 /// A datagram waiting to be read.

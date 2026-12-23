@@ -30,6 +30,10 @@ use crate::world::{Host, State, errno};
 /// `IP_MULTICAST_ALL` decides for an IPv4 group.
 pub(super) const IPV6_MULTICAST_ALL: i32 = 29;
 
+/// The IPv4 groups a socket may join, Linux's default
+/// `net.ipv4.igmp_max_memberships`; one more fails with `ENOBUFS`.
+const MAX_IPV4_GROUPS: usize = 20;
+
 /// Whether `ip` is a multicast group or a broadcast address, which a
 /// datagram reaches many sockets through.
 pub(super) fn is_many(ip: IpAddr) -> bool {
@@ -68,7 +72,8 @@ fn all_hosts(st: &State) -> BTreeSet<Host> {
 /// and `IPV6_ADD_MEMBERSHIP` and `IPV6_DROP_MEMBERSHIP` (`ipv6_mreq`), with
 /// Linux's errors: `EPROTO` on a TCP socket, `EINVAL` for a short value or
 /// an address that is no group, `EADDRINUSE` to join a group twice and
-/// `EADDRNOTAVAIL` to leave one not joined.
+/// `EADDRNOTAVAIL` to leave one not joined, and `ENOBUFS` to join
+/// more than 20 IPv4 groups.
 pub(super) fn membership(
     st: &mut State,
     h: SimHandle,
@@ -107,8 +112,15 @@ pub(super) fn membership(
             | (libc::IPPROTO_IPV6, libc::IPV6_ADD_MEMBERSHIP)
     );
     let groups = st.net.groups.entry(h).or_default();
-    if join && !groups.insert(group) {
+    if join && groups.contains(&group) {
         return Err(errno(libc::EADDRINUSE));
+    }
+    // Linux's `net.ipv4.igmp_max_memberships`: IPv6 groups have no limit.
+    if join && group.is_ipv4() && groups.iter().filter(|g| g.is_ipv4()).count() >= MAX_IPV4_GROUPS {
+        return Err(errno(libc::ENOBUFS));
+    }
+    if join {
+        groups.insert(group);
     }
     if !join && !groups.remove(&group) {
         return Err(errno(libc::EADDRNOTAVAIL));

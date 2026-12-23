@@ -184,4 +184,19 @@ conformance! {
         assert_eq!(received(&dual).await.as_deref(), Some(&b"b"[..]));
     }
 
+
+    /// Pins: an IPv4 socket joins at most 20 groups (net.ipv4.igmp_max_memberships): the next join fails with ENOBUFS, until it leaves one.
+    async fn twenty_ipv4_memberships_per_socket() {
+        let socket = UdpSocket::bind((ANY, 0)).await.unwrap();
+        let s = SockRef::from(&socket);
+        s.set_multicast_all_v4(false).unwrap();
+        let group = |i: u8| Ipv4Addr::new(239, 255, 45, i);
+        for i in 0..20 {
+            s.join_multicast_v4(&group(i), &ANY).unwrap();
+        }
+        let err = s.join_multicast_v4(&group(20), &ANY).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOBUFS));
+        s.leave_multicast_v4(&group(0), &ANY).unwrap();
+        s.join_multicast_v4(&group(20), &ANY).unwrap();
+    }
 }

@@ -55,3 +55,7 @@ These are not escapes:
 A real fd counts as made inside the simulation when its `open` or `socket` escape was allowed or only warned about, so allowing `"open"` alone still reports the first read of that file. Allow the reported name (`"read"`, `"write"`, `"stat"`) to let that through too. Reads and writes on any other fd are not escapes, including files opened before the simulation started.
 
 Not yet caught: real fds made with `pipe`, `dup`, `eventfd`, or `accept` on a real listener, `fstat` through `fstat` itself, `opendir`, `chmod`, `truncate`, `symlink`, and calls made by raw system calls (for example rustix's Linux backend).
+
+## Closes
+
+A simulated socket closes when its last fd closes, by any of `close`, `dup2`, `dup3`, `fclose`, `freopen`, `close_range`, `closefrom`, or `syscall` with `SYS_close` or `SYS_close_range`: the peer sees the close at once and the address is free. A close made by a raw system call, without libc (rustix's `linux_raw` backend, its default on Linux; inline assembly), is not seen when it happens: the socket stays open, holding its address, until the driver next looks at every placeholder: within 64 closes the simulation sees, or before a run would report a deadlock. Close simulated sockets through `std`, compio, `libc` or `socket2`. In a child forked from a simulation, which runs only until it execs, the hooks take no lock and only forward to libc, unless the child builds a simulation of its own.

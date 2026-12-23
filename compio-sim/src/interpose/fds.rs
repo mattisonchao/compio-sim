@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use libc::{c_int, c_void, iovec, off_t, off64_t, size_t, sockaddr, socklen_t, ssize_t};
 
 use crate::interpose::escape::{Verdict, check, deny};
-use crate::interpose::{real, set_errno};
+use crate::interpose::{in_forked_child, real, set_errno};
 
 // The real fds made inside a simulation and not yet closed, with the file
 // each named then (device, inode). fd numbers are process-wide, so this is
@@ -57,6 +57,7 @@ fn recorded() -> std::sync::MutexGuard<'static, BTreeMap<c_int, Identity>> {
 /// simulation.
 pub(super) fn created(verdict: Verdict, fd: c_int) {
     if verdict == Verdict::Let
+        && !in_forked_child()
         && fd >= 0
         && let Some(identity) = identity(fd)
     {
@@ -67,7 +68,7 @@ pub(super) fn created(verdict: Verdict, fd: c_int) {
 }
 
 pub(super) fn forget(fd: c_int) {
-    if COUNT.load(Ordering::Acquire) == 0 {
+    if COUNT.load(Ordering::Acquire) == 0 || in_forked_child() {
         return;
     }
     let mut fds = recorded();
@@ -78,7 +79,7 @@ pub(super) fn forget(fd: c_int) {
 
 /// Whether I/O `call` on `fd` may go to libc.
 pub(super) fn io_allowed(call: &'static str, fd: c_int) -> bool {
-    if COUNT.load(Ordering::Acquire) == 0 || fd <= 2 {
+    if COUNT.load(Ordering::Acquire) == 0 || fd <= 2 || in_forked_child() {
         return true;
     }
     {
@@ -113,16 +114,14 @@ fn identity(fd: c_int) -> Option<Identity> {
     Some((stat.st_dev, stat.st_ino))
 }
 
-/// `close(2)`.
+/// Readies `fd` for a close that is about to happen, as every close does
+/// first; returns whether `fd` may be a placeholder, whose close the driver
+/// must hear of once it happened.
 ///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn close(fd: c_int) -> c_int {
-    // A simulated socket's address goes before close returns, as Linux's
-    // does, unless another fd still refers to the socket; the driver reports
-    // the rest of the close when it next runs.
+/// A simulated socket's address goes before the close returns, as Linux's
+/// does, unless another fd still refers to the socket; the driver reports
+/// the rest of the close when it next runs.
+pub(super) fn closing(fd: c_int) -> bool {
     let placeholder = may_be_placeholder(fd);
     if placeholder {
         let _ = simulated_socket(fd, |world, h| {
@@ -132,8 +131,34 @@ pub unsafe extern "C" fn close(fd: c_int) -> c_int {
             Ok(())
         });
     }
-    forget(fd);
+    placeholder
+}
+
+/// Forgets every fd from `first` to `last` that was made inside a
+/// simulation, as [`forget`] does one.
+pub(super) fn forget_range(first: c_int, last: c_int) {
+    if COUNT.load(Ordering::Acquire) == 0 || first > last || in_forked_child() {
+        return;
+    }
+    let mut fds = recorded();
+    fds.retain(|fd, _| !(first..=last).contains(fd));
+    COUNT.store(fds.len(), Ordering::Release);
+}
+
+/// `close(2)`.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn close(fd: c_int) -> c_int {
     let real = real!(c"close" as unsafe extern "C" fn(c_int) -> c_int);
+    if in_forked_child() {
+        // SAFETY: forwarded unchanged.
+        return unsafe { real(fd) };
+    }
+    let placeholder = closing(fd);
+    forget(fd);
     // SAFETY: forwarded unchanged.
     let result = unsafe { real(fd) };
     if placeholder {

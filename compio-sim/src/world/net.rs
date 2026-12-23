@@ -266,6 +266,26 @@ impl Stream {
     fn closed_both_ways(&self) -> bool {
         self.write_shut && self.eof
     }
+
+    /// Whether a read reports the reset: one no call has reported yet, unless
+    /// it came after the peer's FIN on a TCP stream, which a read sees
+    /// instead, as on Linux (`tcp_recvmsg` checks `SOCK_DONE` first): the
+    /// error is left for `SO_ERROR` or the next write.
+    fn read_reports_reset(&self, unix: bool) -> bool {
+        self.reset && !self.reset_reported && (unix || !self.eof)
+    }
+
+    /// The error a reset leaves, as Linux's `sk_err`: `ETIMEDOUT` when
+    /// keep-alive gave up (`tcp_write_err`, in any state), `EPIPE` for an RST
+    /// after the peer's FIN on a TCP stream (`tcp_reset` in CLOSE_WAIT), and
+    /// `ECONNRESET` otherwise.
+    fn reset_error(&self, unix: bool) -> i32 {
+        match (self.timed_out, self.eof && !unix) {
+            (true, _) => libc::ETIMEDOUT,
+            (false, true) => libc::EPIPE,
+            (false, false) => libc::ECONNRESET,
+        }
+    }
 }
 
 /// A datagram waiting to be read.
@@ -324,6 +344,10 @@ pub(crate) struct Net {
     nat_gone: BTreeSet<SocketAddr>,
     // The number of NAT addresses handed out so far.
     nat_addresses: u32,
+    // The socket bound to each Unix socket file, by machine and inode: as
+    // on Linux, a path finds a socket through its file, whatever the file
+    // is named now.
+    unix_nodes: BTreeMap<(Host, u64), SimHandle>,
     // The next abstract name a Unix autobind tries, per machine.
     next_unix_name: BTreeMap<Host, u32>,
     // The IPv6 sockets bound to `[::]` that take IPv4 traffic too.
@@ -354,6 +378,9 @@ pub(crate) struct Net {
     time_wait_earliest: Duration,
     // How many TIME_WAIT entries hold each (host, port).
     time_wait_ports: BTreeMap<(Host, u16), usize>,
+    // Sockets closed lately, the host they were on, and when the last
+    // packet they sent arrives: a RST they answer with arrives no earlier.
+    closed_in_flight: Vec<(SimHandle, Host, Duration)>,
     // The machines that are powered off: they answer nothing.
     pub(crate) down: BTreeSet<Host>,
     // A running hash of every datagram sent on the network, in order.
@@ -408,6 +435,9 @@ pub(crate) enum Packet {
         from: Addr,
         to: Addr,
         to_host: Host,
+        // The Unix socket a path led to, found through its file: it, not the
+        // socket bound to its name now, takes the packet.
+        target: Option<SimHandle>,
     },
     SynAck {
         client: SimHandle,
@@ -433,6 +463,8 @@ pub(crate) enum Packet {
         to_host: Host,
         data: Vec<u8>,
         tos: u8,
+        // As for `Syn`.
+        target: Option<SimHandle>,
     },
 }
 

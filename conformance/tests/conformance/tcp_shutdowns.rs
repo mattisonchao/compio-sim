@@ -159,4 +159,92 @@ conformance! {
         let (_server, _) = ul.accept().await.unwrap();
         blocked_write_ends_with_epipe(client).await;
     }
+
+    /// Pins: an RST that answers our write after the peer's FIN (CLOSE_WAIT) leaves EPIPE, not ECONNRESET: SO_ERROR reads EPIPE once, a read sees the FIN (0) whether before or after SO_ERROR, and a write fails with EPIPE.
+    async fn a_reset_after_the_peers_fin_leaves_epipe() {
+        let l = listener();
+        let name = l.local_addr().unwrap();
+        for read_first in [false, true] {
+            let c = tcp();
+            c.connect(&name).unwrap();
+            drop(l.accept().unwrap().0);
+            settle().await;
+            // The peer is gone: it answers with an RST.
+            assert_eq!(c.send(&[7; 100]).unwrap(), 100);
+            settle().await;
+            let mut buf = [MaybeUninit::uninit(); 8];
+            if read_first {
+                assert_eq!(c.recv(&mut buf).unwrap(), 0);
+            }
+            let err = c.take_error().unwrap().expect("the reset is pending");
+            assert_eq!(err.raw_os_error(), Some(libc::EPIPE));
+            assert!(c.take_error().unwrap().is_none());
+            assert_eq!(c.recv(&mut buf).unwrap(), 0);
+            assert_eq!(errno(c.send(b"x")), Some(libc::EPIPE));
+        }
+    }
+
+    /// Pins: an RST after our own shutdown for writing (the peer closes with our data unread) is reported by the next write, ECONNRESET, before EPIPE, as `sk_stream_error` returns a pending error; or by the next read, which then sees the end. Either way, a read after it returns 0.
+    async fn a_reset_after_our_own_shutdown_is_reported_once() {
+        let l = listener();
+        let name = l.local_addr().unwrap();
+        for read_first in [false, true] {
+            let c = tcp();
+            c.connect(&name).unwrap();
+            let (s, _) = l.accept().unwrap();
+            assert_eq!(c.send(b"unread").unwrap(), 6);
+            c.shutdown(Shutdown::Write).unwrap();
+            settle().await;
+            drop(s);
+            settle().await;
+            let mut buf = [MaybeUninit::uninit(); 8];
+            if read_first {
+                assert_eq!(errno(c.recv(&mut buf)), Some(libc::ECONNRESET));
+            } else {
+                assert_eq!(errno(c.send(b"x")), Some(libc::ECONNRESET));
+            }
+            assert_eq!(c.recv(&mut buf).unwrap(), 0);
+            assert_eq!(errno(c.send(b"x")), Some(libc::EPIPE));
+            assert!(c.take_error().unwrap().is_none());
+        }
+    }
+
+    /// Pins: a connection reset while it waits in the accept queue is still accepted: what the client sent before its abortive close (SO_LINGER zero) reads first, then the read fails with ECONNRESET, getpeername with ENOTCONN, and a write with EPIPE. With nothing sent, the first read fails. A graceful close instead leaves the data, then the end, and the peer.
+    async fn a_connection_reset_in_the_accept_queue_is_accepted_reset() {
+        let l = listener();
+        let name = l.local_addr().unwrap();
+        l.set_nonblocking(true).unwrap();
+        for (sent, abort) in [(true, true), (false, true), (true, false)] {
+            let c = tcp();
+            c.connect(&name).unwrap();
+            if sent {
+                assert_eq!(c.send(b"abc").unwrap(), 3);
+            }
+            settle().await;
+            if abort {
+                c.set_linger(Some(Duration::ZERO)).unwrap();
+            }
+            drop(c);
+            settle().await;
+            let (s, _) = l.accept().unwrap();
+            s.set_nonblocking(true).unwrap();
+            let (mut got, mut buf) = (0, [MaybeUninit::uninit(); 8]);
+            let end = loop {
+                match s.recv(&mut buf) {
+                    Ok(0) => break None,
+                    Ok(n) => got += n,
+                    Err(e) => break e.raw_os_error(),
+                }
+            };
+            assert_eq!(got, if sent { 3 } else { 0 }, "sent {sent}, abort {abort}");
+            if abort {
+                assert_eq!(end, Some(libc::ECONNRESET));
+                assert_eq!(errno(s.peer_addr()), Some(libc::ENOTCONN));
+                assert_eq!(errno(s.send(b"x")), Some(libc::EPIPE));
+            } else {
+                assert_eq!(end, None);
+                assert!(s.peer_addr().is_ok());
+            }
+        }
+    }
 }

@@ -15,6 +15,7 @@ use super::log::{self, Reason};
 use super::multicast::{deliver, is_many};
 use super::options::{arm_keepalive, clear_keepalive, heard};
 use super::packet::{flow_hash, is_unix, transmit_from};
+use super::unix::listener_for;
 use super::{Addr, Kind, Packet, Received, Socket, SocketState, Stream};
 use crate::Stream as RandomStream;
 use crate::world::tcp_info::Counters;
@@ -69,16 +70,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             from,
             to,
             to_host,
+            target,
         } => {
-            let listener = st
-                .net
-                .listeners
-                .get(&(to_host, to.clone()))
-                .copied()
-                .or_else(|| match &to {
-                    Addr::Inet(_) => st.net.lookup(Kind::Stream, to_host, &to),
-                    Addr::Unix(_) | Addr::Abstract(_) => None,
-                });
+            let listener = listener_for(st, to_host, &to, target);
             // A `SO_REUSEPORT` group spreads connections over its listening
             // sockets: by its program, run on the SYN's (empty) payload, or
             // at random.
@@ -280,12 +274,15 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     read_by_peer(st, Some(from), data.len());
                 }
                 _ => {
-                    // The receiver is gone: answer with a RST.
                     log::dropped_on_arrival(st, Reason::Closed);
+                    // The receiver is gone: answer with a RST, from its
+                    // machine and behind what it sent before it closed.
+                    let (closed_host, after) = st.net.closed_route(to, st.now);
                     abort_after_close(st, to, Late::Data);
                     let unix = is_unix(st, from);
-                    let host = st.socket(from).map_or(st.host, |s| s.host);
-                    transmit_from(st, host, unix, Duration::ZERO, Packet::Rst { to: from });
+                    let host =
+                        closed_host.unwrap_or_else(|| st.socket(from).map_or(st.host, |s| s.host));
+                    transmit_from(st, host, unix, after, Packet::Rst { to: from });
                 }
             }
         }
@@ -303,8 +300,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 peer_fin_after_close(st, to);
             }
             heard(st, to);
-            // After the peer's FIN, keep-alive has nothing left to watch.
-            clear_keepalive(st, to);
+            // Keep-alive goes on probing in CLOSE_WAIT, as on Linux, until the
+            // connection is closed both ways (see `Socket::probing`).
         }
         Packet::Rst { to } => {
             if !break_connection(st, to) {
@@ -318,6 +315,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             to_host,
             data,
             tos,
+            target,
         } => {
             // A multicast group or a broadcast address: every socket on the
             // host that takes it gets a copy.
@@ -346,7 +344,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 Addr::Unix(_) | Addr::Abstract(_) => (to_host, to),
             };
-            let Some(receiver) = st.net.lookup(Kind::Dgram, to_host, &to) else {
+            let Some(receiver) = target.or_else(|| st.net.lookup(Kind::Dgram, to_host, &to)) else {
                 log::dropped_on_arrival(st, Reason::Unreachable);
                 port_unreachable(st, sender, &to);
                 return;

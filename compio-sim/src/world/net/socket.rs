@@ -65,6 +65,19 @@ impl Socket {
         self.kind == Kind::Dgram
     }
 
+    /// The error of a read with `MSG_OOB`, as Linux gives it with no urgent
+    /// data, which the simulated network never sends: `ENOTCONN` on a TCP
+    /// listener, `EINVAL` on any other stream, `EOPNOTSUPP` on a Unix
+    /// datagram socket. A UDP socket ignores the flag.
+    pub(crate) fn oob_read_error(&self) -> Option<i32> {
+        match (self.kind, &self.state) {
+            (Kind::Dgram, _) if self.is_unix() => Some(libc::EOPNOTSUPP),
+            (Kind::Dgram, _) => None,
+            (_, SocketState::Listening { .. }) if !self.is_unix() => Some(libc::ENOTCONN),
+            _ => Some(libc::EINVAL),
+        }
+    }
+
     fn unspecified(&self) -> Addr {
         match self.family {
             libc::AF_INET6 => Addr::Inet(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))),
@@ -176,6 +189,7 @@ impl Socket {
     /// connect, or a reset no call has reported yet. A failed connect leaves
     /// the socket free to connect again.
     fn take_error(&mut self) -> Option<i32> {
+        let unix = self.is_unix();
         match &mut self.state {
             SocketState::Dgram(d) => d.error.take(),
             SocketState::Connecting { result, .. } => {
@@ -185,11 +199,7 @@ impl Socket {
             }
             SocketState::Stream(s) if s.reset && !s.reset_reported => {
                 s.reset_reported = true;
-                Some(if s.timed_out {
-                    libc::ETIMEDOUT
-                } else {
-                    libc::ECONNRESET
-                })
+                Some(s.reset_error(unix))
             }
             _ => None,
         }
@@ -322,17 +332,19 @@ impl Socket {
 
 /// The buffer size Linux keeps for a `SO_SNDBUF` or `SO_RCVBUF` request: the
 /// request capped at the system maximum, doubled for bookkeeping overhead,
-/// and no smaller than the minimum. `getsockopt` reports it.
+/// and no smaller than the minimum. `getsockopt` reports it. As Linux
+/// (`min_t(u32, ..)`), the request is unsigned: -1 is a huge one.
 fn buffer_size(name: i32, value: &[u8]) -> io::Result<i32> {
     // The defaults of `net.core.wmem_max`/`rmem_max` and the kernel's
     // minimums.
-    const MAX: i32 = 212_992;
+    const MAX: u32 = 212_992;
     let min = if name == libc::SO_SNDBUF { 4608 } else { 2304 };
     let requested = match value.len() {
-        4.. => i32::from_ne_bytes(value[..4].try_into().expect("four bytes")),
+        4.. => u32::from_ne_bytes(value[..4].try_into().expect("four bytes")),
         _ => return Err(errno(libc::EINVAL)),
     };
-    Ok((requested.clamp(0, MAX) * 2).max(min))
+    let kept = i32::try_from(requested.min(MAX)).expect("the maximum fits");
+    Ok((kept * 2).max(min))
 }
 
 /// Whether the option `key` is a switch, which Linux keeps as 0 or 1.

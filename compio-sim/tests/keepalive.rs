@@ -184,3 +184,62 @@ fn without_keepalive_a_partitioned_idle_connection_waits() {
         })
         .unwrap();
 }
+
+/// A machine named `closer` whose server sends its FIN on each connection
+/// (shuts down writing) and keeps it open.
+async fn closer_machine() -> Machine {
+    let dc = machine::add_datacenter();
+    let m = machine::add("closer", dc);
+    process::spawn_on(m, "closer", || async {
+        let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+        let mut held = Vec::new();
+        loop {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            conn.shutdown().await.unwrap();
+            held.push(conn);
+        }
+    });
+    compio::time::sleep(Duration::from_millis(1)).await;
+    m
+}
+
+/// Keep-alive probes in CLOSE_WAIT too, as Linux's `tcp_keepalive_timer`
+/// does: a peer that sent its FIN and then went silent is given up on with
+/// `ETIMEDOUT` (`tcp_write_err`), which `SO_ERROR` or the next write
+/// reports once. A read sees the FIN, before or after. Pinned on Linux
+/// 6.18, with the peer's packets dropped in a network namespace.
+#[test]
+fn keepalive_gives_up_on_a_peer_silent_after_its_fin() {
+    for write_first in [false, true] {
+        sim(0)
+            .block_on(async move {
+                let m = closer_machine().await;
+                let conn = TcpStream::connect("closer:80").await.unwrap();
+                let keepalive = TcpKeepalive::new()
+                    .with_time(IDLE)
+                    .with_interval(INTERVAL)
+                    .with_retries(RETRIES);
+                SockRef::from(&conn).set_tcp_keepalive(&keepalive).unwrap();
+                let mut conn = conn;
+                assert_eq!(read(&mut conn).await.unwrap(), 0);
+                net::partition(Group::outside(), m);
+                compio::time::sleep(IDLE + INTERVAL * (RETRIES + 1)).await;
+                let errno = |e: io::Error| e.raw_os_error();
+                if write_first {
+                    let BufResult(res, _) = conn.write(b"x".to_vec()).await;
+                    assert_eq!(res.map_err(errno), Err(Some(libc::ETIMEDOUT)));
+                    let BufResult(res, _) = conn.write(b"x".to_vec()).await;
+                    assert_eq!(res.map_err(errno), Err(Some(libc::EPIPE)));
+                } else {
+                    let sock = SockRef::from(&conn);
+                    let err = sock.take_error().unwrap().map(errno);
+                    assert_eq!(err, Some(Some(libc::ETIMEDOUT)));
+                    assert!(sock.take_error().unwrap().is_none());
+                }
+                assert_eq!(read(&mut conn).await.unwrap(), 0);
+                let BufResult(res, _) = conn.write(b"x".to_vec()).await;
+                assert_eq!(res.map_err(errno), Err(Some(libc::EPIPE)));
+            })
+            .unwrap();
+    }
+}

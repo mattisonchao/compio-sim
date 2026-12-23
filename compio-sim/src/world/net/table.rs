@@ -196,6 +196,29 @@ impl Net {
             .map(|t| t.host)
     }
 
+    /// Socket `conn` on `host` closed; the last packet it sent arrives at
+    /// `at`.
+    pub(super) fn note_closed(&mut self, now: Duration, conn: SimHandle, host: Host, at: Duration) {
+        self.closed_in_flight.retain(|c| c.2 > now);
+        if at > now {
+            self.closed_in_flight.push((conn, host, at));
+        }
+    }
+
+    /// Where a packet from `conn`, closed, leaves from, if known, and the
+    /// time it must not arrive before: as a stream's packets, it travels
+    /// behind what the socket sent.
+    pub(super) fn closed_route(&self, conn: SimHandle, now: Duration) -> (Option<Host>, Duration) {
+        match self
+            .closed_in_flight
+            .iter()
+            .find(|c| c.0 == conn && c.2 > now)
+        {
+            Some(c) => (Some(c.1), c.2),
+            None => (self.closing_host(conn), Duration::ZERO),
+        }
+    }
+
     /// `host` lost power: its connections in TIME_WAIT are gone.
     pub(crate) fn forget_time_wait(&mut self, host: Host) {
         self.retain_time_wait(|t| t.host != host);
@@ -227,6 +250,9 @@ impl Net {
     }
 
     pub(super) fn unbind(&mut self, kind: Kind, host: Host, addr: &Addr, h: SimHandle) {
+        if matches!(addr, Addr::Unix(Some(_))) {
+            self.unix_nodes.retain(|_, s| *s != h);
+        }
         self.dual_stack.remove(&h);
         self.picked_port.remove(&h);
         let key = (kind, host, addr.clone());

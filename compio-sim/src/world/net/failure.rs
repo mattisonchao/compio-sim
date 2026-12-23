@@ -103,19 +103,14 @@ pub(super) fn break_connection(st: &mut State, h: SimHandle) {
 }
 
 /// The error a reset left on stream `h` that no call has reported yet, which
-/// the next write returns, as the next read would: `ECONNRESET`, or
-/// `ETIMEDOUT` when keep-alive gave up. Writes after it fail with `EPIPE`.
-/// A reset after the peer's FIN (CLOSE_WAIT) leaves `EPIPE` too, as on
-/// Linux, and a Unix stream whose peer is gone always gives `EPIPE`.
+/// the next write returns (see `Stream::reset_error`), even after its own
+/// shutdown, as Linux's `sk_stream_error` does. Writes after it fail with
+/// `EPIPE`, and a Unix stream whose peer is gone always gives `EPIPE`.
 pub(super) fn unreported_reset(st: &mut State, h: SimHandle, unix: bool) -> Option<i32> {
     let s = stream_mut(st, h)?;
-    if unix || !s.reset || s.reset_reported || s.eof || s.write_shut {
+    if unix || !s.reset || s.reset_reported {
         return None;
     }
     s.reset_reported = true;
-    Some(if s.timed_out {
-        libc::ETIMEDOUT
-    } else {
-        libc::ECONNRESET
-    })
+    Some(s.reset_error(false))
 }

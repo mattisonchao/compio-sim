@@ -21,6 +21,7 @@ compio-sim: `my_test` is not deterministic with seed 0, at step 8: first run: wa
   after it, second run:
     step 9: wake task 2 on the root runtime, spawned at tests/my_test.rs:12:21, in the future passed to block_on
 replay with COMPIO_SIM_SEED=0 COMPIO_SIM_CHECK_DETERMINISM=1 cargo test my_test
+(built with --cfg compio_sim: keep the same RUSTFLAGS, or the replay runs no simulated test)
 ```
 
 The check doubles the cost of a sweep. A divergence usually shows on any seed, so a long CI sweep can check a sample: `COMPIO_SIM_CHECK_DETERMINISM_SEEDS=8` (or `Config::check_determinism_seeds(8)`) checks the first 8 seeds and runs the rest once. With the check on, replaying one seed with `COMPIO_SIM_SEED` always checks it, whatever `COMPIO_SIM_CHECK_DETERMINISM_SEEDS` says.

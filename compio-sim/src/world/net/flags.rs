@@ -18,14 +18,16 @@ pub(super) fn check_send(st: &State, h: SimHandle, flags: SendFlags) -> io::Resu
     Ok(())
 }
 
-/// Fails a read of urgent data on a stream socket with `EINVAL`, as Linux
-/// does when there is none, and a read of a TCP or UDP socket's error queue
-/// with `EAGAIN`: the network queues no error there. A Unix socket ignores
-/// `MSG_ERRQUEUE`.
+/// Fails a read of urgent data as Linux does when there is none, by socket
+/// kind (see `Socket::oob_read_error`), and a read of a TCP or UDP socket's
+/// error queue with `EAGAIN`: the network queues no error there. A Unix
+/// socket ignores `MSG_ERRQUEUE`.
 pub(super) fn check_recv(st: &State, h: SimHandle, flags: RecvFlags) -> io::Result<()> {
     // Most reads carry neither flag: look the socket up only for one that does.
-    if flags.bits() & libc::MSG_OOB.cast_unsigned() != 0 && !st.socket(h)?.is_datagram() {
-        return Err(errno(libc::EINVAL));
+    if flags.bits() & libc::MSG_OOB.cast_unsigned() != 0
+        && let Some(e) = st.socket(h)?.oob_read_error()
+    {
+        return Err(errno(e));
     }
     if flags.bits() & libc::MSG_ERRQUEUE.cast_unsigned() != 0 && !st.socket(h)?.is_unix() {
         return Err(errno(libc::EAGAIN));

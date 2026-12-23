@@ -142,7 +142,7 @@ impl Disk {
     }
 
     /// Remove every `fail_at`, `crash_at`, `pause_at` and `land_cancelled_at`
-    /// not triggered yet.
+    /// not triggered yet. A restart does not: see [`restart`](Self::restart).
     pub fn stop_failing(self) {
         self.with(|st| st.disk_mut().stop_failing());
     }
@@ -168,6 +168,15 @@ impl Disk {
     /// handles fail with `EBADF`), and the disk serves operations again. An
     /// operation still in flight fails, with `EIO` (or `EBADF` on a file it
     /// closed): it never runs on the restarted disk.
+    ///
+    /// The `fail_at`, `crash_at`, `pause_at` and `land_cancelled_at` rules
+    /// not triggered yet, and the [`DiskFaults`], last across a restart or a
+    /// [`boot`](Self::boot), and keep counting operations where they were:
+    /// a test can set a crash for after the restart. [`stop_failing`]
+    /// removes the rules; a [machine wipe](crate::machine::wipe) replaces the
+    /// disk, rules and faults with it.
+    ///
+    /// [`stop_failing`]: Self::stop_failing
     pub fn restart(self) {
         self.with(|st| st.restart(None));
     }

@@ -228,6 +228,7 @@ pub(super) fn send(
             to_host,
             data: data.clone(),
             tos,
+            target: None,
         };
         last = last.max(transmit_from(st, src, false, after, packet));
     }

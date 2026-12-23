@@ -146,6 +146,7 @@ pub(super) fn transmit_from(
             to_host,
             data,
             tos,
+            target,
         } = &flight.packet
     {
         let copy = Packet::Datagram {
@@ -155,6 +156,7 @@ pub(super) fn transmit_from(
             to_host: *to_host,
             data: data.clone(),
             tos: *tos,
+            target: *target,
         };
         let copy = new_flight(st, link, copy);
         log::duplicated(st, &copy);

@@ -19,7 +19,7 @@ use super::flags::{check_recv, check_send};
 use super::log;
 use super::multicast::{self, is_many};
 use super::packet::transmit;
-use super::unix::check_unix_receiver;
+use super::unix::unix_receiver;
 use super::waiters;
 use super::{Addr, Kind, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
@@ -129,7 +129,7 @@ fn send_now(
                 autobind(st, h, None)?;
             }
             let socket = st.socket(h)?;
-            let dest = match addr {
+            let mut dest = match addr {
                 Some(a) => {
                     check_length(unix, a)?;
                     socket.check_family(a)?;
@@ -175,10 +175,14 @@ fn send_now(
                 let tos = st.socket(h)?.send_tos(control);
                 return multicast::send(st, h, *d, data, tos);
             }
-            // A Unix destination must be a socket that is there.
-            if unix {
-                check_unix_receiver(st, h, &dest, addr.is_none())?;
-            }
+            // A Unix destination must be a socket that is there, as Linux finds
+            // it before it sends, and one connected to another socket takes
+            // nothing from this one (`EPERM`).
+            let target = if unix {
+                Some(unix_receiver(st, h, &mut dest, addr.is_some())?)
+            } else {
+                None
+            };
             let socket = st.socket(h)?;
             let tos = socket.send_tos(control);
             let to_host = st.net.route(socket.host, &dest);
@@ -213,6 +217,7 @@ fn send_now(
                     to_host,
                     data,
                     tos,
+                    target,
                 },
             );
             Ok(len)
@@ -391,13 +396,9 @@ fn poll_recv(
                     ..RecvMeta::new(n)
                 }));
             }
-            if stream.reset && !stream.reset_reported {
+            if stream.read_reports_reset(family == libc::AF_UNIX) {
                 stream.reset_reported = true;
-                let code = if stream.timed_out {
-                    libc::ETIMEDOUT
-                } else {
-                    libc::ECONNRESET
-                };
+                let code = stream.reset_error(family == libc::AF_UNIX);
                 return Poll::Ready(Err(errno(code)));
             }
             if stream.eof || stream.read_shut || stream.reset {

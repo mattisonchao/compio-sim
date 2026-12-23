@@ -347,9 +347,8 @@ fn poll_recv(
     control: &mut [u8],
     flags: RecvFlags,
 ) -> Poll<io::Result<RecvMeta>> {
-    // A read of a TCP or UDP socket's error queue never waits, as on Linux,
-    // and the simulated network queues no error there (a Unix socket has no
-    // error queue: the flag is ignored).
+    // As on Linux, a read of a TCP or UDP socket's error queue never waits;
+    // the network queues no error there. A Unix socket ignores the flag.
     if flags.bits() & libc::MSG_ERRQUEUE.cast_unsigned() != 0 && !st.socket(h)?.is_unix() {
         return Poll::Ready(Err(errno(libc::EAGAIN)));
     }
@@ -396,13 +395,17 @@ fn poll_recv(
     match &mut socket.state {
         SocketState::Stream(stream) => {
             if !stream.inbox.is_empty() {
+                // TCP with `MSG_TRUNC` discards; a Unix stream ignores it.
+                let copy = !(trunc && family != libc::AF_UNIX);
                 let mut n = 0;
                 'fill: for buf in bufs.iter_mut() {
                     for b in buf.iter_mut() {
                         if n == limit {
                             break 'fill;
                         }
-                        *b = stream.inbox[n];
+                        if copy {
+                            *b = stream.inbox[n];
+                        }
                         n += 1;
                     }
                 }

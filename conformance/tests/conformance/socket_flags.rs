@@ -73,4 +73,29 @@ conformance! {
             assert_eq!(socket.recv_with_flags(&mut buf[..4], libc::MSG_WAITALL).unwrap(), 4);
         }
     }
+
+    /// Pins: recv with MSG_TRUNC on a TCP stream discards what it reads, leaving the buffer as it was; with MSG_PEEK it only counts.
+    async fn tcp_recv_trunc_discards() {
+        let listener = TcpListener::bind(any_local()).await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        server.write_all(b"hello".to_vec()).await.0.unwrap();
+        sleep(Duration::from_millis(20)).await;
+        let socket = SockRef::from(&client);
+        let mut buf = [MaybeUninit::new(b'.'); 3];
+        let flags = libc::MSG_TRUNC | libc::MSG_PEEK | libc::MSG_WAITALL;
+        assert_eq!(socket.recv_with_flags(&mut buf, flags).unwrap(), 3);
+        let n = socket.recv_with_flags(&mut buf, libc::MSG_TRUNC | libc::MSG_WAITALL).unwrap();
+        assert_eq!(n, 3);
+        // SAFETY: every byte was set when the buffer was made.
+        #[allow(unsafe_code)]
+        let kept: Vec<u8> = buf.iter().map(|b| unsafe { b.assume_init() }).collect();
+        assert_eq!(kept, b"...");
+        let mut rest = [MaybeUninit::<u8>::uninit(); 2];
+        assert_eq!(socket.recv_with_flags(&mut rest, libc::MSG_WAITALL).unwrap(), 2);
+        // SAFETY: recv filled both bytes.
+        #[allow(unsafe_code)]
+        let rest: Vec<u8> = rest.iter().map(|b| unsafe { b.assume_init() }).collect();
+        assert_eq!(rest, b"lo");
+    }
 }

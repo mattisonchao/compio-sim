@@ -1,12 +1,64 @@
 //! `O_DIRECT` I/O, as database engines use it: offsets and lengths in whole
-//! logical blocks (512 bytes on the disks the kernel side runs on).
+//! logical blocks (512 bytes on the disks the kernel side runs on). The
+//! buffers start on a 512-byte boundary too, as such a disk's DMA alignment
+//! asks; the simulated disk does not check that.
 #![allow(unsafe_code)]
 
+use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 
+use compio::buf::{IoBuf, IoBufMut, SetLen};
 use compio::fs::{File, OpenOptions};
 use compio::io::{AsyncReadAt, AsyncWriteAtExt};
 use compio_sim_conformance::{Scratch, conformance};
+
+/// 512 bytes on a 512-byte boundary.
+#[derive(Clone, Copy)]
+#[repr(C, align(512))]
+struct Block([u8; 512]);
+
+/// A buffer that starts on a 512-byte boundary, of `cap` bytes, `len` of
+/// them initialized.
+struct Aligned {
+    blocks: Vec<Block>,
+    cap: usize,
+    len: usize,
+}
+
+impl Aligned {
+    fn new(cap: usize, len: usize, byte: u8) -> Self {
+        let blocks = vec![Block([byte; 512]); cap.div_ceil(512).max(1)];
+        Self { blocks, cap, len }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: a Block is 512 bytes with no padding (repr(C), one array).
+        unsafe { std::slice::from_raw_parts(self.blocks.as_ptr().cast(), self.blocks.len() * 512) }
+    }
+}
+
+impl IoBuf for Aligned {
+    fn as_init(&self) -> &[u8] {
+        &self.bytes()[..self.len]
+    }
+}
+
+impl SetLen for Aligned {
+    unsafe fn set_len(&mut self, len: usize) {
+        self.len = len;
+    }
+}
+
+impl IoBufMut for Aligned {
+    fn as_uninit(&mut self) -> &mut [MaybeUninit<u8>] {
+        let n = self.blocks.len() * 512;
+        // SAFETY: as in `bytes`; every byte was initialized when made.
+        let all = unsafe {
+            std::slice::from_raw_parts_mut(self.blocks.as_mut_ptr().cast::<MaybeUninit<u8>>(), n)
+        };
+        &mut all[..self.cap]
+    }
+}
 
 async fn direct(path: &std::path::Path, extra: i32) -> File {
     OpenOptions::new()
@@ -20,7 +72,7 @@ async fn direct(path: &std::path::Path, extra: i32) -> File {
 }
 
 async fn write(f: &mut File, len: usize, at: u64) -> Option<i32> {
-    f.write_all_at(vec![7u8; len], at)
+    f.write_all_at(Aligned::new(len, len, 7), at)
         .await
         .0
         .err()
@@ -28,7 +80,7 @@ async fn write(f: &mut File, len: usize, at: u64) -> Option<i32> {
 }
 
 async fn read(f: &File, len: usize, at: u64) -> Result<usize, i32> {
-    f.read_at(Vec::with_capacity(len), at)
+    f.read_at(Aligned::new(len, 0, 0), at)
         .await
         .0
         .map_err(|e| e.raw_os_error().unwrap())

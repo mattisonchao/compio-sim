@@ -2,10 +2,12 @@
 //! them out. Each removal here is made durable (the directory is synced)
 //! before the next file is created.
 //!
-//! On a real disk, files that other tests and processes create in the same
-//! block group can take a freed number first, so there each case gets a few
-//! tries in fresh directories and passes if one shows it. The simulated disk
-//! is the test's own: one try must.
+//! On a real disk, files that other tests and processes create or remove in
+//! the same block group can take a freed number first, or free a lower one
+//! that the next file takes instead, so there a new file must take a freed
+//! number no higher than ours (never a fresh one above it), and each case
+//! gets a few tries in fresh directories. The simulated disk is the test's
+//! own: one try must give exactly the freed number.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -14,6 +16,16 @@ use compio::fs::File;
 use compio_sim_conformance::{Scratch, conformance};
 
 const TRIES: usize = if cfg!(compio_sim) { 1 } else { 20 };
+
+/// Whether a new file's number `got` reuses `freed`: exactly on the simulated
+/// disk; on a real one, `freed` or a lower number freed meanwhile.
+fn freed_again(got: u64, freed: u64) -> bool {
+    if cfg!(compio_sim) {
+        got == freed
+    } else {
+        got <= freed
+    }
+}
 
 async fn create(p: &Path) -> u64 {
     compio::fs::write(p, b"x".to_vec()).await.0.unwrap();
@@ -38,7 +50,8 @@ async fn lowest_first() -> Result<(), String> {
     sync_dir(&d).await;
     let got = [create(&dir.join("d")).await, create(&dir.join("e")).await];
     let f = create(&dir.join("f")).await;
-    if got == [a, c] && f > c {
+    let fresh = !cfg!(compio_sim) || f > c;
+    if freed_again(got[0], a) && freed_again(got[1], c) && got[0] != got[1] && fresh {
         Ok(())
     } else {
         Err(format!("freed {a}, {c}: got {got:?} then {f}"))
@@ -58,7 +71,7 @@ async fn after_replace() -> Result<(), String> {
     sync_dir(&d).await;
     let cfg = compio::fs::metadata(dir.join("cfg")).await.unwrap().ino();
     let next = create(&dir.join("cfg.tmp")).await;
-    if cfg == first && next == old {
+    if cfg == first && freed_again(next, old) {
         Ok(())
     } else {
         Err(format!(
@@ -79,7 +92,7 @@ async fn until_closed() -> Result<(), String> {
     let k = create(&dir.join("k")).await;
     held.close().await.unwrap();
     let l = create(&dir.join("l")).await;
-    if k != j && l == j {
+    if k != j && freed_again(l, j) {
         Ok(())
     } else {
         Err(format!("held {j}: while open {k}, after close {l}"))

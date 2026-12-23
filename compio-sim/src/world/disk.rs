@@ -8,6 +8,10 @@ use compio::driver::sim::OpId;
 
 use super::fs::{Fs, OpenFile};
 
+mod trace;
+
+use trace::OpTrace;
+
 /// The kinds of disk operations, for [`OpFilter`] and the op trace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -178,7 +182,7 @@ pub(crate) enum Admit {
 pub(crate) struct Disk {
     pub(crate) fs: Fs,
     rules: Vec<Rule>,
-    trace: Vec<TraceEntry>,
+    trace: OpTrace,
     /// Lost power through `crash_at`: every operation fails until a restart.
     pub(crate) crashed: bool,
     pub(crate) gates: HashMap<OpId, Gate>,
@@ -192,7 +196,7 @@ impl Disk {
         Self {
             fs: Fs::new(),
             rules: Vec::new(),
-            trace: Vec::new(),
+            trace: OpTrace::default(),
             crashed: false,
             gates: HashMap::new(),
             faults: DiskFaults::default(),
@@ -230,18 +234,11 @@ impl Disk {
     }
 
     pub(crate) fn ops(&self, filter: &OpFilter) -> u64 {
-        self.trace
-            .iter()
-            .filter(|e| filter.matches(e.kind, &e.paths))
-            .count() as u64
+        self.trace.count(filter)
     }
 
     pub(crate) fn trace(&self, path: &Path) -> Vec<TraceEntry> {
-        self.trace
-            .iter()
-            .filter(|e| e.paths.iter().any(|p| p == path))
-            .cloned()
-            .collect()
+        self.trace.naming(path)
     }
 
     /// Count a new operation and decide what happens to it. Returns the
@@ -275,17 +272,7 @@ impl Disk {
             }
             false
         });
-        self.trace.push(TraceEntry {
-            number: self.trace.len() as u64 + 1,
-            kind,
-            paths,
-            offset,
-            len,
-            advice,
-            result: None,
-            at: now,
-        });
-        let entry = self.trace.len() - 1;
+        let entry = self.trace.push(kind, paths, offset, len, advice, now);
         let admit = match (crash, fail) {
             (Some(CrashPoint::Before), _) => Admit::CrashBefore,
             (crash, Some(e)) => Admit::Fail {
@@ -302,7 +289,7 @@ impl Disk {
     }
 
     pub(crate) fn finish(&mut self, entry: usize, result: Result<usize, i32>) {
-        self.trace[entry].result = Some(result);
+        self.trace.finish(entry, result);
     }
 }
 

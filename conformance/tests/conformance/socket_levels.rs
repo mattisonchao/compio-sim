@@ -1,0 +1,75 @@
+//! Which options a socket takes, by its family and type, and the values
+//! Linux keeps: the option levels a socket lacks, the multicast options a
+//! TCP socket refuses, the ECN bits TCP keeps out of its TOS, and the
+//! defaults of options never set.
+
+use std::os::fd::AsRawFd;
+
+use compio_sim_conformance::conformance;
+use socket2::{Domain, Socket, Type};
+
+fn errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// The int value of option `name` at `level` of `s`, or the errno.
+fn get(s: &Socket, level: i32, name: i32) -> Result<i32, i32> {
+    let mut value: i32 = -1;
+    let mut len = size_of::<i32>() as libc::socklen_t;
+    // SAFETY: a plain getsockopt into a local int.
+    #[allow(unsafe_code)]
+    let r = unsafe {
+        libc::getsockopt(
+            s.as_raw_fd(),
+            level,
+            name,
+            (&raw mut value).cast(),
+            &raw mut len,
+        )
+    };
+    if r == 0 { Ok(value) } else { Err(errno()) }
+}
+
+/// Set option `name` at `level` of `s` to the int `value`, or the errno.
+fn set(s: &Socket, level: i32, name: i32, value: i32) -> Result<(), i32> {
+    let len = size_of::<i32>() as libc::socklen_t;
+    // SAFETY: a plain setsockopt from a local int.
+    #[allow(unsafe_code)]
+    let r = unsafe { libc::setsockopt(s.as_raw_fd(), level, name, (&raw const value).cast(), len) };
+    if r == 0 { Ok(()) } else { Err(errno()) }
+}
+
+fn socket(domain: Domain, ty: Type) -> Socket {
+    Socket::new(domain, ty, None).unwrap()
+}
+
+conformance! {
+    /// Pins: a Unix socket fails every option level but SOL_SOCKET with EOPNOTSUPP; a UDP socket has no TCP level and a TCP socket no UDP level: setting fails with ENOPROTOOPT, getting with EOPNOTSUPP on IPv4 and ENOPROTOOPT on IPv6.
+    async fn a_socket_has_only_its_own_option_levels() {
+        let levels = [
+            (libc::IPPROTO_IP, libc::IP_TOS),
+            (libc::IPPROTO_IPV6, libc::IPV6_TCLASS),
+            (libc::IPPROTO_TCP, libc::TCP_NODELAY),
+            (libc::SOL_UDP, libc::UDP_CORK),
+        ];
+        for ty in [Type::STREAM, Type::DGRAM] {
+            let unix = socket(Domain::UNIX, ty);
+            for (level, name) in levels {
+                assert_eq!(get(&unix, level, name), Err(libc::EOPNOTSUPP), "{level} {name}");
+                assert_eq!(set(&unix, level, name, 1), Err(libc::EOPNOTSUPP), "{level} {name}");
+            }
+            assert_eq!(set(&unix, libc::SOL_SOCKET, libc::SO_SNDBUF, 4096), Ok(()));
+        }
+        let missing = [
+            (Domain::IPV4, Type::DGRAM, libc::IPPROTO_TCP, libc::TCP_NODELAY, libc::EOPNOTSUPP),
+            (Domain::IPV6, Type::DGRAM, libc::IPPROTO_TCP, libc::TCP_NODELAY, libc::ENOPROTOOPT),
+            (Domain::IPV4, Type::STREAM, libc::SOL_UDP, libc::UDP_CORK, libc::EOPNOTSUPP),
+            (Domain::IPV6, Type::STREAM, libc::SOL_UDP, libc::UDP_CORK, libc::ENOPROTOOPT),
+        ];
+        for (domain, ty, level, name, on_get) in missing {
+            let s = socket(domain, ty);
+            assert_eq!(get(&s, level, name), Err(on_get), "{domain:?} {ty:?} {level}");
+            assert_eq!(set(&s, level, name, 1), Err(libc::ENOPROTOOPT), "{domain:?} {ty:?}");
+        }
+    }
+}

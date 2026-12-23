@@ -16,6 +16,11 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   `EIO` once the disk restarts (`Disk::restart`, `Disk::boot`), and is traced
   so, instead of running again on the restarted disk with its first trace
   entry left in flight (#202).
+- A socket takes only the option levels it has, as on Linux: a Unix
+  socket fails every level but `SOL_SOCKET` with `EOPNOTSUPP`, a UDP socket
+  has no TCP level and a TCP socket no UDP level (`ENOPROTOOPT`, or
+  `EOPNOTSUPP` to get one on an IPv4 socket), instead of keeping such
+  options (#212).
 
 ### Changed
 
@@ -23,6 +28,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   disk while ops are in flight on it, can replay differently than in
   0.4.12: a cancelled write that lands where it has no room now fails, and
   an op cut by a power loss no longer runs after the restart (#200, #202).
+- Seeds whose code sets options on a socket that Linux refuses can replay
+  differently than in 0.4.12: the calls fail as on Linux (#212).
 
 ## 0.4.12 (2026-12-23)
 

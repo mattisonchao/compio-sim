@@ -132,7 +132,7 @@ impl Socket {
         buf: &mut [u8],
         now: Duration,
     ) -> io::Result<usize> {
-        self.check_level(level, libc::EOPNOTSUPP)?;
+        self.check_level(level, true)?;
         let int = |v: i32| v.to_ne_bytes().to_vec();
         let value = match (level, name) {
             (libc::IPPROTO_TCP, libc::TCP_INFO) => self.tcp_info(now)?,
@@ -232,7 +232,7 @@ impl Socket {
     }
 
     pub(crate) fn setsockopt(&mut self, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
-        self.check_level(level, libc::ENOPROTOOPT)?;
+        self.check_level(level, false)?;
         if (level, name) == (libc::SOL_UDP, libc::UDP_GRO)
             || (level, name) == (libc::SOL_UDP, libc::UDP_SEGMENT)
         {

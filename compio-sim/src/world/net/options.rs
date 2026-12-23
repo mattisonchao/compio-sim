@@ -8,7 +8,7 @@ use compio::driver::sim::SimHandle;
 
 use super::arrive::{arrive, stream_mut, wake_writer};
 use super::bind::release_port;
-use super::{Packet, Socket, SocketState, Stream};
+use super::{Kind, Packet, Socket, SocketState, Stream};
 use crate::world::{Event, State, bpf, errno};
 
 /// Attaches a classic BPF program to the `SO_REUSEPORT` group of socket `h`
@@ -85,14 +85,30 @@ pub(crate) fn set_option(
 }
 
 impl Socket {
-    /// Whether this socket has the option level `level`: an IPv4 socket has
-    /// no IPv6 level, and Linux fails its options with `code` (`ENOPROTOOPT`
-    /// to set them, `EOPNOTSUPP` to get them).
-    pub(super) fn check_level(&self, level: i32, code: i32) -> io::Result<()> {
-        if level == libc::IPPROTO_IPV6 && self.family == libc::AF_INET {
-            return Err(errno(code));
+    /// Whether this socket has the option level `level` (for a get with
+    /// `get`), as on Linux: a Unix socket has only `SOL_SOCKET` and fails
+    /// the others with `EOPNOTSUPP`; an IPv4 socket has no IPv6 level, a TCP
+    /// socket no UDP level and a UDP socket no TCP level, whose options
+    /// fail with `ENOPROTOOPT`, or with `EOPNOTSUPP` to get them on an IPv4
+    /// socket.
+    pub(super) fn check_level(&self, level: i32, get: bool) -> io::Result<()> {
+        if level == libc::SOL_SOCKET {
+            return Ok(());
         }
-        Ok(())
+        if self.is_unix() {
+            return Err(errno(libc::EOPNOTSUPP));
+        }
+        let has = match level {
+            libc::IPPROTO_IPV6 => self.family == libc::AF_INET6,
+            libc::IPPROTO_TCP => self.kind == Kind::Stream,
+            libc::SOL_UDP => self.kind == Kind::Dgram,
+            _ => true,
+        };
+        match has {
+            true => Ok(()),
+            false if get && self.family == libc::AF_INET => Err(errno(libc::EOPNOTSUPP)),
+            false => Err(errno(libc::ENOPROTOOPT)),
+        }
     }
 
     pub(super) fn int_option(&self, key: (i32, i32)) -> i32 {

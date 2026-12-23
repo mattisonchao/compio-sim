@@ -159,4 +159,28 @@ conformance! {
         let (_server, _) = ul.accept().await.unwrap();
         blocked_write_ends_with_epipe(client).await;
     }
+
+    /// Pins: an RST that answers our write after the peer's FIN (CLOSE_WAIT) leaves EPIPE, not ECONNRESET: SO_ERROR reads EPIPE once, a read sees the FIN (0) whether before or after SO_ERROR, and a write fails with EPIPE.
+    async fn a_reset_after_the_peers_fin_leaves_epipe() {
+        let l = listener();
+        let name = l.local_addr().unwrap();
+        for read_first in [false, true] {
+            let c = tcp();
+            c.connect(&name).unwrap();
+            drop(l.accept().unwrap().0);
+            settle().await;
+            // The peer is gone: it answers with an RST.
+            assert_eq!(c.send(&[7; 100]).unwrap(), 100);
+            settle().await;
+            let mut buf = [MaybeUninit::uninit(); 8];
+            if read_first {
+                assert_eq!(c.recv(&mut buf).unwrap(), 0);
+            }
+            let err = c.take_error().unwrap().expect("the reset is pending");
+            assert_eq!(err.raw_os_error(), Some(libc::EPIPE));
+            assert!(c.take_error().unwrap().is_none());
+            assert_eq!(c.recv(&mut buf).unwrap(), 0);
+            assert_eq!(errno(c.send(b"x")), Some(libc::EPIPE));
+        }
+    }
 }

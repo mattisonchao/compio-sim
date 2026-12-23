@@ -419,13 +419,9 @@ fn poll_recv(
                     ..RecvMeta::new(n)
                 }));
             }
-            if stream.reset && !stream.reset_reported {
+            if stream.read_reports_reset(family == libc::AF_UNIX) {
                 stream.reset_reported = true;
-                let code = if stream.timed_out {
-                    libc::ETIMEDOUT
-                } else {
-                    libc::ECONNRESET
-                };
+                let code = stream.reset_error(family == libc::AF_UNIX);
                 return Poll::Ready(Err(errno(code)));
             }
             if stream.eof || stream.read_shut || stream.reset {

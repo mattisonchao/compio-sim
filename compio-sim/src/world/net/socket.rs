@@ -188,6 +188,7 @@ impl Socket {
     /// connect, or a reset no call has reported yet. A failed connect leaves
     /// the socket free to connect again.
     fn take_error(&mut self) -> Option<i32> {
+        let unix = self.is_unix();
         match &mut self.state {
             SocketState::Dgram(d) => d.error.take(),
             SocketState::Connecting { result, .. } => {
@@ -197,11 +198,7 @@ impl Socket {
             }
             SocketState::Stream(s) if s.reset && !s.reset_reported => {
                 s.reset_reported = true;
-                Some(if s.timed_out {
-                    libc::ETIMEDOUT
-                } else {
-                    libc::ECONNRESET
-                })
+                Some(s.reset_error(unix))
             }
             _ => None,
         }

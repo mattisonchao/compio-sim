@@ -159,7 +159,7 @@ fn bind_to(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
         Addr::Unix(Some(path)) => {
             // A Unix socket lives in the file system; an existing path, even
             // a stale socket file, is in use.
-            let now = st.now;
+            let now = st.file_time();
             let ino = st.fs().make_socket_node(&path, now)?;
             st.net.unix_nodes.insert((host, ino), h);
             Addr::Unix(Some(path))

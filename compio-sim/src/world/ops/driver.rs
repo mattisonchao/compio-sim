@@ -157,7 +157,7 @@ impl SimWorld for World {
             let base = st.dir_path(dir)?;
             let desc = OpDesc::new(DiskOp::Open, Fs::op_path(&base, path));
             st.disk_op(cx, desc, |st| {
-                let now = st.now;
+                let now = st.file_time();
                 let file = st.fs().open(&base, path, flags, mode, now)?;
                 Poll::Ready(Ok(st.new_handle(Object::File(file))))
             })
@@ -309,7 +309,7 @@ impl SimWorld for World {
             let file = st.file(h)?.clone();
             let desc = OpDesc::new(DiskOp::Truncate, file.path().to_path_buf()).range(size, 0);
             st.disk_op(cx, desc, |st| {
-                let now = st.now;
+                let now = st.file_time();
                 Poll::Ready(st.fs().truncate(&file, size, now))
             })
         })
@@ -326,7 +326,7 @@ impl SimWorld for World {
             let base = st.dir_path(dir)?;
             let desc = OpDesc::new(DiskOp::Mkdir, Fs::op_path(&base, path));
             st.disk_op(cx, desc, |st| {
-                let now = st.now;
+                let now = st.file_time();
                 Poll::Ready(st.fs().mkdir(&base, path, mode, now))
             })
         })
@@ -397,7 +397,7 @@ impl SimWorld for World {
             let base = st.dir_path(dir)?;
             let desc = OpDesc::new(DiskOp::Symlink, Fs::op_path(&base, link));
             st.disk_op(cx, desc, |st| {
-                let now = st.now;
+                let now = st.file_time();
                 Poll::Ready(st.fs().symlink(target, &base, link, now))
             })
         })

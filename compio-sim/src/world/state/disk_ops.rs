@@ -56,7 +56,7 @@ impl State {
                 return Err(errno(libc::ENOSPC));
             }
         }
-        let now = self.now;
+        let now = self.file_time();
         self.fs().write_at(file, offset, data, now)
     }
 
@@ -73,13 +73,31 @@ impl State {
         }
     }
 
+    /// The time a file change takes, as Linux stamps it from the machine's
+    /// wall clock: the simulation's wall-clock start
+    /// ([`Builder::wall_clock`](crate::Builder::wall_clock)), the virtual time
+    /// since, and the skew of the machine the op runs for. Comparing a file's
+    /// times with `SystemTime::now()` then gives its age.
+    pub(crate) fn file_time(&self) -> Duration {
+        let wall = self.shared.wall_epoch() + self.now;
+        #[cfg(target_os = "linux")]
+        let skew = crate::time::active_skew(&self.shared);
+        #[cfg(not(target_os = "linux"))]
+        let skew = 0i64;
+        if skew >= 0 {
+            wall + Duration::from_nanos(skew.unsigned_abs())
+        } else {
+            wall.saturating_sub(Duration::from_nanos(skew.unsigned_abs()))
+        }
+    }
+
     /// The disk of the machine ops run on.
     pub(crate) fn disk_mut(&mut self) -> &mut Disk {
         self.disks.entry(self.host).or_insert_with(Disk::new)
     }
 
     pub(crate) fn fs(&mut self) -> &mut Fs {
-        let now = self.now;
+        let now = self.file_time();
         let fs = &mut self.disk_mut().fs;
         fs.set_now(now);
         fs

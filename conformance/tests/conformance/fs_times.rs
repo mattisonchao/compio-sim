@@ -128,4 +128,22 @@ conformance! {
         let removed = handle.metadata().await.unwrap();
         assert_eq!((removed.nlink(), removed.len()), (0, 0));
     }
+
+    /// Pins: a new file's and directory's times are the wall clock's now:
+    /// `SystemTime::now()` minus them is a small age, so a program can tell
+    /// how old a file is.
+    #[allow(clippy::disallowed_methods, reason = "the wall clock is what a file's age is measured against")]
+    async fn a_new_files_times_are_the_wall_clocks_now() {
+        let dir = Scratch::new();
+        let path = dir.join("f");
+        compio::fs::write(&path, b"x".to_vec()).await.0.unwrap();
+        compio::fs::create_dir(dir.join("d")).await.unwrap();
+        let age = |t: std::time::SystemTime| std::time::SystemTime::now().duration_since(t).unwrap_or_default();
+        for p in [path.clone(), dir.join("d")] {
+            let m = compio::fs::metadata(&p).await.unwrap();
+            for t in [m.modified().unwrap(), m.accessed().unwrap(), m.created().unwrap()] {
+                assert!(age(t) < std::time::Duration::from_secs(1), "{} is {:?} old", p.display(), age(t));
+            }
+        }
+    }
 }

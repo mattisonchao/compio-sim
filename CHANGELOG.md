@@ -19,8 +19,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   registers one; `wait` hands the test each task that reaches it, in
   order, and the test resumes it, fails it with an error, or lets it go
   on after a delay. A task that stops waiting there (its process killed,
-  its future dropped) is not handed out. An unregistered barrier returns
-  at once and draws nothing, so seeds replay unchanged (#92, #207).
+  its future dropped) is not handed out, and several tasks of the test
+  may wait at one barrier at once. An unregistered barrier returns at
+  once and draws nothing, so seeds replay unchanged (#92, #207, #208).
 - `Sim::step(duration)` runs a simulation for a slice of virtual time,
   or until its clients finish, and reports whether they have, so a test
   can check the state between slices. A seed stepped to its end has the

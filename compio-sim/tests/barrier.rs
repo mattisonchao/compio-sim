@@ -243,3 +243,28 @@ async fn a_task_gone_from_the_barrier_is_not_handed_out() {
     sleep(Duration::from_millis(1)).await;
     assert_eq!(*log.acked.borrow(), [3]);
 }
+
+/// Two tasks of the test may wait at one barrier at once: each is handed
+/// a task.
+#[compio_sim::test]
+async fn two_waiters_each_get_a_task() {
+    let barrier = Rc::new(Barrier::new("after-append"));
+    let got = Rc::new(Cell::new(0));
+    for _ in 0..2 {
+        let (barrier, got) = (barrier.clone(), got.clone());
+        compio::runtime::spawn(async move {
+            barrier.wait().await.resume();
+            got.set(got.get() + 1);
+        })
+        .detach();
+    }
+    sleep(Duration::from_millis(1)).await;
+    let log = Rc::new(Log::default());
+    for entry in [1, 2] {
+        let log = log.clone();
+        compio::runtime::spawn(async move { write(&log, entry).await }).detach();
+    }
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(got.get(), 2);
+    assert_eq!(log.acked.borrow().len(), 2);
+}

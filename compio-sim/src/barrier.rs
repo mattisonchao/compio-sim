@@ -60,11 +60,11 @@ pub(crate) struct Registry {
 }
 
 /// One registered barrier: the tasks paused at it that the test has not
-/// taken yet, and the test waiting for one.
+/// taken yet, and the tasks of the test waiting for one.
 #[derive(Debug, Default)]
 struct Gate {
     arrived: VecDeque<Rc<RefCell<Slot>>>,
-    waiter: Option<Waker>,
+    waiters: Vec<Waker>,
     reached: u64,
 }
 
@@ -106,7 +106,8 @@ pub(crate) fn arrive(shared: &Shared, name: &str) -> Option<compio_sim_buggify::
         let mut gate = gate.borrow_mut();
         gate.reached += 1;
         gate.arrived.push_back(slot.clone());
-        if let Some(waker) = gate.waiter.take() {
+        // Every waiter tries for it; those that find none wait again.
+        for waker in std::mem::take(&mut gate.waiters) {
             waker.wake();
         }
     }
@@ -208,7 +209,9 @@ impl Barrier {
             match gate.arrived.pop_front() {
                 Some(slot) => Poll::Ready(Paused { slot }),
                 None => {
-                    gate.waiter = Some(cx.waker().clone());
+                    if !gate.waiters.iter().any(|w| w.will_wake(cx.waker())) {
+                        gate.waiters.push(cx.waker().clone());
+                    }
                     Poll::Pending
                 }
             }

@@ -403,6 +403,11 @@ fn close_stream(
     if stream.closed_both_ways() && !unix {
         return Duration::ZERO;
     }
+    // A reset connection, or one keep-alive gave up on, is closed already:
+    // Linux sends nothing more, not even a FIN.
+    if stream.reset && !unix {
+        return Duration::ZERO;
+    }
     // Closing with unread data resets the connection, as Linux does.
     if force_reset || !stream.inbox.is_empty() {
         transmit_from(st, src, unix, stream.last_arrival, Packet::Rst { to: peer })

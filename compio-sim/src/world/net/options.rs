@@ -424,9 +424,13 @@ pub(super) fn refused(unix: bool, level: i32, name: i32, value: &[u8]) -> Option
 /// The value Linux keeps for an option set to `value`, for options it
 /// adjusts: `SO_RCVLOWAT` 0 is 1, and a negative one is the largest, which
 /// TCP caps at half its largest receive buffer (`tcp_rmem[2]`, 6 MiB by
-/// default). Others are kept as given.
-pub(super) fn normalized(tcp: bool, level: i32, name: i32, value: &[u8]) -> Vec<u8> {
-    match ((level, name), value.get(..4)) {
+/// default). A timeout (`SO_RCVTIMEO`, `SO_SNDTIMEO`) is checked as
+/// [`timeout`] does. Others are kept as given.
+pub(super) fn normalized(tcp: bool, level: i32, name: i32, value: &[u8]) -> io::Result<Vec<u8>> {
+    if level == libc::SOL_SOCKET && matches!(name, libc::SO_RCVTIMEO | libc::SO_SNDTIMEO) {
+        return timeout(value);
+    }
+    Ok(match ((level, name), value.get(..4)) {
         ((libc::SOL_SOCKET, libc::SO_RCVLOWAT), Some(v)) => {
             let v = i32::from_ne_bytes(v.try_into().expect("four bytes"));
             let v = if v < 0 { i32::MAX } else { v };
@@ -434,5 +438,26 @@ pub(super) fn normalized(tcp: bool, level: i32, name: i32, value: &[u8]) -> Vec<
             v.max(1).to_ne_bytes().to_vec()
         }
         _ => value.to_vec(),
+    })
+}
+
+/// A `struct timeval` timeout as Linux's `sock_set_timeout` takes it: a
+/// shorter value fails with `EINVAL`, microseconds out of `0..1_000_000`
+/// with `EDOM`, and a negative time is no timeout (zero). Linux then keeps
+/// it in jiffies, which rounds it up to its tick (1 to 10 ms, as the kernel
+/// is built); the simulation keeps it as given.
+fn timeout(value: &[u8]) -> io::Result<Vec<u8>> {
+    let size = size_of::<libc::timeval>();
+    let Some(tv) = value.get(..size) else {
+        return Err(errno(libc::EINVAL));
+    };
+    let field = |at: usize| i64::from_ne_bytes(tv[at..at + 8].try_into().expect("eight bytes"));
+    if !(0..1_000_000).contains(&field(8)) {
+        return Err(errno(libc::EDOM));
     }
+    Ok(if field(0) < 0 {
+        vec![0; size]
+    } else {
+        tv.to_vec()
+    })
 }

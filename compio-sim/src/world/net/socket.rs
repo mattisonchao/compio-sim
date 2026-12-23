@@ -331,7 +331,7 @@ impl Socket {
                 level,
                 name,
                 value,
-            ),
+            )?,
         };
         self.options.insert((level, name), value);
         Ok(())

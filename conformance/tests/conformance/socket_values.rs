@@ -1,0 +1,73 @@
+//! The values `setsockopt` takes, refuses or adjusts, read back with
+//! `getsockopt`.
+#![allow(unsafe_code)]
+
+use std::os::fd::AsRawFd;
+
+use compio_sim_conformance::conformance;
+use socket2::{Domain, Socket, Type};
+
+/// `setsockopt` with the raw bytes of `value`: its errno on failure.
+fn set(s: &Socket, level: i32, name: i32, value: &[u8]) -> Option<i32> {
+    // SAFETY: the pointer and length are those of `value`.
+    let r = unsafe {
+        libc::setsockopt(
+            s.as_raw_fd(),
+            level,
+            name,
+            value.as_ptr().cast(),
+            value.len() as libc::socklen_t,
+        )
+    };
+    (r != 0).then(|| std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
+}
+
+/// `getsockopt` into `cap` bytes: the bytes it gave, or its errno.
+fn get(s: &Socket, level: i32, name: i32, cap: usize) -> Result<Vec<u8>, i32> {
+    let mut buf = vec![0u8; cap];
+    let mut len = cap as libc::socklen_t;
+    // SAFETY: the pointer and length are those of `buf`.
+    let r = unsafe {
+        libc::getsockopt(
+            s.as_raw_fd(),
+            level,
+            name,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if r != 0 {
+        return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+    }
+    buf.truncate(len as usize);
+    Ok(buf)
+}
+
+fn timeval(sec: i64, usec: i64) -> Vec<u8> {
+    [sec.to_ne_bytes(), usec.to_ne_bytes()].concat()
+}
+
+conformance! {
+    /// Pins: SO_RCVTIMEO and SO_SNDTIMEO take a whole struct timeval (EINVAL
+    /// for less), microseconds in 0..1_000_000 (EDOM otherwise, keeping the
+    /// old value), and a negative time as no timeout; a whole number of
+    /// seconds reads back as set.
+    async fn socket_timeouts_take_a_valid_timeval() {
+        for name in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
+            let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            let read = |s: &Socket| get(s, libc::SOL_SOCKET, name, 16).unwrap();
+            assert_eq!(read(&s), timeval(0, 0));
+            assert_eq!(set(&s, libc::SOL_SOCKET, name, &timeval(3, 0)), None);
+            assert_eq!(read(&s), timeval(3, 0));
+            assert_eq!(set(&s, libc::SOL_SOCKET, name, &1i32.to_ne_bytes()), Some(libc::EINVAL));
+            assert_eq!(set(&s, libc::SOL_SOCKET, name, &timeval(0, 1_000_000)), Some(libc::EDOM));
+            assert_eq!(set(&s, libc::SOL_SOCKET, name, &timeval(0, -1)), Some(libc::EDOM));
+            assert_eq!(read(&s), timeval(3, 0));
+            assert_eq!(set(&s, libc::SOL_SOCKET, name, &timeval(-1, 500)), None);
+            assert_eq!(read(&s), timeval(0, 0));
+            // A short buffer takes the start of the value.
+            assert_eq!(set(&s, libc::SOL_SOCKET, name, &timeval(5, 0)), None);
+            assert_eq!(get(&s, libc::SOL_SOCKET, name, 8).unwrap(), 5i64.to_ne_bytes());
+        }
+    }
+}

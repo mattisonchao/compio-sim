@@ -144,6 +144,59 @@ compio sets up some futures, such as `sleep`, when they are created, so create t
 
 `block_on` returns `Error::Deadlock` when the body is pending, no task can run and no timer is pending. It returns `Error::TimeLimit`, naming the seed and the limit, once virtual time would pass `Builder::time_limit`: an hour by default, so a seed stuck in a timer loop fails instead of spinning forever. Raise the limit for a test that runs longer, or turn it off with `Builder::time_limit(None)`. It returns `Error::Livelock` after 5,000,000 steps without virtual time moving, when tasks keep waking each other and never wait; `Builder::livelock_limit` changes the count or turns the check off. A busy-wait on the clock that never ends fails with `Error::Livelock` too; see the determinism skill.
 
+## Crates written for futures or tokio
+
+Crates such as h2 or hyper read and write through the `futures` or `tokio` I/O traits, not compio's. Bridge a compio stream with compio's `io-compat` feature (`compio::io::compat::AsyncStream`, the futures traits) and `tokio-util`'s `compat` feature (the tokio traits). `AsyncStream` is not `Unpin`, so pin it. hyper wants its own I/O traits (`hyper_util::rt::TokioIo`, with hyper-util's `tokio` feature) and an executor for its connection tasks, which can spawn on compio:
+
+```rust
+use std::future::Future;
+use std::pin::Pin;
+
+use compio::io::compat::AsyncStream;
+use compio::net::TcpStream;
+use tokio_util::compat::FuturesAsyncReadCompatExt;
+
+fn tokio_io(stream: TcpStream) -> Pin<Box<impl tokio::io::AsyncRead + tokio::io::AsyncWrite>> {
+    Box::pin(AsyncStream::new(stream).compat())
+}
+
+/// Runs hyper's connection tasks on compio: no `Send` needed.
+#[derive(Clone, Copy)]
+struct Local;
+
+impl<F: Future + 'static> hyper::rt::Executor<F> for Local {
+    fn execute(&self, task: F) {
+        compio::runtime::spawn(async move {
+            task.await;
+        })
+        .detach();
+    }
+}
+
+async fn h2_client(stream: TcpStream) -> Result<h2::client::SendRequest<compio::bytes::Bytes>, h2::Error> {
+    let (send, connection) = h2::client::handshake(tokio_io(stream)).await?;
+    compio::runtime::spawn(async move {
+        let _ = connection.await;
+    })
+    .detach();
+    Ok(send)
+}
+
+async fn hyper_client(
+    stream: TcpStream,
+) -> hyper::Result<hyper::client::conn::http2::SendRequest<http_body_util::Full<compio::bytes::Bytes>>> {
+    let io = hyper_util::rt::TokioIo::new(tokio_io(stream));
+    let (send, connection) = hyper::client::conn::http2::handshake(Local, io).await?;
+    compio::runtime::spawn(async move {
+        let _ = connection.await;
+    })
+    .detach();
+    Ok(send)
+}
+```
+
+h2 0.4.21, hyper 1.13.1 (HTTP/2, with hyper-util 0.1.22 and tokio-util 0.7.20) and tracing-subscriber 0.3.24 were checked this way under network faults: their runs, and their TRACE logs with timestamps, replay from the seed.
+
 ## Limits of 0.1
 
 The simulation controls only time and randomness. Sockets, files, `spawn_blocking` and other threads still use the kernel and real time. The simulation waits up to `Builder::io_grace` (100 ms) of real time for them before it reports a deadlock. Tests that use them run, but are not guaranteed to replay from their seed.

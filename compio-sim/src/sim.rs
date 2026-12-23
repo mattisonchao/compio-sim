@@ -21,7 +21,10 @@ mod builder;
 mod deadline;
 mod error;
 mod poll;
+#[cfg(compio_sim)]
+mod ready;
 mod root_wake;
+mod steps;
 
 pub use self::builder::Builder;
 pub use self::error::{Error, LivelockCause};
@@ -69,6 +72,12 @@ pub struct Sim {
     world: Rc<World>,
     #[cfg(compio_sim)]
     context: compio::driver::sim::SimContext,
+    // The runtimes that may have work, once there are many (see `ready.rs`).
+    #[cfg(compio_sim)]
+    ready: RefCell<Option<ready::Ready>>,
+    // Whether `ready` holds the sets: what each step asks first.
+    #[cfg(compio_sim)]
+    ready_on: Cell<bool>,
 }
 
 impl Drop for Sim {
@@ -284,11 +293,14 @@ impl Sim {
                     });
                 }
             }
-            if root.woken.swap(false, Ordering::AcqRel)
-                && let Poll::Ready(output) = self.poll_root(future.as_mut(), &mut cx)
-            {
-                self.tick(None, runtime);
-                return Ok(Some(output));
+            if root.woken.swap(false, Ordering::AcqRel) {
+                if let Poll::Ready(output) = self.poll_root(future.as_mut(), &mut cx) {
+                    self.tick(None, runtime);
+                    return Ok(Some(output));
+                }
+                // The future may have set timers on the root runtime, the
+                // first of the list.
+                self.ran(0, runtime);
             }
             // As after a tick: reap what the future just cancelled.
             #[cfg(compio_sim)]
@@ -301,22 +313,17 @@ impl Sim {
             }
             // Nothing is queued: pick up what each runtime has.
             self.poll_runtimes(&runtimes);
-            if Self::any_scheduled(&runtimes) || root.is_woken() {
+            if self.any_scheduled(&runtimes) || root.is_woken() {
                 continue;
             }
-            for (process, rt) in runtimes.iter() {
-                self.tick(*process, rt);
-            }
-            if Self::any_scheduled(&runtimes) || root.is_woken() {
+            self.tick_all(&runtimes);
+            if self.any_scheduled(&runtimes) || root.is_woken() {
                 continue;
             }
 
             // No task is queued: only a timer or a world event can make
             // progress.
-            let timer = runtimes
-                .iter()
-                .filter_map(|(_, rt)| rt.current_timeout())
-                .min();
+            let timer = self.timeout(&runtimes);
             #[cfg(compio_sim)]
             {
                 if timer == Some(Duration::ZERO) {
@@ -344,7 +351,7 @@ impl Sim {
                                 self.shared.as_active(*process, || rt.poll_with(None));
                             }
                             if self.world.driver_was_busy()
-                                || Self::any_scheduled(&runtimes)
+                                || self.any_scheduled(&runtimes)
                                 || root.is_woken()
                             {
                                 continue;
@@ -418,24 +425,10 @@ impl Sim {
                     .map(|(process, rt)| (Some(process), rt)),
             )
             .collect();
+        #[cfg(compio_sim)]
+        self.follow_ready(version, &runtimes);
         *cache = Some((version, runtimes.clone()));
         runtimes
-    }
-
-    fn any_scheduled(runtimes: &[(Active, Runtime)]) -> bool {
-        runtimes.iter().any(|(_, rt)| rt.has_scheduled_tasks())
-    }
-
-    /// Runs one tick of a runtime that has tasks queued, and returns whether
-    /// there was one. With several, the choice follows the scheduling: drawn
-    /// from the seed, or in turn.
-    fn tick_ready(&self, runtimes: &[(Active, Runtime)]) -> bool {
-        let Some(index) = self.picker.borrow_mut().pick_ready(runtimes) else {
-            return false;
-        };
-        let (process, rt) = &runtimes[index];
-        self.tick(*process, rt);
-        true
     }
 
     /// Polls the future given to `block_on`, which is then what runs.

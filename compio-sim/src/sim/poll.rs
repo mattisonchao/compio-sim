@@ -23,6 +23,11 @@ impl Sim {
                 .as_active(*process, || rt.poll_with(Some(Duration::ZERO)));
         };
         #[cfg(compio_sim)]
+        if self.ready_on.get() {
+            self.poll_listed(runtimes, poll);
+            return;
+        }
+        #[cfg(compio_sim)]
         if runtimes.len() > 1 {
             // Every runtime reads this clock, so one reading serves the
             // runtimes asked until the next poll. A poll can move it: a
@@ -45,6 +50,44 @@ impl Sim {
         }
         for runtime in runtimes {
             poll(runtime);
+        }
+    }
+
+    /// The same pass, from the sets of runtimes that may have work: it polls
+    /// the same runtimes in the same order.
+    ///
+    /// At each place in the list, the runtime there is polled if it needs a
+    /// poll, or if a world event is due, as when every runtime is asked.
+    /// Whether the context's drivers must reap is shared by every runtime,
+    /// so it is asked of the context, not of each. Otherwise the pass goes
+    /// on to the next runtime that needs a poll: those between need none.
+    /// The clock is read again after each poll, which may move it, and each
+    /// runtime polled is looked at again afterwards, whatever it was polled
+    /// for.
+    #[cfg(compio_sim)]
+    #[inline(never)]
+    fn poll_listed(&self, runtimes: &[(Active, Runtime)], poll: impl Fn(&(Active, Runtime))) {
+        let read = || compio::runtime::time::Clock::now(&*self.shared.clock);
+        let mut now = read();
+        let mut due = None;
+        let mut at = 0;
+        while at < runtimes.len() {
+            let next = self.sets().next_needing_poll(runtimes, at, now);
+            let index = if next == Some(at)
+                || compio::driver::sim::reap_due()
+                || *due.get_or_insert_with(|| self.world.event_due())
+            {
+                at
+            } else {
+                match next {
+                    Some(index) => index,
+                    None => break,
+                }
+            };
+            poll(&runtimes[index]);
+            now = read();
+            due = None;
+            at = index + 1;
         }
     }
 }

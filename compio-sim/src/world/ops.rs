@@ -224,6 +224,12 @@ impl World {
     /// next polls; the run loop then polls at once, as compio's own
     /// `block_on` does after each tick, so a dropped listener's fd closes
     /// before another task runs.
+    /// Whether an op was cancelled since [`take_cancelled`](Self::take_cancelled)
+    /// last looked.
+    pub(crate) fn cancelled_pending(&self) -> bool {
+        self.cancelled.get()
+    }
+
     pub(crate) fn take_cancelled(&self) -> bool {
         self.cancelled.replace(false)
     }

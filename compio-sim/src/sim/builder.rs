@@ -367,6 +367,10 @@ impl Builder {
             world,
             #[cfg(compio_sim)]
             context,
+            #[cfg(compio_sim)]
+            ready: RefCell::new(None),
+            #[cfg(compio_sim)]
+            ready_on: Cell::new(false),
         })
     }
 }

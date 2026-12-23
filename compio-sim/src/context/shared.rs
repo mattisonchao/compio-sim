@@ -451,6 +451,12 @@ impl Shared {
         self.panic.borrow_mut().get_or_insert(payload);
     }
 
+    /// Whether a panic waits for the next tick to fail the run.
+    #[cfg(compio_sim)]
+    pub(crate) fn panic_pending(&self) -> bool {
+        self.panic.borrow().is_some()
+    }
+
     pub(crate) fn take_panic(&self) -> Option<Panic> {
         self.panic.borrow_mut().take()
     }

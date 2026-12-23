@@ -90,4 +90,19 @@ conformance! {
         assert_eq!(get(&s, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS), Ok(1));
         assert_eq!(set(&s, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP, 0), Ok(()));
     }
+
+    /// Pins: a TCP socket keeps its IP_TOS and IPV6_TCLASS without the two ECN bits, which a UDP socket keeps.
+    async fn tcp_keeps_no_ecn_bits_in_its_tos() {
+        let tcp4 = socket(Domain::IPV4, Type::STREAM);
+        set(&tcp4, libc::IPPROTO_IP, libc::IP_TOS, 0x13).unwrap();
+        assert_eq!(get(&tcp4, libc::IPPROTO_IP, libc::IP_TOS), Ok(0x10));
+        let tcp6 = socket(Domain::IPV6, Type::STREAM);
+        set(&tcp6, libc::IPPROTO_IP, libc::IP_TOS, 0x13).unwrap();
+        assert_eq!(get(&tcp6, libc::IPPROTO_IP, libc::IP_TOS), Ok(0x10));
+        set(&tcp6, libc::IPPROTO_IPV6, libc::IPV6_TCLASS, 0x2b).unwrap();
+        assert_eq!(get(&tcp6, libc::IPPROTO_IPV6, libc::IPV6_TCLASS), Ok(0x28));
+        let udp = socket(Domain::IPV4, Type::DGRAM);
+        set(&udp, libc::IPPROTO_IP, libc::IP_TOS, 0x13).unwrap();
+        assert_eq!(get(&udp, libc::IPPROTO_IP, libc::IP_TOS), Ok(0x13));
+    }
 }

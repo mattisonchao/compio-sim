@@ -71,7 +71,8 @@ pub(crate) fn set_option(
         _ => {}
     }
     refuse_on_tcp(st.socket(h)?, level, name)?;
-    st.socket_mut(h)?.setsockopt(level, name, value)?;
+    let value = without_ecn(st.socket(h)?, level, name, value);
+    st.socket_mut(h)?.setsockopt(level, name, &value)?;
     if matches!(
         (level, name),
         (libc::SOL_SOCKET, libc::SO_KEEPALIVE)
@@ -102,6 +103,29 @@ fn refuse_on_tcp(socket: &Socket, level: i32, name: i32) -> io::Result<()> {
         }
         _ => Ok(()),
     }
+}
+
+/// The value a TCP socket keeps of an `IP_TOS` or `IPV6_TCLASS` of `value`:
+/// as on Linux, without the two ECN bits, which TCP itself sets. Any other
+/// option, or a value Linux would refuse or take as the default, is kept as
+/// given.
+fn without_ecn(socket: &Socket, level: i32, name: i32, value: &[u8]) -> Vec<u8> {
+    let tos = matches!(
+        (level, name),
+        (libc::IPPROTO_IP, libc::IP_TOS) | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
+    );
+    if !tos || socket.kind != Kind::Stream || socket.is_unix() {
+        return value.to_vec();
+    }
+    let v = match value.len() {
+        4.. => i32::from_ne_bytes(value[..4].try_into().expect("four bytes")),
+        1.. if level == libc::IPPROTO_IP => i32::from(value[0]),
+        _ => return value.to_vec(),
+    };
+    if !(0..=0xff).contains(&v) {
+        return value.to_vec();
+    }
+    (v & !0b11).to_ne_bytes().to_vec()
 }
 
 impl Socket {

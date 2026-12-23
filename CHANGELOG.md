@@ -3,6 +3,22 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.13 (unreleased)
+
+### Fixed
+
+- A disk write whose op is cancelled but lands anyway
+  (`Disk::land_cancelled_at`, `DiskFaults::cancelled_write_lands`) fails
+  with `ENOSPC`, without effect, when it would grow the files past the
+  disk's capacity, as a write that runs does, instead of growing them past
+  `Disk::set_capacity` (#200).
+
+### Changed
+
+- Seeds that cancel disk writes on a disk with a capacity can replay
+  differently than in 0.4.12: a cancelled write that lands where it has no
+  room now fails (#200).
+
 ## 0.4.12 (2026-12-23)
 
 ### Fixed

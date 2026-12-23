@@ -26,15 +26,31 @@ impl State {
         }
         let p = self.disk_mut().faults.cancelled_write_lands;
         let result = match gate.landing {
-            Some(landing) if gate.land || self.chance(Stream::Disk, p) => {
-                let now = self.now;
-                self.fs()
-                    .write_at(&landing.file, landing.offset, &landing.data, now)
-                    .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
-            }
+            Some(landing) if gate.land || self.chance(Stream::Disk, p) => self
+                .write_file(&landing.file, landing.offset, &landing.data)
+                .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)),
             _ => Err(libc::ECANCELED),
         };
         self.disk_mut().finish(gate.entry, result);
+    }
+
+    /// Write `data` to `file` at `offset`, as a write op that runs, or one
+    /// that lands although cancelled: one that would grow the files past
+    /// the disk's capacity fails with `ENOSPC`, without effect.
+    pub(in crate::world) fn write_file(
+        &mut self,
+        file: &fs::OpenFile,
+        offset: u64,
+        data: &[u8],
+    ) -> io::Result<usize> {
+        if let Some(capacity) = self.disk_mut().capacity {
+            let growth = self.fs().growth(file, offset, data.len());
+            if growth > 0 && self.fs().used() + growth > capacity {
+                return Err(errno(libc::ENOSPC));
+            }
+        }
+        let now = self.now;
+        self.fs().write_at(file, offset, data, now)
     }
 
     /// The extra latency of a disk op, when the disk is slow.

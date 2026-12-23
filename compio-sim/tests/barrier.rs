@@ -202,3 +202,69 @@ fn an_unregistered_barrier_leaves_the_run_unchanged() {
         assert_eq!(without.digest(), with.digest(), "seed {seed}");
     }
 }
+
+/// A task that stops waiting at the barrier, because its process was killed
+/// or its future dropped, is no longer paused there: the test is handed
+/// only tasks that still wait.
+#[compio_sim::test]
+async fn a_task_gone_from_the_barrier_is_not_handed_out() {
+    let log = Rc::new(Log::default());
+    let barrier = Barrier::new("after-append");
+    let dc = machine::add_datacenter();
+    let m = machine::add("writer", dc);
+    let writer = process::spawn_on(m, "writer", {
+        let log = log.clone();
+        move || {
+            let log = log.clone();
+            async move { write(&log, 1).await }
+        }
+    });
+    // One more gives up on the barrier after a while.
+    compio::runtime::spawn(async {
+        timeout(
+            Duration::from_millis(5),
+            compio_sim_buggify::barrier("after-append"),
+        )
+        .await
+    })
+    .detach();
+    sleep(Duration::from_millis(10)).await;
+    assert_eq!(barrier.reached(), 2);
+    process::kill(writer);
+    sleep(Duration::from_millis(1)).await;
+    let log2 = log.clone();
+    compio::runtime::spawn(async move { write(&log2, 3).await }).detach();
+    let paused = timeout(Duration::from_secs(1), barrier.wait())
+        .await
+        .unwrap();
+    assert_eq!(paused.process(), None);
+    assert_eq!(barrier.reached(), 3);
+    paused.resume();
+    sleep(Duration::from_millis(1)).await;
+    assert_eq!(*log.acked.borrow(), [3]);
+}
+
+/// Two tasks of the test may wait at one barrier at once: each is handed
+/// a task.
+#[compio_sim::test]
+async fn two_waiters_each_get_a_task() {
+    let barrier = Rc::new(Barrier::new("after-append"));
+    let got = Rc::new(Cell::new(0));
+    for _ in 0..2 {
+        let (barrier, got) = (barrier.clone(), got.clone());
+        compio::runtime::spawn(async move {
+            barrier.wait().await.resume();
+            got.set(got.get() + 1);
+        })
+        .detach();
+    }
+    sleep(Duration::from_millis(1)).await;
+    let log = Rc::new(Log::default());
+    for entry in [1, 2] {
+        let log = log.clone();
+        compio::runtime::spawn(async move { write(&log, entry).await }).detach();
+    }
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(got.get(), 2);
+    assert_eq!(log.acked.borrow().len(), 2);
+}

@@ -3,6 +3,7 @@
 
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use compio::BufResult;
@@ -16,7 +17,11 @@ use socket2::SockRef;
 const LOOP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 42, 1);
 const LEAVE_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 42, 2);
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 42, 99);
+const ALL_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 42, 3);
 const ANY: Ipv4Addr = Ipv4Addr::UNSPECIFIED;
+
+/// Linux's `IPV6_MULTICAST_ALL`, which libc lacks.
+const IPV6_MULTICAST_ALL: i32 = 29;
 
 /// A socket bound to the wildcard address on a port of its own, joined to
 /// `group`. With `IP_MULTICAST_ALL` off it takes only the groups it joined
@@ -28,6 +33,29 @@ async fn member(group: Ipv4Addr) -> UdpSocket {
     s.set_multicast_all_v4(false).unwrap();
     s.join_multicast_v4(&group, &ANY).unwrap();
     socket
+}
+
+/// The int value of option `name` at `level` of `fd`, or the errno.
+fn int_option(fd: i32, level: i32, name: i32) -> Result<i32, i32> {
+    let mut value: i32 = 0;
+    let mut len = size_of::<i32>() as libc::socklen_t;
+    // SAFETY: a plain getsockopt into a local int.
+    #[allow(unsafe_code)]
+    let r = unsafe { libc::getsockopt(fd, level, name, (&raw mut value).cast(), &raw mut len) };
+    if r == 0 { Ok(value) } else { Err(errno()) }
+}
+
+/// Set option `name` at `level` of `fd` to the raw `value`, or the errno.
+fn set_option(fd: i32, level: i32, name: i32, value: &[u8]) -> Result<(), i32> {
+    let len = value.len() as libc::socklen_t;
+    // SAFETY: a plain setsockopt from a valid buffer.
+    #[allow(unsafe_code)]
+    let r = unsafe { libc::setsockopt(fd, level, name, value.as_ptr().cast(), len) };
+    if r == 0 { Ok(()) } else { Err(errno()) }
+}
+
+fn errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
 /// What `socket` receives within half a second, if anything.
@@ -118,5 +146,57 @@ conformance! {
         SockRef::from(&socket).set_broadcast(true).unwrap();
         assert!(SockRef::from(&socket).broadcast().unwrap());
         socket.send_to(b"yes".to_vec(), (Ipv4Addr::BROADCAST, 9)).await.0.unwrap();
+    }
+
+    /// Pins: IP_MULTICAST_ALL is on for an IPv4 socket and off for an IPv6 one, and takes only 0 or 1 (else EINVAL); an IPv6 socket's IPV6_MULTICAST_ALL is on, and is a switch.
+    async fn multicast_all_per_family() {
+        let v4 = UdpSocket::bind((ANY, 0)).await.unwrap();
+        let v6 = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await.unwrap();
+        let (fd4, fd6) = (v4.as_raw_fd(), v6.as_raw_fd());
+        assert_eq!(int_option(fd4, libc::IPPROTO_IP, libc::IP_MULTICAST_ALL), Ok(1));
+        assert_eq!(int_option(fd6, libc::IPPROTO_IP, libc::IP_MULTICAST_ALL), Ok(0));
+        for bad in [&2i32.to_ne_bytes()[..], &(-1i32).to_ne_bytes(), &[2u8]] {
+            let set = set_option(fd4, libc::IPPROTO_IP, libc::IP_MULTICAST_ALL, bad);
+            assert_eq!(set, Err(libc::EINVAL), "{bad:?}");
+        }
+        assert_eq!(int_option(fd6, libc::IPPROTO_IPV6, IPV6_MULTICAST_ALL), Ok(1));
+        set_option(fd6, libc::IPPROTO_IPV6, IPV6_MULTICAST_ALL, &0i32.to_ne_bytes()).unwrap();
+        assert_eq!(int_option(fd6, libc::IPPROTO_IPV6, IPV6_MULTICAST_ALL), Ok(0));
+        set_option(fd6, libc::IPPROTO_IPV6, IPV6_MULTICAST_ALL, &2i32.to_ne_bytes()).unwrap();
+        assert_eq!(int_option(fd6, libc::IPPROTO_IPV6, IPV6_MULTICAST_ALL), Ok(1));
+    }
+
+
+    /// Pins: a dual-stack IPv6 socket, with IP_MULTICAST_ALL off by default, takes no IPv4 group it didn't join although another socket of the host did; with it on, it does.
+    async fn a_dual_stack_socket_takes_ipv4_groups_with_multicast_all() {
+        let member = UdpSocket::bind((ANY, 0)).await.unwrap();
+        let m = SockRef::from(&member);
+        m.set_multicast_all_v4(false).unwrap();
+        m.join_multicast_v4(&ALL_GROUP, &Ipv4Addr::LOCALHOST).unwrap();
+        let dual = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await.unwrap();
+        let port = dual.local_addr().unwrap().port();
+        let sender = UdpSocket::bind((ANY, 0)).await.unwrap();
+        SockRef::from(&sender).set_multicast_if_v4(&Ipv4Addr::LOCALHOST).unwrap();
+        sender.send_to(b"a".to_vec(), (ALL_GROUP, port)).await.0.unwrap();
+        assert_eq!(received(&dual).await, None);
+        SockRef::from(&dual).set_multicast_all_v4(true).unwrap();
+        sender.send_to(b"b".to_vec(), (ALL_GROUP, port)).await.0.unwrap();
+        assert_eq!(received(&dual).await.as_deref(), Some(&b"b"[..]));
+    }
+
+
+    /// Pins: an IPv4 socket joins at most 20 groups (net.ipv4.igmp_max_memberships): the next join fails with ENOBUFS, until it leaves one.
+    async fn twenty_ipv4_memberships_per_socket() {
+        let socket = UdpSocket::bind((ANY, 0)).await.unwrap();
+        let s = SockRef::from(&socket);
+        s.set_multicast_all_v4(false).unwrap();
+        let group = |i: u8| Ipv4Addr::new(239, 255, 45, i);
+        for i in 0..20 {
+            s.join_multicast_v4(&group(i), &ANY).unwrap();
+        }
+        let err = s.join_multicast_v4(&group(20), &ANY).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOBUFS));
+        s.leave_multicast_v4(&group(0), &ANY).unwrap();
+        s.join_multicast_v4(&group(20), &ANY).unwrap();
     }
 }

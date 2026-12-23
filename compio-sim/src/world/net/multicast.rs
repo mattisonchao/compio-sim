@@ -25,6 +25,15 @@ use super::socket::option_int;
 use super::{Addr, Kind, Packet, Received, Socket, SocketState};
 use crate::world::{Host, State, errno};
 
+/// Linux's `IPV6_MULTICAST_ALL`, which libc lacks: whether a socket takes
+/// an IPv6 group that another socket of its host joined, as
+/// `IP_MULTICAST_ALL` decides for an IPv4 group.
+pub(super) const IPV6_MULTICAST_ALL: i32 = 29;
+
+/// The IPv4 groups a socket may join, Linux's default
+/// `net.ipv4.igmp_max_memberships`; one more fails with `ENOBUFS`.
+const MAX_IPV4_GROUPS: usize = 20;
+
 /// Whether `ip` is a multicast group or a broadcast address, which a
 /// datagram reaches many sockets through.
 pub(super) fn is_many(ip: IpAddr) -> bool {
@@ -63,7 +72,8 @@ fn all_hosts(st: &State) -> BTreeSet<Host> {
 /// and `IPV6_ADD_MEMBERSHIP` and `IPV6_DROP_MEMBERSHIP` (`ipv6_mreq`), with
 /// Linux's errors: `EPROTO` on a TCP socket, `EINVAL` for a short value or
 /// an address that is no group, `EADDRINUSE` to join a group twice and
-/// `EADDRNOTAVAIL` to leave one not joined.
+/// `EADDRNOTAVAIL` to leave one not joined, and `ENOBUFS` to join
+/// more than 20 IPv4 groups.
 pub(super) fn membership(
     st: &mut State,
     h: SimHandle,
@@ -102,8 +112,15 @@ pub(super) fn membership(
             | (libc::IPPROTO_IPV6, libc::IPV6_ADD_MEMBERSHIP)
     );
     let groups = st.net.groups.entry(h).or_default();
-    if join && !groups.insert(group) {
+    if join && groups.contains(&group) {
         return Err(errno(libc::EADDRINUSE));
+    }
+    // Linux's `net.ipv4.igmp_max_memberships`: IPv6 groups have no limit.
+    if join && group.is_ipv4() && groups.iter().filter(|g| g.is_ipv4()).count() >= MAX_IPV4_GROUPS {
+        return Err(errno(libc::ENOBUFS));
+    }
+    if join {
+        groups.insert(group);
     }
     if !join && !groups.remove(&group) {
         return Err(errno(libc::EADDRNOTAVAIL));
@@ -211,8 +228,10 @@ pub(super) fn send(
 /// Deliver a datagram that socket `sender` sent to `to`, a multicast group
 /// or broadcast address, on `host`: to every datagram socket bound to its
 /// port and to the wildcard or that address, as Linux does. A multicast
-/// datagram goes only to sockets with `IP_MULTICAST_ALL` (on by default)
-/// on a host with a member of the group, or to the members themselves. A
+/// datagram goes only to the members of its group, and to the sockets on a
+/// host with a member that take every group: with `IP_MULTICAST_ALL` for an
+/// IPv4 group (on by default for an IPv4 socket, off for an IPv6 one), with
+/// `IPV6_MULTICAST_ALL` (on by default) for an IPv6 group. A
 /// connected socket takes only what its peer sends. There is no port
 /// unreachable error.
 pub(super) fn deliver(
@@ -247,7 +266,11 @@ pub(super) fn deliver(
                 return true;
             }
             let joined = st.net.groups.get(&h).is_some_and(|g| g.contains(&group));
-            let all = s.int_option((libc::IPPROTO_IP, libc::IP_MULTICAST_ALL)) != 0;
+            let all = if group.is_ipv4() {
+                s.int_option((libc::IPPROTO_IP, libc::IP_MULTICAST_ALL)) != 0
+            } else {
+                s.int_option((libc::IPPROTO_IPV6, IPV6_MULTICAST_ALL)) != 0
+            };
             joined || (all && member_here)
         };
         let Ok(socket) = st.socket(h) else { continue };
@@ -292,7 +315,7 @@ pub(super) fn is_multicast_option(level: i32, name: i32) -> bool {
 
 /// The value Linux keeps for a multicast TTL (hop limit) or loop option: a
 /// TTL of -1 is the default, 1, and one past 255 is `EINVAL`, as is an
-/// IPv6 loop other than 0 or 1.
+/// IPv6 loop or an `IP_MULTICAST_ALL` other than 0 or 1.
 pub(super) fn multicast_option(level: i32, name: i32, value: &[u8]) -> io::Result<i32> {
     let v = option_int(level, value)?;
     match (level, name) {
@@ -303,6 +326,9 @@ pub(super) fn multicast_option(level: i32, name: i32, value: &[u8]) -> io::Resul
             _ => Err(errno(libc::EINVAL)),
         },
         (libc::IPPROTO_IPV6, _) if !(0..=1).contains(&v) => Err(errno(libc::EINVAL)),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_ALL) if !(0..=1).contains(&v) => {
+            Err(errno(libc::EINVAL))
+        }
         _ => Ok(i32::from(v != 0)),
     }
 }

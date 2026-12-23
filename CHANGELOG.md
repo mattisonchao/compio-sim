@@ -52,6 +52,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - A disk op that `Disk::crash_at(.., CrashPoint::After, ..)` chose, and
   that is cancelled before it completes, loses power when it ends, whether
   its write landed or not, instead of never (#234).
+- When a `fail_at` and a `crash_at(.., After)` choose the same disk op, it
+  fails with the errno and then power is lost, instead of only failing
+  (#235).
 
 ### Changed
 
@@ -75,6 +78,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   `timeout` now always returns the result (#231).
 - Seeds that cancel a disk op chosen by a `crash_at` after it can replay
   differently than in 0.4.12: power is lost then (#234).
+- Seeds that fail and crash after the same disk op can replay differently
+  than in 0.4.12: power is lost after the failure (#235).
 - compio-sim depends on compio-dst 0.19.2-dst.5.1 (was 0.19.2-dst.5), whose
   `timeout` polls its future before its deadline (#231). Code built with
   compio-sim takes the same version.

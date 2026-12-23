@@ -160,8 +160,14 @@ impl State {
                     now,
                 );
                 match admit {
-                    Admit::Fail(e) => {
+                    Admit::Fail {
+                        errno: e,
+                        crash_after,
+                    } => {
                         self.disk_mut().finish(entry, Err(e));
+                        if crash_after {
+                            self.crash();
+                        }
                         return Poll::Ready(Err(errno(e)));
                     }
                     Admit::CrashBefore => {
@@ -241,7 +247,10 @@ impl State {
             now,
         );
         let (res, crash_after) = match admit {
-            Admit::Fail(e) => (Err(errno(e)), false),
+            Admit::Fail {
+                errno: e,
+                crash_after,
+            } => (Err(errno(e)), crash_after),
             Admit::CrashBefore => {
                 self.crash();
                 (Err(errno(libc::EIO)), false)

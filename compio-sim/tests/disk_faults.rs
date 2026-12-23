@@ -386,3 +386,22 @@ fn a_crash_after_a_cancelled_write_still_loses_power() {
         });
     }
 }
+
+/// When a `fail_at` and a `crash_at(.., After)` choose the same operation,
+/// it fails with the errno, without effect, and then power is lost.
+#[test]
+fn a_crash_after_a_failed_op_still_loses_power() {
+    use compio_sim::fs::{CrashPoint, DiskOp, OpFilter};
+
+    run(0, async |disk| {
+        let mut file = durable_file(disk).await;
+        let writes = OpFilter::any().under("/data/f").kinds([DiskOp::Write]);
+        disk.fail_at(1, libc::ENOSPC, writes.clone());
+        disk.crash_at(1, CrashPoint::After, writes);
+        let err = file.write_all_at(b"new".to_vec(), 0).await.0.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
+        assert!(disk.is_crashed());
+        disk.restart();
+        assert_eq!(disk.snapshot().read("/data/f"), Some(&b"old"[..]));
+    });
+}

@@ -112,4 +112,5 @@ WARM_UP.call_once(|| {
 - **CPU-time clocks** (`CLOCK_PROCESS_CPUTIME_ID`, `CLOCK_THREAD_CPUTIME_ID`) and hardware counters (`rdtsc`, `cntvct`) stay real.
 - **The environment.** On 0.4.x a program that reads `HOME`, `USER` or `TMPDIR` sees the host's values, shared by every simulated process; `HOME` does not exist on a simulated disk. Pass such values to the program yourself rather than reading them.
 - **Free space.** On 0.4.x `statvfs` or `statfs` on a path reads the host's disk; to see the simulated disk's capacity and free space, call `fstatvfs` or `fstatfs` on an open file.
+- **Process ids.** On 0.4.x `getpid` (`std::process::id()`) is the test binary's pid, shared by every simulated process and different in every run; don't use it to name files or to check whether an earlier instance is alive.
 - **Static or musl binaries**, and code that issues the system call itself, bypass libc and are not covered.

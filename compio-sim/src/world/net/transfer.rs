@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::task::Poll;
 use std::time::Duration;
 
-use compio::driver::op::{RecvFlags, ReturnFlags};
+use compio::driver::op::{RecvFlags, ReturnFlags, SendFlags};
 use compio::driver::sim::{OpCx, RecvMeta, SimHandle};
 use socket2::SockAddr;
 
@@ -30,8 +30,9 @@ pub(crate) fn send(
     bufs: &[IoSlice<'_>],
     control: &[u8],
     addr: Option<&SockAddr>,
+    flags: SendFlags,
 ) -> Poll<io::Result<usize>> {
-    let poll = poll_send(st, cx, h, bufs, control, addr);
+    let poll = poll_send(st, cx, h, bufs, control, addr, flags);
     if poll.is_ready() {
         waiters::done(st, h, cx.id());
     } else {
@@ -47,7 +48,12 @@ fn poll_send(
     bufs: &[IoSlice<'_>],
     control: &[u8],
     addr: Option<&SockAddr>,
+    flags: SendFlags,
 ) -> Poll<io::Result<usize>> {
+    // As on Linux, a datagram socket sends no urgent data.
+    if flags.bits() & libc::MSG_OOB.cast_unsigned() != 0 && st.socket(h)?.is_datagram() {
+        return Poll::Ready(Err(errno(libc::EOPNOTSUPP)));
+    }
     let mut limit = usize::MAX;
     let len: usize = bufs.iter().map(|b| b.len()).sum();
     let socket = st.socket(h)?;
@@ -340,6 +346,16 @@ fn poll_recv(
     control: &mut [u8],
     flags: RecvFlags,
 ) -> Poll<io::Result<RecvMeta>> {
+    // The simulated network sends no urgent data: a stream socket has none
+    // to read, which Linux fails with `EINVAL`.
+    if flags.bits() & libc::MSG_OOB.cast_unsigned() != 0 && !st.socket(h)?.is_datagram() {
+        return Poll::Ready(Err(errno(libc::EINVAL)));
+    }
+    // As on Linux, a read of a TCP or UDP socket's error queue never waits;
+    // the network queues no error there. A Unix socket ignores the flag.
+    if flags.bits() & libc::MSG_ERRQUEUE.cast_unsigned() != 0 && !st.socket(h)?.is_unix() {
+        return Poll::Ready(Err(errno(libc::EAGAIN)));
+    }
     // A stream read returns some of what has arrived, as segments come in:
     // how much is drawn from the seed. With `MSG_WAITALL` it waits until the
     // buffers can be filled, or no more can come, and returns all of it.
@@ -383,10 +399,14 @@ fn poll_recv(
     match &mut socket.state {
         SocketState::Stream(stream) => {
             if !stream.inbox.is_empty() {
+                // TCP with `MSG_TRUNC` discards; a Unix stream ignores it.
+                let copy = !(trunc && family != libc::AF_UNIX);
                 let mut n = 0;
                 for buf in bufs.iter_mut() {
                     let take = buf.len().min(limit - n);
-                    copy_from(&stream.inbox, n, &mut buf[..take]);
+                    if copy {
+                        copy_from(&stream.inbox, n, &mut buf[..take]);
+                    }
                     n += take;
                 }
                 if !peek {

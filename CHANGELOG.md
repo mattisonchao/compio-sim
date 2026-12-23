@@ -153,6 +153,94 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   the next driver poll look at the placeholders. The binary counts the
   driver's `fstat` calls with hooks of its own.
 
+## 0.4.13 (2026-12-24)
+
+### Fixed
+
+- A disk write whose op is cancelled but lands anyway
+  (`Disk::land_cancelled_at`, `DiskFaults::cancelled_write_lands`) fails
+  with `ENOSPC`, without effect, when it would grow the files past the
+  disk's capacity, as a write that runs does, instead of growing them past
+  `Disk::set_capacity` (#200).
+- A disk op still in flight when a `crash_at` cuts the power fails with
+  `EIO` once the disk restarts (`Disk::restart`, `Disk::boot`), and is traced
+  so, instead of running again on the restarted disk with its first trace
+  entry left in flight (#202).
+- A socket takes only the option levels it has, as on Linux: a Unix
+  socket fails every level but `SOL_SOCKET` with `EOPNOTSUPP`, a UDP socket
+  has no TCP level and a TCP socket no UDP level (`ENOPROTOOPT`, or
+  `EOPNOTSUPP` to get one on an IPv4 socket), instead of keeping such
+  options (#212).
+- A TCP socket refuses the multicast TTL and interface with `EINVAL`, and
+  the IPv6 multicast hop limit and interface with `ENOPROTOOPT`, as on
+  Linux, instead of keeping them (#213).
+- A TCP socket keeps its `IP_TOS` and `IPV6_TCLASS` without the two ECN
+  bits, as on Linux, instead of as given (#214).
+- `IP_PKTINFO`, `IP_RECVTOS`, `IPV6_RECVPKTINFO`, `IPV6_RECVTCLASS`,
+  `IPV6_MULTICAST_IF` and `UDP_CORK` read 0 before they are set, as on
+  Linux, instead of failing with `ENOPROTOOPT` (#215).
+- `st_blocks` counts the whole 4096-byte blocks a file takes, in 512-byte
+  units, as on ext4, and a short symlink takes none, instead of the size
+  in 512-byte units (#219).
+- A read of a TCP or UDP socket's error queue (`MSG_ERRQUEUE`) fails with
+  `EAGAIN` at once, as on Linux, instead of waiting for data (a blocked
+  escape through libc) or reading it (#226).
+- A TCP read with `MSG_TRUNC` discards what it reads without copying it
+  into the buffer, as on Linux (#227).
+- A send with `MSG_OOB` on a datagram socket fails with `EOPNOTSUPP`, as
+  on Linux, instead of ignoring the flag (#228).
+- A read with `MSG_OOB` on a stream socket fails with `EINVAL`, as on Linux
+  with no urgent data pending (the simulated network sends none), instead
+  of reading ordinary data or waiting for it (#229).
+- A seed whose code races a future against `compio::time::timeout` replays
+  the same in a sweep as on its own: `timeout` (compio-dst 0.19.2-dst.5.1)
+  polls its future before its deadline, instead of in an order that
+  `select!` drew from a counter shared by the process, so which one won
+  when both were ready depended on the seeds run before (#231). The docs
+  and the determinism skill say to use `select_biased!` in place of
+  `select!` under simulation.
+- A disk op that `Disk::crash_at(.., CrashPoint::After, ..)` chose, and
+  that is cancelled before it completes, loses power when it ends, whether
+  its write landed or not, instead of never (#234).
+- When a `fail_at` and a `crash_at(.., After)` choose the same disk op, it
+  fails with the errno and then power is lost, instead of only failing
+  (#235).
+- A disk op still in flight when its machine powers off (`machine::kill`,
+  `machine::reboot`) is cut by the power loss: it fails with `EIO`, and a
+  write of it never lands, instead of landing in the page cache after the
+  power was cut and reading back after the reboot (#236).
+
+### Changed
+
+- Seeds that cancel disk writes on a disk with a capacity, or restart a
+  disk while ops are in flight on it, can replay differently than in
+  0.4.12: a cancelled write that lands where it has no room now fails, and
+  an op cut by a power loss no longer runs after the restart (#200, #202).
+- Seeds whose code sets options on a socket that Linux refuses can replay
+  differently than in 0.4.12: the calls fail as on Linux (#212, #213),
+  a TCP socket reads its TOS and traffic class without the ECN bits
+  (#214), and options never set read their defaults (#215).
+- Seeds whose code reads `st_blocks` can replay differently than in
+  0.4.12: it counts whole blocks (#219).
+- Seeds whose code reads a socket's error queue can replay differently
+  than in 0.4.12: the read fails at once (#226). So can seeds that read
+  TCP with `MSG_TRUNC`, whose buffer now stays as it was (#227), or send
+  urgent data on a datagram socket, or read it from a stream, which now
+  fail (#228, #229).
+- Seeds whose code uses `compio::time::timeout` can replay differently than
+  in 0.4.12: when the result and the deadline are ready in the same poll,
+  `timeout` now always returns the result (#231).
+- Seeds that cancel a disk op chosen by a `crash_at` after it can replay
+  differently than in 0.4.12: power is lost then (#234).
+- Seeds that fail and crash after the same disk op can replay differently
+  than in 0.4.12: power is lost after the failure (#235).
+- Seeds that power a machine off while a write is in flight on its disk,
+  with `land_cancelled_at` or `cancelled_write_lands` set, can replay
+  differently than in 0.4.12: the write no longer lands (#236).
+- compio-sim depends on compio-dst 0.19.2-dst.5.1 (was 0.19.2-dst.5), whose
+  `timeout` polls its future before its deadline (#231). Code built with
+  compio-sim takes the same version.
+
 ## 0.4.12 (2026-12-23)
 
 ### Fixed

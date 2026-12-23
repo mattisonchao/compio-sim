@@ -306,3 +306,140 @@ fn a_latent_error_takes_any_range() {
         assert_eq!(err.raw_os_error(), Some(libc::EIO));
     });
 }
+
+#[test]
+fn a_cancelled_write_that_lands_still_needs_space() {
+    use compio_sim::fs::{DiskOp, OpFilter};
+
+    run(0, async |disk| {
+        let mut file = open_rw("/data/f").await;
+        file.write_all_at(vec![1; 8], 0).await.unwrap();
+        disk.set_capacity(Some(disk.usage() + 4));
+        disk.land_cancelled_at(1, OpFilter::any().kinds([DiskOp::Write]));
+        let write = file.write_all_at(vec![2; 8], 8);
+        let res = compio::time::timeout(Duration::from_nanos(1), write).await;
+        assert!(res.is_err(), "the write finished first");
+        compio::time::sleep(Duration::from_secs(1)).await;
+        // As a write that ran, it fails for space and changes nothing.
+        assert_eq!(disk.usage(), 8);
+        assert_eq!(read(&file).await.unwrap(), [1; 8]);
+        let writes: Vec<_> = disk
+            .trace("/data/f")
+            .into_iter()
+            .filter(|e| e.kind == DiskOp::Write)
+            .map(|e| e.result)
+            .collect();
+        assert_eq!(writes, [Some(Ok(8)), Some(Err(libc::ENOSPC))]);
+    });
+}
+
+#[test]
+fn an_op_in_flight_when_power_is_lost_fails_after_the_restart() {
+    use compio_sim::fs::{CrashPoint, DiskOp, OpFilter};
+
+    run(0, async |disk| {
+        drop(durable_file(disk).await);
+        disk.crash_at(1, CrashPoint::Before, OpFilter::any().under("/data/g"));
+        let rename = compio::runtime::spawn(compio::fs::rename("/data/f", "/data/h"));
+        compio::time::sleep(Duration::from_nanos(1)).await;
+        let err = open_rw_result("/data/g").await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EIO));
+        disk.restart();
+        // The rename was cut by the power loss: it fails, and doesn't run
+        // on the restarted disk.
+        let err = rename.await.unwrap().unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EIO));
+        assert!(compio::fs::metadata("/data/f").await.is_ok());
+        let renames: Vec<_> = disk
+            .trace("/data/f")
+            .into_iter()
+            .filter(|e| e.kind == DiskOp::Rename)
+            .map(|e| e.result)
+            .collect();
+        assert_eq!(renames, [Some(Err(libc::EIO))]);
+    });
+}
+
+/// A write that `crash_at(.., After)` chose and that is cancelled before it
+/// completes still ends, so power is lost then: after its bytes, when it
+/// lands, or with nothing written, when it does not.
+#[test]
+fn a_crash_after_a_cancelled_write_still_loses_power() {
+    use compio_sim::fs::{CrashPoint, DiskOp, OpFilter};
+
+    for land in [true, false] {
+        run(0, async |disk| {
+            let mut file = durable_file(disk).await;
+            let writes = OpFilter::any().under("/data/f").kinds([DiskOp::Write]);
+            if land {
+                disk.land_cancelled_at(1, writes.clone());
+            }
+            disk.crash_at(1, CrashPoint::After, writes);
+            let write = file.write_all_at(b"new".to_vec(), 0);
+            let res = compio::time::timeout(Duration::from_nanos(1), write).await;
+            assert!(res.is_err(), "the write finished first");
+            compio::time::sleep(Duration::from_millis(1)).await;
+            assert!(disk.is_crashed(), "land {land}: no power loss");
+            let last = disk.trace("/data/f").last().map(|e| e.result);
+            let expected = if land { Ok(3) } else { Err(libc::ECANCELED) };
+            assert_eq!(last, Some(Some(expected)));
+        });
+    }
+}
+
+/// When a `fail_at` and a `crash_at(.., After)` choose the same operation,
+/// it fails with the errno, without effect, and then power is lost.
+#[test]
+fn a_crash_after_a_failed_op_still_loses_power() {
+    use compio_sim::fs::{CrashPoint, DiskOp, OpFilter};
+
+    run(0, async |disk| {
+        let mut file = durable_file(disk).await;
+        let writes = OpFilter::any().under("/data/f").kinds([DiskOp::Write]);
+        disk.fail_at(1, libc::ENOSPC, writes.clone());
+        disk.crash_at(1, CrashPoint::After, writes);
+        let err = file.write_all_at(b"new".to_vec(), 0).await.0.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
+        assert!(disk.is_crashed());
+        disk.restart();
+        assert_eq!(disk.snapshot().read("/data/f"), Some(&b"old"[..]));
+    });
+}
+
+/// A write still in flight when its machine powers off never lands: the
+/// power is cut before the process's ops are cancelled, so after the
+/// reboot the file holds only what was durable.
+#[test]
+fn a_write_in_flight_when_its_machine_powers_off_never_lands() {
+    use compio_sim::fs::{DiskOp, OpFilter};
+    use compio_sim::{machine, process};
+
+    let mut sim = Builder::new().seed(0).build().unwrap();
+    sim.block_on(async {
+        let m = machine::add("m", machine::add_datacenter());
+        let disk = Disk::from_machine(m);
+        disk.create_dir_all("/data").unwrap();
+        process::spawn_on(m, "writer", || async {
+            let mut file = durable_file(Disk::current()).await;
+            file.write_all_at(b"new".to_vec(), 0).await.unwrap();
+        });
+        let writes = OpFilter::any().under("/data/f").kinds([DiskOp::Write]);
+        // The second write, "new", lands although cancelled.
+        disk.land_cancelled_at(2, writes);
+        let in_flight = || {
+            disk.trace("/data/f")
+                .iter()
+                .filter(|e| e.kind == DiskOp::Write)
+                .nth(1)
+                .is_some_and(|e| e.result.is_none())
+        };
+        while !in_flight() {
+            compio::time::sleep(Duration::from_micros(1)).await;
+        }
+        machine::kill(m);
+        compio::time::sleep(Duration::from_millis(100)).await;
+        machine::reboot(m);
+        assert_eq!(disk.image().read("/data/f"), Some(&b"old"[..]));
+    })
+    .unwrap();
+}

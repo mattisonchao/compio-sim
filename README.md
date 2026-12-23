@@ -67,6 +67,7 @@ Each compio-sim version works with one compio version. Your code must use that s
 | compio-sim | compio |
 |---|---|
 | 0.5.0 | `compio-dst` =0.19.2-dst.6: compio 0.19.2 with the simulation hooks, under the library name `compio` |
+| 0.4.13 | `compio-dst` =0.19.2-dst.5.1: compio 0.19.2 with the simulation hooks, under the library name `compio` |
 | 0.4.6 to 0.4.12 | `compio-dst` =0.19.2-dst.5: compio 0.19.2 with the simulation hooks, under the library name `compio` |
 | 0.4.2 to 0.4.5 | `compio-dst` =0.19.2-dst.4: compio 0.19.2 with the simulation hooks, under the library name `compio` |
 | 0.4.0 | `compio-dst` =0.19.2-dst.3: compio 0.19.2 with the simulation hooks, under the library name `compio` |
@@ -85,10 +86,10 @@ Use compio-sim and `compio-dst` only under `--cfg compio_sim`, and the compio re
 compio = { version = "0.19.2", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
-compio = { package = "compio-dst", version = "=0.19.2-dst.5", features = ["time"] }
+compio = { package = "compio-dst", version = "=0.19.2-dst.5.1", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
-compio-sim = "0.4.12"
+compio-sim = "0.4.13"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }

@@ -9,17 +9,17 @@ compio-sim runs your compio code on a runtime whose clock is virtual. When nothi
 
 ## Install
 
-compio-sim depends on one exact compio source, and your code must use that same compio. With two copies of compio, your timers would not register with the simulated runtime. For compio-sim 0.4.12, that is `compio-dst` 0.19.2-dst.5: compio 0.19.2 with the simulation hooks, an interim fork until they are released in compio. Its library is named `compio`, so take it under `--cfg compio_sim` and the upstream release otherwise, and the code stays the same:
+compio-sim depends on one exact compio source, and your code must use that same compio. With two copies of compio, your timers would not register with the simulated runtime. For compio-sim 0.4.13, that is `compio-dst` 0.19.2-dst.5.1: compio 0.19.2 with the simulation hooks, an interim fork until they are released in compio. Its library is named `compio`, so take it under `--cfg compio_sim` and the upstream release otherwise, and the code stays the same:
 
 ```toml
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { version = "0.19.2", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
-compio = { package = "compio-dst", version = "=0.19.2-dst.5", features = ["time"] }
+compio = { package = "compio-dst", version = "=0.19.2-dst.5.1", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
-compio-sim = "0.4.12"
+compio-sim = "0.4.13"
 ```
 
 Then run the tests with `RUSTFLAGS="--cfg compio_sim" RUSTDOCFLAGS="--cfg compio_sim"`. Start each test file that uses compio-sim with `#![cfg(compio_sim)]`, so that a plain `cargo test` still builds; library code that calls compio-sim itself takes it under `dependencies` instead. To use compio-sim without the cfg too (virtual time and seeded randomness only, real I/O), depend on `compio-dst` and compio-sim unconditionally instead, as this folder's example does: its tests then need no gate.

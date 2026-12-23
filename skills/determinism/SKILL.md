@@ -89,6 +89,14 @@ Without `--cfg compio_sim`, only compio's own clock and `compio_sim::rand` are s
 - Keys that an earlier simulation on the same thread made came from its seed: the simulations on the thread replay together, in order, though a later one does not replay alone from its seed. They only warn, once per thread, even under the check, so a harness can run several checked simulations on one thread (a loop over failure points, run twice and compare). Use `on_fresh_thread` to make each one replay alone.
 - A map that must iterate the same way on any thread can use a fixed hasher (`std::hash::BuildHasherDefault`) or a `BTreeMap`.
 
+## `select!`
+
+`futures::select!` (and futures' `shuffle`) and `tokio::select!` poll their branches in a random order. Both draw it from a generator that each thread seeds from a counter shared by the whole process, not from the simulation's seed. When two branches are ready in the same poll, the winner depends on how many threads used `select!` before: the determinism check can fail in a sweep, and a failing seed can run differently when replayed alone.
+
+- Use `futures::select_biased!` (branches in the order written) or `futures::future::select` (its first future first) in code under simulation.
+- `compio::time::timeout` polls its future before its deadline (compio-dst 0.19.2-dst.5.1). When the result and the deadline are ready in the same poll, it returns the result every time. A run then never takes the `Elapsed` path in that case: only a deadline that passes before the result gives `Elapsed`.
+- `futures::future::select_all`, `select_ok`, `join!` and `FuturesUnordered` poll in a fixed order and need nothing.
+
 ## aws-lc (rustls, quinn)
 
 aws-lc seeds itself from CPU timing jitter, which no simulation can replay. Build it to seed from `getrandom` instead, in `.cargo/config.toml`:

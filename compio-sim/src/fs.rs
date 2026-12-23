@@ -165,7 +165,9 @@ impl Disk {
     }
 
     /// Restart after a crash: every file open on the disk is closed (its
-    /// handles fail with `EBADF`), and the disk serves operations again.
+    /// handles fail with `EBADF`), and the disk serves operations again. An
+    /// operation still in flight fails, with `EIO` (or `EBADF` on a file it
+    /// closed): it never runs on the restarted disk.
     pub fn restart(self) {
         self.with(|st| st.restart(None));
     }
@@ -187,7 +189,8 @@ impl Disk {
     }
 
     /// Replace the disk with `image`, as a restart onto another disk: open
-    /// files are closed and everything in the image is durable.
+    /// files are closed, operations in flight fail with `EIO`, and
+    /// everything in the image is durable.
     pub fn boot(self, image: &DiskImage) {
         self.with(|st| st.restart(Some(image)));
     }

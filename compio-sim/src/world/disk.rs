@@ -95,6 +95,9 @@ pub enum CrashPoint {
     /// The operation does not happen; it fails with `EIO`.
     Before,
     /// The operation happens and returns its result, then power is lost.
+    /// An operation cancelled before it completes ends there: power is lost
+    /// then, whether a write of it landed or not. One that a `fail_at` fails
+    /// returns its error, then power is lost.
     After,
 }
 
@@ -150,12 +153,16 @@ pub(crate) struct Gate {
     pub(crate) landing: Option<Landing>,
     // `land_cancelled_at` chose it: if cancelled, its write lands for sure.
     pub(crate) land: bool,
+    // In flight when the disk restarted: it failed with `EIO`, traced so,
+    // and fails so when it is next polled.
+    pub(crate) lost: bool,
 }
 
 /// What a disk does with a new operation.
 pub(crate) enum Admit {
-    /// Fail it with this errno, without effect.
-    Fail(i32),
+    /// Fail it with this errno, without effect; with `crash_after`, a
+    /// `crash_at` chose it too, and power is lost after the failure.
+    Fail { errno: i32, crash_after: bool },
     /// Lose power now; the operation fails with `EIO`.
     CrashBefore,
     /// Run it after `extra` virtual time on top of the latency. With `land`,
@@ -281,7 +288,10 @@ impl Disk {
         let entry = self.trace.len() - 1;
         let admit = match (crash, fail) {
             (Some(CrashPoint::Before), _) => Admit::CrashBefore,
-            (_, Some(e)) => Admit::Fail(e),
+            (crash, Some(e)) => Admit::Fail {
+                errno: e,
+                crash_after: crash == Some(CrashPoint::After),
+            },
             (crash, None) => Admit::Run {
                 extra,
                 crash_after: crash == Some(CrashPoint::After),

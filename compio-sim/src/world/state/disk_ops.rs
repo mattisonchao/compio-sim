@@ -18,23 +18,46 @@ impl State {
     /// A disk op was cancelled before it completed. A write may still land,
     /// as the kernel may already have taken it: for sure when
     /// `land_cancelled_at` chose it, else with the disk's probability. A
-    /// write still in flight when a crash cut the power never lands.
+    /// write still in flight when a crash cut the power never lands. The op
+    /// ends here: a `crash_at` after it loses power now, landed or not.
     pub(in crate::world) fn cancel_disk_op(&mut self, gate: Gate) {
+        if gate.lost {
+            return;
+        }
         if self.disk_mut().crashed {
             self.disk_mut().finish(gate.entry, Err(libc::EIO));
             return;
         }
         let p = self.disk_mut().faults.cancelled_write_lands;
         let result = match gate.landing {
-            Some(landing) if gate.land || self.chance(Stream::Disk, p) => {
-                let now = self.now;
-                self.fs()
-                    .write_at(&landing.file, landing.offset, &landing.data, now)
-                    .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
-            }
+            Some(landing) if gate.land || self.chance(Stream::Disk, p) => self
+                .write_file(&landing.file, landing.offset, &landing.data)
+                .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)),
             _ => Err(libc::ECANCELED),
         };
         self.disk_mut().finish(gate.entry, result);
+        if gate.crash_after {
+            self.crash();
+        }
+    }
+
+    /// Write `data` to `file` at `offset`, as a write op that runs, or one
+    /// that lands although cancelled: one that would grow the files past
+    /// the disk's capacity fails with `ENOSPC`, without effect.
+    pub(in crate::world) fn write_file(
+        &mut self,
+        file: &fs::OpenFile,
+        offset: u64,
+        data: &[u8],
+    ) -> io::Result<usize> {
+        if let Some(capacity) = self.disk_mut().capacity {
+            let growth = self.fs().growth(file, offset, data.len());
+            if growth > 0 && self.fs().used() + growth > capacity {
+                return Err(errno(libc::ENOSPC));
+            }
+        }
+        let now = self.now;
+        self.fs().write_at(file, offset, data, now)
     }
 
     /// The extra latency of a disk op, when the disk is slow.
@@ -86,11 +109,28 @@ impl State {
         for h in files {
             self.close_object(h, false);
         }
+        // An op in flight was cut by the power loss, or targets a disk that
+        // is gone: it fails, and never runs on the restarted disk.
+        self.lose_in_flight();
         let disk = self.disk_mut();
         disk.crashed = false;
-        disk.gates.clear();
         if let Some(image) = image {
             disk.fs.boot(image);
+        }
+    }
+
+    /// The power of the disk was cut: every op in flight on it fails with
+    /// `EIO`, traced so, when next polled, and a write of them that is
+    /// cancelled never lands.
+    pub(in crate::world) fn lose_in_flight(&mut self) {
+        let disk = self.disk_mut();
+        let mut lost: Vec<usize> = Vec::new();
+        for gate in disk.gates.values_mut().filter(|g| !g.lost) {
+            gate.lost = true;
+            lost.push(gate.entry);
+        }
+        for entry in lost {
+            disk.finish(entry, Err(libc::EIO));
         }
     }
 
@@ -109,6 +149,10 @@ impl State {
     {
         let id = cx.id();
         let gate = match self.disk_mut().gates.get(&id).cloned() {
+            Some(gate) if gate.lost => {
+                self.disk_mut().gates.remove(&id);
+                return Poll::Ready(Err(errno(libc::EIO)));
+            }
             Some(gate) => gate,
             None => {
                 if self.disk_mut().crashed {
@@ -124,8 +168,14 @@ impl State {
                     now,
                 );
                 match admit {
-                    Admit::Fail(e) => {
+                    Admit::Fail {
+                        errno: e,
+                        crash_after,
+                    } => {
                         self.disk_mut().finish(entry, Err(e));
+                        if crash_after {
+                            self.crash();
+                        }
                         return Poll::Ready(Err(errno(e)));
                     }
                     Admit::CrashBefore => {
@@ -149,6 +199,7 @@ impl State {
                                 crash_after,
                                 landing: None,
                                 land,
+                                lost: false,
                             },
                         );
                         self.schedule(ready_at, Event::Wake(cx.waker().clone()));
@@ -204,7 +255,10 @@ impl State {
             now,
         );
         let (res, crash_after) = match admit {
-            Admit::Fail(e) => (Err(errno(e)), false),
+            Admit::Fail {
+                errno: e,
+                crash_after,
+            } => (Err(errno(e)), crash_after),
             Admit::CrashBefore => {
                 self.crash();
                 (Err(errno(libc::EIO)), false)

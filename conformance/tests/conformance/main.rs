@@ -30,6 +30,7 @@ mod socket_edges;
 mod socket_errors;
 mod socket_fd_calls;
 mod socket_flags;
+mod socket_levels;
 mod socket_waiters;
 mod tcp;
 mod tcp_failure;

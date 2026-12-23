@@ -109,7 +109,10 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   reached. A closure may now submit operations (another `spawn_blocking`,
   for one) and spawn tasks; it used to panic with `BorrowMutError`. It
   still must not wait on anything the simulation produces, and must not
-  cancel its own `spawn_blocking` task (#63). Replay: a seed whose code
+  cancel its own `spawn_blocking` task (#63). As on the thread pool, a
+  closure runs once submitted although its task is dropped before it
+  completes, and one whose process is killed first does not run
+  (compio-dst 0.19.2-dst.7, #222). Replay: a seed whose code
   runs no blocking closure replays as with 0.4.x; one that does replays
   from its seed, but its trace can differ from the one 0.4.x recorded,
   since its closures now run after the driver poll rather than inside it.

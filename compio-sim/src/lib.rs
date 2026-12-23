@@ -44,6 +44,9 @@
 //! anything the simulation produces: a channel another task sends on, a
 //! socket's peer or a timer. Such a wait hangs the run, and the deadlock
 //! check does not see it. Nor may it cancel its own `spawn_blocking` task.
+//! As on the thread pool, a closure runs once submitted, although its task
+//! is dropped before it completes; one whose process is killed first does
+//! not run.
 //! Keep work that needs other tasks in async code.
 //!
 //! # Hash maps and determinism

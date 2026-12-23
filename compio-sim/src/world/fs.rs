@@ -107,6 +107,8 @@ struct Inode {
     dirty_seq: u64,
     target: PathBuf,
     mtime: Duration,
+    // The creation time, given as `st_ctime`: compio reads it as such
+    // (`Metadata::created`), the birth time its statx gives on Linux.
     ctime: Duration,
     locks: Vec<(SimHandle, LockKind)>,
     lock_waiters: Vec<Waker>,

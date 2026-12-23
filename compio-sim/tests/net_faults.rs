@@ -695,3 +695,41 @@ fn a_reset_to_a_gone_sender_crosses_the_link() {
         })
         .unwrap();
 }
+
+/// A second RST for a connection already reset changes nothing: the
+/// program that read ECONNRESET reads the end after it, and a new socket
+/// that took the port the reset gave back keeps it.
+#[test]
+fn a_second_reset_is_harmless() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            process::spawn_on(m, "server", || async {
+                let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                let _held = listener.accept().await.unwrap();
+                std::future::pending::<()>().await;
+            });
+            sleep(Duration::from_millis(1)).await;
+            let mut conn = TcpStream::connect("server:80").await.unwrap();
+            let port = conn.local_addr().unwrap().port();
+            sleep(Duration::from_millis(10)).await;
+            // Data on its way for 500 ms when the connection is reset.
+            net::add_latency(m, Group::outside(), Duration::from_millis(500));
+            conn.write_all(b"late").await.unwrap();
+            net::reset(m, Group::outside());
+            let BufResult(r, _) = conn.read(Vec::with_capacity(8)).await;
+            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+            // The picked port is free again: a new socket takes it.
+            let taken = std::net::TcpListener::bind(("0.0.0.0", port)).unwrap();
+            // The data reaches the reset server, which answers with an RST:
+            // a second one for the client, a second of its own.
+            sleep(Duration::from_secs(2)).await;
+            let BufResult(r, _) = conn.read(Vec::with_capacity(8)).await;
+            assert_eq!(r.unwrap(), 0, "the end after the reset, not a second error");
+            let again = std::net::TcpListener::bind(("0.0.0.0", port));
+            assert!(again.is_err(), "the new socket still holds the port");
+            assert_eq!(taken.local_addr().unwrap().port(), port);
+        })
+        .unwrap();
+}

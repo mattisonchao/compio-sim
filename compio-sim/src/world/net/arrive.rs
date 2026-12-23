@@ -12,12 +12,12 @@ use super::close::{Late, abort_after_close, connection_over, peer_fin_after_clos
 use super::connect::clear_connect_timeout;
 use super::crossing::{Crossing, crossing};
 use super::options::{arm_keepalive, clear_keepalive, heard};
-use super::packet::{flow_hash, is_unix, transmit_from};
+use super::packet::{PEER_HOST, flow_hash, is_unix, transmit_from};
 use super::unix::listener_for;
 use super::{Addr, Kind, Packet, Received, Socket, SocketState, Stream};
 use crate::Stream as RandomStream;
 use crate::world::tcp_info::Counters;
-use crate::world::{Object, State, errno};
+use crate::world::{Host, Object, State, errno};
 
 /// The receiver of `sender`'s bytes read (or dropped) `n` of them: they
 /// leave the sender's buffers, and a write waiting for room may go on.
@@ -257,6 +257,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     ..
                 })) => {
                     if s.reset {
+                        answer_from_reset(st, to, to_host);
                         return;
                     }
                     let len = data.len();
@@ -294,10 +295,16 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
             }
         }
-        Packet::Fin { to, closed, .. } => {
+        Packet::Fin {
+            to,
+            to_host,
+            closed,
+        } => {
             let unix = is_unix(st, to);
             // A FIN again on close changes nothing; a reset TCP socket is closed.
-            if let Some(s) = stream_mut(st, to).filter(|s| unix || !s.reset) {
+            if stream_mut(st, to).is_some_and(|s| !unix && s.reset) {
+                answer_from_reset(st, to, to_host);
+            } else if let Some(s) = stream_mut(st, to) {
                 let first = !s.eof;
                 s.eof = true;
                 s.peer_closed |= closed;
@@ -421,5 +428,28 @@ pub(super) fn named_by(family: i32, addr: &Addr) -> SockAddr {
             SocketAddr::new(IpAddr::V6(a.ip().to_ipv6_mapped()), a.port()),
         ),
         _ => addr.to_sock(),
+    }
+}
+
+/// Data or a FIN reached `to`, a TCP socket whose connection was reset:
+/// Linux has closed it, so no socket owns the connection and the segment
+/// draws an RST, from `to_host`, its machine, behind what it had sent.
+fn answer_from_reset(st: &mut State, to: SimHandle, to_host: Host) {
+    let Some(s) = stream_mut(st, to) else { return };
+    let (Some(peer), after) = (s.peer, s.last_arrival) else {
+        return;
+    };
+    let back = s.peer_host.expect(PEER_HOST);
+    if !is_unix(st, to) {
+        transmit_from(
+            st,
+            to_host,
+            false,
+            after,
+            Packet::Rst {
+                to: peer,
+                to_host: back,
+            },
+        );
     }
 }

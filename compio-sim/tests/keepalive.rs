@@ -324,3 +324,48 @@ fn a_fin_held_past_a_keepalive_timeout_is_dropped() {
         })
         .unwrap();
 }
+
+/// Keep-alive gives up on the client during a partition; the server never
+/// heard of it. Once the partition heals, the server's data reaches a
+/// socket Linux has closed, which answers it with an RST: the server's
+/// connection fails instead of waiting forever.
+#[test]
+fn data_to_a_connection_keepalive_gave_up_on_is_answered_with_a_reset() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("peer", dc);
+            let got = std::rc::Rc::new(std::cell::Cell::new(None));
+            let r = got.clone();
+            process::spawn_on(m, "peer", move || {
+                let r = r.clone();
+                async move {
+                    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                    let (mut conn, _) = listener.accept().await.unwrap();
+                    // Past the client's keep-alive and the heal.
+                    compio::time::sleep(IDLE + INTERVAL * (RETRIES + 4)).await;
+                    let _ = conn.write(b"late".to_vec()).await;
+                    let res = timeout(Duration::from_secs(5), read(&mut conn)).await;
+                    r.set(Some(res.map(|r| r.map_err(|e| e.kind()))));
+                }
+            });
+            compio::time::sleep(Duration::from_millis(1)).await;
+            let conn = TcpStream::connect("peer:80").await.unwrap();
+            let keepalive = TcpKeepalive::new()
+                .with_time(IDLE)
+                .with_interval(INTERVAL)
+                .with_retries(RETRIES);
+            SockRef::from(&conn).set_tcp_keepalive(&keepalive).unwrap();
+            net::partition(Group::outside(), m);
+            compio::time::sleep(IDLE + INTERVAL * (RETRIES + 2)).await;
+            net::heal_all();
+            compio::time::sleep(Duration::from_secs(10)).await;
+            assert_eq!(
+                got.get(),
+                Some(Ok(Err(io::ErrorKind::ConnectionReset))),
+                "the server's read fails with the reset"
+            );
+            drop(conn);
+        })
+        .unwrap();
+}

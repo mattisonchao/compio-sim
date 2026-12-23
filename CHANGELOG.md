@@ -52,7 +52,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   messages to stderr: each send, hold, release, duplicate, drop (with its
   reason), delivery and read, with the virtual time, message id,
   protocol, length, machines and addresses. It only reads the network, so
-  a run replays the same with it on or off (#93).
+  a run replays the same with it on or off (#93). The variable is read
+  once, when the first simulation is built.
 - Configurable network latency: `Builder::net_latency_distribution`
   draws each message's delay uniformly (the default) or with an exponential
   long tail (`net::LatencyDistribution`), and `net::set_latency` and

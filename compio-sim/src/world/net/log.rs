@@ -23,8 +23,12 @@ use crate::world::{Host, State};
 pub(crate) const ENV: &str = "COMPIO_SIM_NET_LOG";
 
 /// Whether [`ENV`] turns the log on.
+///
+/// Read once per process: it is set when the test starts, and each read
+/// scans the whole environment, which every simulation would pay for.
 pub(crate) fn from_env() -> bool {
-    std::env::var_os(ENV).is_some_and(|v| !v.is_empty() && v != "0")
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os(ENV).is_some_and(|v| !v.is_empty() && v != "0"))
 }
 
 /// The state of the log.

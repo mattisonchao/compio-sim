@@ -16,7 +16,7 @@ use super::packet::{peer_host, transmit};
 use super::socket::recv_control;
 use super::unix::unix_receiver;
 use super::waiters;
-use super::{Addr, Kind, Packet, Socket, SocketState};
+use super::{Addr, Kind, Packet, Socket, SocketState, link_local};
 use crate::Stream as RandomStream;
 use crate::world::{State, errno};
 
@@ -132,7 +132,12 @@ fn send_now(
                         return Err(errno(libc::EINVAL));
                     }
                     let v4_local = matches!(&socket.local, Some(Addr::Inet(SocketAddr::V4(_))));
-                    this_host(Addr::from_sock(a)?, v4_local)
+                    let named = Addr::from_sock(a)?;
+                    match link_local(&named) {
+                        Some(0) => return Ok(data.len()), // As Linux: sent nowhere.
+                        Some(_) => return Err(errno(libc::ENETUNREACH)),
+                        None => this_host(named, v4_local),
+                    }
                 }
                 // With no destination: as on Linux, a Unix socket isn't connected
                 // (or, shut down for writing, finds that first), an IP one lacks

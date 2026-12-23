@@ -13,7 +13,7 @@ use super::bind::{autobind, bind_to_route, dissolve, forget_route};
 use super::packet::transmit;
 use super::unix::{leave_peer, listener_for, unix_dgram_peer, unix_peer, unix_target};
 use super::waiters::{self, Waiters};
-use super::{Addr, Kind, Packet, Socket, SocketState};
+use super::{Addr, Kind, Packet, Socket, SocketState, link_local};
 use crate::Stream as RandomStream;
 use crate::world::{Event, Object, State, errno};
 
@@ -183,6 +183,13 @@ pub(crate) fn connect(
     } else {
         Addr::from_sock(addr)?
     };
+    if !busy && let Some(scope) = link_local(&named) {
+        return Poll::Ready(Err(errno(if scope == 0 {
+            libc::EINVAL
+        } else {
+            libc::ENETUNREACH
+        })));
+    }
     let mut dest = this_host(named, v4_local);
     let socket = st.socket_mut(h)?;
     let unix = socket.is_unix();

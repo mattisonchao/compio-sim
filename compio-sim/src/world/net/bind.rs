@@ -8,7 +8,7 @@ use socket2::SockAddr;
 
 use super::table::overlaps;
 use super::unix::{autobind_unix, name_peers};
-use super::{Addr, EPHEMERAL_PORTS, Kind, Net, Socket, SocketState};
+use super::{Addr, EPHEMERAL_PORTS, Kind, Net, Socket, SocketState, link_local};
 use crate::world::{Host, Object, State, errno};
 
 /// Whether a connection holds the TCP address `addr` of `host` against
@@ -92,6 +92,13 @@ fn bind_to(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
             return Ok(());
         }
         return Err(errno(libc::EINVAL));
+    }
+    if let Some(scope) = link_local(&addr) {
+        return Err(errno(match scope {
+            0 => libc::EINVAL,
+            1 | 2 => libc::EADDRNOTAVAIL,
+            _ => libc::ENODEV,
+        }));
     }
     // An IPv6-only socket has no IPv4 side to bind an IPv4-mapped address
     // to.

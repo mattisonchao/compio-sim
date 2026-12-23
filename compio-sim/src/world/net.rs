@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::task::Waker;
@@ -116,9 +116,30 @@ fn unmapped(addr: SocketAddr) -> SocketAddr {
     match addr {
         SocketAddr::V6(a) => match a.ip().to_ipv4_mapped() {
             Some(ip) => SocketAddr::new(IpAddr::V4(ip), a.port()),
-            None => addr,
+            // As Linux: the flow label is not part of the address, and a scope
+            // only names the interface of a link-local one.
+            None => {
+                let scope = if a.ip().is_unicast_link_local() {
+                    a.scope_id()
+                } else {
+                    0
+                };
+                SocketAddr::V6(SocketAddrV6::new(*a.ip(), a.port(), 0, scope))
+            }
         },
         SocketAddr::V4(_) => addr,
+    }
+}
+
+/// The scope of `addr` if it is a link-local IPv6 address. No simulated
+/// machine has one: as Linux, one without a scope is invalid, and with one
+/// there is nothing to bind (`EADDRNOTAVAIL` on an interface a machine has,
+/// 1 its loopback and 2 its network interface; `ENODEV` on another) and no
+/// route to it (`ENETUNREACH`).
+pub(super) fn link_local(addr: &Addr) -> Option<u32> {
+    match addr {
+        Addr::Inet(SocketAddr::V6(a)) if a.ip().is_unicast_link_local() => Some(a.scope_id()),
+        _ => None,
     }
 }
 

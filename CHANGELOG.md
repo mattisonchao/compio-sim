@@ -26,6 +26,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   Linux, instead of keeping them (#213).
 - A TCP socket keeps its `IP_TOS` and `IPV6_TCLASS` without the two ECN
   bits, as on Linux, instead of as given (#214).
+- `IP_PKTINFO`, `IP_RECVTOS`, `IPV6_RECVPKTINFO`, `IPV6_RECVTCLASS`,
+  `IPV6_MULTICAST_IF` and `UDP_CORK` read 0 before they are set, as on
+  Linux, instead of failing with `ENOPROTOOPT` (#215).
 
 ### Changed
 
@@ -35,8 +38,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   an op cut by a power loss no longer runs after the restart (#200, #202).
 - Seeds whose code sets options on a socket that Linux refuses can replay
   differently than in 0.4.12: the calls fail as on Linux (#212, #213),
-  and a TCP socket reads its TOS and traffic class without the ECN bits
-  (#214).
+  a TCP socket reads its TOS and traffic class without the ECN bits
+  (#214), and options never set read their defaults (#215).
 
 ## 0.4.12 (2026-12-23)
 

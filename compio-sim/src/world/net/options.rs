@@ -311,3 +311,55 @@ pub(crate) fn keepalive_due(st: &mut State, h: SimHandle) {
     }
     arm_keepalive(st, h);
 }
+
+/// What Linux reports for an option that was never set, the same for every
+/// socket; see [`Socket::default_option`].
+pub(super) fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
+    let int = |v: i32| Some(v.to_ne_bytes().to_vec());
+    match key {
+        (libc::SOL_SOCKET, libc::SO_LINGER) => Some(vec![0; 8]),
+        (libc::SOL_SOCKET, libc::SO_SNDBUF) => int(16384),
+        (libc::SOL_SOCKET, libc::SO_RCVBUF) => int(131072),
+        (libc::SOL_SOCKET, libc::SO_BINDTODEVICE) => Some(Vec::new()),
+        // Linux's `net.ipv4.tcp_keepalive_time`, `_intvl` and `_probes`.
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE) => int(7200),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL) => int(75),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPCNT) => int(9),
+        (libc::IPPROTO_IP, libc::IP_TTL) => int(64),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL) => int(1),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP) => int(1),
+        (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP) => int(1),
+        // A zero `struct timeval`: no timeout.
+        (libc::SOL_SOCKET, libc::SO_RCVTIMEO | libc::SO_SNDTIMEO) => {
+            Some(vec![0; size_of::<libc::timeval>()])
+        }
+        (libc::SOL_SOCKET, libc::SO_RCVLOWAT | libc::SO_SNDLOWAT) => int(1),
+        (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS) => int(64),
+        (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS) => int(1),
+        (
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR | libc::SO_REUSEPORT | libc::SO_KEEPALIVE | libc::SO_BROADCAST,
+        )
+        | (libc::IPPROTO_TCP, libc::TCP_NODELAY | libc::TCP_QUICKACK)
+        | (libc::SOL_SOCKET, libc::SO_OOBINLINE | libc::SO_PRIORITY)
+        | (libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT | libc::TCP_CORK)
+        | (
+            libc::IPPROTO_IP,
+            libc::IP_TOS
+            | libc::IP_RECVERR
+            | libc::IP_MULTICAST_IF
+            | libc::IP_PKTINFO
+            | libc::IP_RECVTOS,
+        )
+        | (
+            libc::IPPROTO_IPV6,
+            libc::IPV6_TCLASS
+            | libc::IPV6_V6ONLY
+            | libc::IPV6_MULTICAST_IF
+            | libc::IPV6_RECVPKTINFO
+            | libc::IPV6_RECVTCLASS,
+        )
+        | (libc::SOL_UDP, libc::UDP_CORK) => int(0),
+        _ => None,
+    }
+}

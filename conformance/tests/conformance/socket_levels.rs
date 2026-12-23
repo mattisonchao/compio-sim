@@ -105,4 +105,22 @@ conformance! {
         set(&udp, libc::IPPROTO_IP, libc::IP_TOS, 0x13).unwrap();
         assert_eq!(get(&udp, libc::IPPROTO_IP, libc::IP_TOS), Ok(0x13));
     }
+
+    /// Pins: IP_PKTINFO, IP_RECVTOS, IPV6_RECVPKTINFO, IPV6_RECVTCLASS, IPV6_MULTICAST_IF and UDP_CORK read 0 before they are set.
+    async fn more_options_read_their_defaults() {
+        let zero = [
+            (Domain::IPV4, Type::DGRAM, libc::IPPROTO_IP, libc::IP_PKTINFO),
+            (Domain::IPV4, Type::STREAM, libc::IPPROTO_IP, libc::IP_PKTINFO),
+            (Domain::IPV4, Type::DGRAM, libc::IPPROTO_IP, libc::IP_RECVTOS),
+            (Domain::IPV4, Type::DGRAM, libc::SOL_UDP, libc::UDP_CORK),
+            (Domain::IPV6, Type::DGRAM, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO),
+            (Domain::IPV6, Type::DGRAM, libc::IPPROTO_IPV6, libc::IPV6_RECVTCLASS),
+            (Domain::IPV6, Type::DGRAM, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_IF),
+            (Domain::IPV6, Type::STREAM, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO),
+        ];
+        for (domain, ty, level, name) in zero {
+            let s = socket(domain, ty);
+            assert_eq!(get(&s, level, name), Ok(0), "{domain:?} {ty:?} {level} {name}");
+        }
+    }
 }

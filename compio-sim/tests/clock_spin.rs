@@ -137,3 +137,74 @@ fn an_endless_spin_in_a_process_fails_the_run() {
         "{err:?}"
     );
 }
+
+/// The order in which, with seed `seed`, a process whose blocking closure
+/// spins the clock past a timer of a later process resumes, and that
+/// timer's task runs.
+fn spin_past_a_timer(seed: u64) -> Vec<&'static str> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let order: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let mut sim = Builder::new()
+        .seed(seed)
+        .clock_spin(
+            ClockSpin::default()
+                .threshold(10)
+                .step(Duration::from_millis(1))
+                .limit(None),
+        )
+        .build()
+        .unwrap();
+    let log = order.clone();
+    sim.block_on(async move {
+        // Spawned first, so the run loop asks it before the timer's.
+        let spinner = log.clone();
+        process::spawn("spinner", move || {
+            let log = spinner.clone();
+            async move {
+                compio::time::sleep(Duration::from_millis(10)).await;
+                // Runs inside the poll that hands it out, and moves virtual
+                // time from 10 ms to past 20 ms.
+                compio::runtime::spawn_blocking(|| spin_for(Duration::from_millis(50)))
+                    .await
+                    .unwrap();
+                log.borrow_mut().push("spinner");
+            }
+        });
+        let sleeper = log.clone();
+        process::spawn("sleeper", move || {
+            let log = sleeper.clone();
+            async move {
+                compio::time::sleep(Duration::from_millis(20)).await;
+                log.borrow_mut().push("sleeper");
+            }
+        });
+        compio::time::sleep(Duration::from_secs(1)).await;
+    })
+    .unwrap();
+    order.take()
+}
+
+/// A spawn_blocking closure that spins the clock runs inside the poll of
+/// its runtime, so virtual time moves during the run loop's pass over the
+/// runtimes. A runtime asked after it whether it needs a poll must see the
+/// time as it is then: the timer that the spin made due is found in the
+/// same pass, and its task becomes runnable with the spinner's, which the
+/// seed then orders either way.
+#[test]
+fn a_timer_a_spin_makes_due_is_found_in_the_same_pass() {
+    let orders: Vec<Vec<&str>> = (0..16).map(spin_past_a_timer).collect();
+    for order in &orders {
+        assert_eq!(order.len(), 2, "both ran: {order:?}");
+    }
+    assert!(
+        orders.iter().any(|order| order[0] == "sleeper"),
+        "the timer's task never ran first, so it never became runnable with \
+         the spinner's: {orders:?}"
+    );
+    assert!(
+        orders.iter().any(|order| order[0] == "spinner"),
+        "{orders:?}"
+    );
+}

@@ -26,7 +26,7 @@ use compio::driver::sim::{OpId, SimHandle};
 use socket2::SockAddr;
 
 use super::tcp_info::{Counters, TcpState};
-use super::{HandleHasher, Host, bpf, errno};
+use super::{Host, IdHasher, bpf, errno};
 
 mod arrive;
 mod bind;
@@ -365,7 +365,7 @@ pub(crate) struct Net {
     // The socket each waiting op waits on, and in `waiting_more` any other
     // (an op names one socket, so it stays empty): at least every socket
     // whose waiter lists hold the op, so that a cancel visits only those.
-    waiting: HashMap<OpId, SimHandle, BuildHasherDefault<HandleHasher>>,
+    waiting: HashMap<OpId, SimHandle, BuildHasherDefault<IdHasher>>,
     waiting_more: Vec<(OpId, SimHandle)>,
     // The readable message log, off unless asked for.
     log: log::Log,

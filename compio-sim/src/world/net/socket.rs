@@ -59,6 +59,11 @@ impl Socket {
         self.family == libc::AF_UNIX
     }
 
+    /// Whether it is a datagram socket, UDP or Unix.
+    pub(crate) fn is_datagram(&self) -> bool {
+        self.kind == Kind::Dgram
+    }
+
     fn unspecified(&self) -> Addr {
         match self.family {
             libc::AF_INET6 => Addr::Inet(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))),

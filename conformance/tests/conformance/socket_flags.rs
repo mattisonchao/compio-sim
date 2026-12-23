@@ -98,4 +98,15 @@ conformance! {
         let rest: Vec<u8> = rest.iter().map(|b| unsafe { b.assume_init() }).collect();
         assert_eq!(rest, b"lo");
     }
+
+    /// Pins: a UDP socket cannot send urgent data: send with MSG_OOB fails with EOPNOTSUPP, before its destination is looked at.
+    async fn udp_send_oob_is_not_supported() {
+        let udp = UdpSocket::bind(any_local()).unwrap();
+        let socket = SockRef::from(&udp);
+        let to = udp.local_addr().unwrap().into();
+        let err = socket.send_to_with_flags(b"x", &to, libc::MSG_OOB).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EOPNOTSUPP));
+        let err = socket.send_with_flags(b"x", libc::MSG_OOB).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EOPNOTSUPP));
+    }
 }

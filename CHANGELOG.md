@@ -37,6 +37,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   escape through libc) or reading it (#226).
 - A TCP read with `MSG_TRUNC` discards what it reads without copying it
   into the buffer, as on Linux (#227).
+- A send with `MSG_OOB` on a datagram socket fails with `EOPNOTSUPP`, as
+  on Linux, instead of ignoring the flag (#228).
 
 ### Changed
 
@@ -52,7 +54,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   0.4.12: it counts whole blocks (#219).
 - Seeds whose code reads a socket's error queue can replay differently
   than in 0.4.12: the read fails at once (#226). So can seeds that read
-  TCP with `MSG_TRUNC`, whose buffer now stays as it was (#227).
+  TCP with `MSG_TRUNC`, whose buffer now stays as it was (#227), or send
+  urgent data on a datagram socket, which now fails (#228).
 
 ## 0.4.12 (2026-12-23)
 

@@ -39,9 +39,8 @@ fn simulated_space(fd: c_int) -> Option<std::io::Result<(u64, u64)>> {
     .flatten()
 }
 
-/// Answers a call on `fd` from its simulated disk with `fill`, checks a real
-/// fd made inside the simulation as an escape, and otherwise forwards with
-/// `forward`.
+/// Answers a call on `fd` from its simulated disk with `fill`, and otherwise
+/// forwards with `forward`.
 fn answer<T>(
     fd: c_int,
     buf: *mut T,
@@ -62,7 +61,6 @@ fn answer<T>(
             set_errno(e.raw_os_error().unwrap_or(libc::EBADF));
             -1
         }
-        None if !super::io_allowed("statfs", fd) => super::deny(),
         None => forward(),
     }
 }

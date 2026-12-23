@@ -145,8 +145,7 @@ type Body = Box<dyn Fn(PathBuf) + Send>;
 #[test]
 fn path_calls_are_escapes() {
     let dir = scratch("paths");
-    let cases: [(&str, Body); 5] = [
-        ("statfs", Box::new(|d| assert_eq!(statvfs(&d), -1))),
+    let cases: [(&str, Body); 4] = [
         ("stat", Box::new(|d| drop(fs::metadata(d.join("file"))))),
         ("mkdir", Box::new(|d| drop(fs::create_dir(d.join("new"))))),
         (
@@ -310,13 +309,4 @@ fn the_io_uring_library_of_a_compio_driver_is_caught() {
     assert_eq!(escape_of(result), "io_uring_setup");
     // Outside a simulation it makes a real ring.
     io_uring::IoUring::new(8).unwrap();
-}
-
-/// `statvfs(3)` on `path`, as `fs2::available_space` calls it.
-fn statvfs(path: &std::path::Path) -> libc::c_int {
-    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: `statvfs` is plain old data; all zeroes is a valid value.
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: a NUL-terminated path and a valid `statvfs`.
-    unsafe { libc::statvfs(path.as_ptr(), &mut s) }
 }

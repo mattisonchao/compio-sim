@@ -111,4 +111,5 @@ WARM_UP.call_once(|| {
 - **Seeds from thread ids.** `fastrand` (used by h3, for example) seeds itself from the clock and the `ThreadId`, which differs in every run. Seed it from the simulation: `fastrand::seed(compio_sim::rand::u64())`.
 - **CPU-time clocks** (`CLOCK_PROCESS_CPUTIME_ID`, `CLOCK_THREAD_CPUTIME_ID`) and hardware counters (`rdtsc`, `cntvct`) stay real.
 - **The environment.** On 0.4.x a program that reads `HOME`, `USER` or `TMPDIR` sees the host's values, shared by every simulated process; `HOME` does not exist on a simulated disk. Pass such values to the program yourself rather than reading them.
+- **Free space.** On 0.4.x `statvfs` or `statfs` on a path reads the host's disk; to see the simulated disk's capacity and free space, call `fstatvfs` or `fstatfs` on an open file.
 - **Static or musl binaries**, and code that issues the system call itself, bypass libc and are not covered.

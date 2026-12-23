@@ -16,7 +16,6 @@
 //! | `fdopen` on a simulated socket | C code that wraps a socket in a `FILE*` (stdio would read and write past the world) |
 //! | `nanosleep`, `clock_nanosleep` | `std::thread::sleep` |
 //! | `stat`, `lstat`, `fstatat`, `statx` and their `64` forms (reported as `stat`) | `std::fs::metadata`, `Path::exists` |
-//! | `statvfs`, `statfs` and their `64` forms (`statfs`), and `fstatvfs`, `fstatfs` on a real fd made inside | `fs2::available_space`, `nix::sys::statvfs` |
 //! | `mkdir`, `mkdirat` (`mkdir`) | `std::fs::create_dir` |
 //! | `unlink`, `unlinkat` (`unlink`) | `std::fs::remove_file` |
 //! | `rename`, `renameat` (`rename`) | `std::fs::rename` |

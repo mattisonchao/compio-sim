@@ -14,8 +14,8 @@
 //! and records the advice in its trace. On any other fd it goes to libc.
 //!
 //! `fstatvfs` and `fstatfs` on a simulated file answer from its disk: its
-//! capacity and what its files leave of it. On a real fd made inside the
-//! simulation they are escapes (`statfs`).
+//! capacity and what its files leave of it. On any other fd they go to
+//! libc.
 //!
 //! `setsockopt`, `getsockopt`, `getsockname` and `getpeername` on a simulated
 //! socket reach the world, so options and addresses read or set through

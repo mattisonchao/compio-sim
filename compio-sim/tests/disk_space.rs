@@ -94,3 +94,21 @@ fn a_file_on_another_machine_reports_that_machines_disk() {
         })
         .unwrap();
 }
+
+#[test]
+fn statvfs_on_a_path_still_reaches_the_host() {
+    // On 0.4.x a path names the host's file system, as before; under the
+    // default escape policy the call still runs.
+    Builder::new()
+        .seed(0)
+        .build()
+        .unwrap()
+        .block_on(async {
+            // SAFETY: `statvfs` is plain old data; all zeroes is a valid value.
+            let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+            // SAFETY: a NUL-terminated path and a valid `statvfs`.
+            let rc = unsafe { libc::statvfs(c"/".as_ptr(), &mut s) };
+            assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+        })
+        .unwrap();
+}

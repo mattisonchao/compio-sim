@@ -19,6 +19,7 @@ mod disk_ops;
 mod handles;
 
 pub(super) use self::disk_ops::OpDesc;
+pub(crate) use self::handles::HandleHasher;
 use self::handles::HandleMap;
 
 /// Latency ranges of the world.

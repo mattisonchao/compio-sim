@@ -19,4 +19,4 @@ mod state;
 mod tcp_info;
 
 pub(crate) use self::ops::World;
-pub(crate) use self::state::{Config, Event, Host, Object, State, errno};
+pub(crate) use self::state::{Config, Event, HandleHasher, Host, Object, State, errno};

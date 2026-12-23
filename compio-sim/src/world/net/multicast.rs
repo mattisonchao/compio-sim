@@ -139,6 +139,17 @@ fn host_member(st: &State, host: Host, group: IpAddr) -> bool {
         .any(|(h, groups)| groups.contains(&group) && st.socket(*h).is_ok_and(|s| s.host == host))
 }
 
+/// The hosts with a member of `group`: those [`host_member`] holds for,
+/// found in one pass over the members rather than one per host.
+fn member_hosts(st: &State, group: IpAddr) -> BTreeSet<Host> {
+    st.net
+        .groups
+        .iter()
+        .filter(|(_, groups)| groups.contains(&group))
+        .filter_map(|(h, _)| st.socket(*h).ok().map(|s| s.host))
+        .collect()
+}
+
 /// Send `data` from datagram socket `h` to `dest`, a multicast group or a
 /// broadcast address: a copy to each host it reaches, each through the
 /// faults of its own link. Sending to a broadcast address needs
@@ -177,6 +188,7 @@ pub(super) fn send(
             )
         };
         let here = subnet(st, src);
+        let members = member_hosts(st, dest.ip());
         all_hosts(st)
             .into_iter()
             .filter(|host| {
@@ -185,7 +197,7 @@ pub(super) fn send(
                 } else {
                     ttl >= 2 || (ttl == 1 && subnet(st, *host) == here)
                 };
-                reached && host_member(st, *host, dest.ip())
+                reached && members.contains(host)
             })
             .collect()
     };
@@ -246,7 +258,15 @@ pub(super) fn deliver(
     let group = to.ip();
     let member_here = group.is_multicast() && host_member(st, host, group);
     let mut receivers = Vec::new();
-    for ((kind, at, addr), primary) in &st.net.bound {
+    // Only the datagram sockets bound on `host` can take it: they are one
+    // run of the map, from the least inet address, the least of all.
+    let first = (Kind::Dgram, host, Addr::Inet(SocketAddr::from(([0; 4], 0))));
+    let on_host = st
+        .net
+        .bound
+        .range(first..)
+        .take_while(|((kind, at, _), _)| *kind == Kind::Dgram && *at == host);
+    for ((kind, at, addr), primary) in on_host {
         let Addr::Inet(a) = addr else { continue };
         let family = a.is_ipv4() == to.is_ipv4() || st.net.dual_stack.contains(primary);
         if *kind != Kind::Dgram

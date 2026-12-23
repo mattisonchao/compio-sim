@@ -76,13 +76,23 @@ pub(super) fn note(st: &mut State, h: SimHandle, op: OpId) {
 
 /// `op` on socket `h` completed: it waits no more.
 pub(super) fn done(st: &mut State, h: SimHandle, op: OpId) {
-    if let Some(first) = st.net.waiting.remove(&op)
-        && first != h
-    {
-        st.net.waiting.insert(op, first);
+    let mut noted = false;
+    if let Some(first) = st.net.waiting.remove(&op) {
+        if first == h {
+            noted = true;
+        } else {
+            st.net.waiting.insert(op, first);
+        }
     }
     if !st.net.waiting_more.is_empty() {
+        let before = st.net.waiting_more.len();
         st.net.waiting_more.retain(|w| *w != (op, h));
+        noted |= st.net.waiting_more.len() != before;
+    }
+    // Only a socket `note` recorded for `op` can hold it in a list: an op
+    // that completed without ever waiting there leaves none to clean.
+    if !noted {
+        return;
     }
     if let Some(Object::Socket(socket)) = st.objects.find_mut(&h) {
         for waiters in socket.state.waiters_mut() {

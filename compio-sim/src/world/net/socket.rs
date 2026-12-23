@@ -8,7 +8,7 @@ use std::time::Duration;
 use socket2::SockAddr;
 
 use super::arrive::named_by;
-use super::multicast::{is_multicast_option, multicast_option};
+use super::multicast::{IPV6_MULTICAST_ALL, is_multicast_option, multicast_option};
 use super::{Addr, Dgram, Kind, Socket, SocketState};
 use crate::world::tcp_info::{self, TcpState};
 use crate::world::{Host, errno};
@@ -343,7 +343,10 @@ fn is_switch(key: (i32, i32)) -> bool {
             )
             | (
                 libc::IPPROTO_IPV6,
-                libc::IPV6_V6ONLY | libc::IPV6_RECVPKTINFO | libc::IPV6_RECVTCLASS
+                libc::IPV6_V6ONLY
+                    | libc::IPV6_RECVPKTINFO
+                    | libc::IPV6_RECVTCLASS
+                    | IPV6_MULTICAST_ALL
             )
     )
 }
@@ -373,6 +376,12 @@ impl Socket {
             (libc::SOL_SOCKET, libc::SO_SNDBUF | libc::SO_RCVBUF) if !tcp => {
                 Some(CORE_DEFAULT.to_ne_bytes().to_vec())
             }
+            // Linux turns it on for an IPv4 socket only.
+            (libc::IPPROTO_IP, libc::IP_MULTICAST_ALL) => Some(
+                i32::from(self.family == libc::AF_INET)
+                    .to_ne_bytes()
+                    .to_vec(),
+            ),
             _ => default_option(key),
         }
     }
@@ -396,7 +405,7 @@ fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
         (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP) => int(1),
         (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP) => int(1),
         (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS) => int(1),
-        (libc::IPPROTO_IP, libc::IP_MULTICAST_ALL) => int(1),
+        (libc::IPPROTO_IPV6, IPV6_MULTICAST_ALL) => int(1),
         // A zero `struct timeval`: no timeout.
         (libc::SOL_SOCKET, libc::SO_RCVTIMEO | libc::SO_SNDTIMEO) => {
             Some(vec![0; size_of::<libc::timeval>()])

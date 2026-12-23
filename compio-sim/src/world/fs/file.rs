@@ -179,6 +179,15 @@ impl Fs {
     /// Check a read of `len` bytes at `offset` as a whole, before any of
     /// its buffers is read: as Linux's rw_verify_area, a range that ends
     /// past the largest offset is invalid.
+    /// As Linux, `O_DIRECT` I/O must be aligned to the disk's logical block
+    /// (512 bytes): an unaligned offset or length fails with `EINVAL`.
+    fn check_direct(&self, file: &OpenFile, offset: u64, len: usize) -> io::Result<()> {
+        if len > 0 && file.status & libc::O_DIRECT != 0 && !aligned(self.sector, offset, len) {
+            return Err(errno(libc::EINVAL));
+        }
+        Ok(())
+    }
+
     pub(crate) fn read_range(&self, file: &OpenFile, offset: u64, len: usize) -> io::Result<()> {
         let inode = self.inode_of(file).ok_or_else(|| errno(libc::EBADF))?;
         if inode.kind == Kind::Dir {
@@ -193,6 +202,7 @@ impl Fs {
         {
             return Err(errno(libc::EINVAL));
         }
+        self.check_direct(file, offset, len)?;
         Ok(())
     }
 
@@ -233,6 +243,7 @@ impl Fs {
         if !file.write {
             return Err(errno(libc::EBADF));
         }
+        let sector = self.sector;
         let Some(inode) = self.inode_of_mut(file) else {
             return Err(errno(libc::EBADF));
         };
@@ -240,6 +251,12 @@ impl Fs {
             return Err(errno(libc::EISDIR));
         }
         let start = write_start(inode.data.len(), file.append, offset, data.len())?;
+        if !data.is_empty()
+            && file.status & libc::O_DIRECT != 0
+            && !aligned(sector, start as u64, data.len())
+        {
+            return Err(errno(libc::EINVAL));
+        }
         // As on Linux, writing nothing changes nothing: past the end, the
         // file doesn't grow, and its time stays.
         if data.is_empty() {
@@ -309,6 +326,12 @@ impl Fs {
         inode.drop_privileges();
         Ok(())
     }
+}
+
+/// Whether an I/O of `len` bytes at `offset` is aligned to `sector`, as
+/// Linux requires of `O_DIRECT` I/O: offset and length in whole logical blocks.
+fn aligned(sector: usize, offset: u64, len: usize) -> bool {
+    offset.is_multiple_of(sector as u64) && len.is_multiple_of(sector)
 }
 
 /// What the writes of a file opened with `flags` make durable. `O_SYNC`

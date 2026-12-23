@@ -18,6 +18,7 @@ mod dup;
 mod file_privileges;
 mod fs;
 mod fs_append;
+mod fs_direct;
 mod fs_inodes;
 mod fs_links;
 mod fs_names;

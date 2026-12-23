@@ -57,3 +57,5 @@ These are not escapes:
 A real fd counts as made inside the simulation when its `open` or `socket` escape was allowed or only warned about, so allowing `"open"` alone still reports the first read of that file. Allow the reported name (`"read"`, `"write"`, `"stat"`) to let that through too. Reads and writes on any other fd are not escapes, including files opened before the simulation started.
 
 Not yet caught: real fds made with `pipe`, `dup`, `eventfd`, or `accept` on a real listener, `fstat` through `fstat` itself, `opendir`, `chmod`, `truncate`, `symlink`, and calls made by raw system calls (for example rustix's Linux backend).
+
+On 0.4.x, file calls made through libc on a simulated file's fd (`fsync`, `fdatasync`, `ftruncate`, `fallocate`, `fstat`, `lseek`, `pread`, `mmap`, `fchmod`) reach the fd's placeholder pipe, not the simulated disk: they fail with `EINVAL`, `EBADF` or `ESPIPE`, `fstat` describes an empty FIFO, and `fchmod` succeeds without changing the file. Use compio's `File` methods instead (#197).

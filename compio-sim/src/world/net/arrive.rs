@@ -70,6 +70,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             to,
             to_host,
             target,
+            from_host,
         } => {
             let listener = listener_for(st, to_host, &to, target);
             // A `SO_REUSEPORT` group spreads connections over its listening
@@ -159,6 +160,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 Duration::ZERO,
                 Packet::SynAck {
                     client,
+                    client_host: from_host,
                     attempt,
                     result,
                 },
@@ -172,6 +174,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
         }
         Packet::SynAck {
             client,
+            client_host,
             attempt,
             result,
         } => match st.socket_mut(client) {
@@ -226,11 +229,11 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 arm_keepalive(st, client);
             }
             _ => {
-                // The client gave up or closed: reset the server side.
+                // The client gave up or closed: its machine resets the server.
                 if let Ok(server) = result {
                     let unix = is_unix(st, server);
-                    let host = st.socket(server).map_or(st.host, |s| s.host);
-                    transmit_from(st, host, unix, Duration::ZERO, Packet::Rst { to: server });
+                    let after = st.net.closed_route(client, st.now).1;
+                    transmit_from(st, client_host, unix, after, Packet::Rst { to: server });
                 }
             }
         },

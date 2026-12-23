@@ -443,3 +443,41 @@ fn a_reset_from_a_closed_socket_waits_behind_a_clogged_fin() {
         |_| {},
     );
 }
+
+/// A SYN-ACK that reaches a client which gave up its connect is answered
+/// with a RST from the client's machine, over the link: with 500 ms each
+/// way, the SYN, the SYN-ACK and the RST cross it in turn, so the server's
+/// accepted connection is reset after 1.5 s, not as soon as it is queued.
+#[test]
+fn a_syn_ack_to_a_client_that_gave_up_is_reset_over_the_link() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            let reset_at = Rc::new(Cell::new(None));
+            let at = reset_at.clone();
+            process::spawn_on(m, "server", move || {
+                let at = at.clone();
+                async move {
+                    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                    let (mut conn, _) = listener.accept().await.unwrap();
+                    let BufResult(res, _) = conn.read_to_end(Vec::new()).await;
+                    assert_eq!(res.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+                    at.set(Some(time::elapsed()));
+                }
+            });
+            sleep(Duration::from_millis(1)).await;
+            net::add_latency(m, Group::outside(), Duration::from_millis(500));
+            let start = time::elapsed();
+            let gave_up =
+                timeout(Duration::from_millis(100), TcpStream::connect("server:80")).await;
+            assert!(gave_up.is_err());
+            sleep(Duration::from_secs(3)).await;
+            let reset = reset_at.get().expect("the server's connection is reset") - start;
+            assert!(
+                reset >= Duration::from_millis(1400),
+                "reset after {reset:?}"
+            );
+        })
+        .unwrap();
+}

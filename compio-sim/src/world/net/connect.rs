@@ -284,6 +284,7 @@ pub(crate) fn connect(
                     to: dest,
                     to_host,
                     target,
+                    from_host: host,
                 },
             );
             if let Some(timeout) = st.config.connect_timeout

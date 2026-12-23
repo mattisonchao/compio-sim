@@ -7,6 +7,7 @@ use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use compio::driver::sim::{OpCx, OpId, SimHandle, SimWorld};
+use compio::runtime::Runtime;
 use socket2::SockAddr;
 
 use super::disk::DiskOp;
@@ -226,6 +227,15 @@ impl World {
     /// before another task runs.
     pub(crate) fn take_cancelled(&self) -> bool {
         self.cancelled.replace(false)
+    }
+
+    /// Whether a poll of runtime `rt` now could do anything: its driver or
+    /// timers have work, or an event is due, which any driver's poll runs.
+    pub(crate) fn needs_poll(&self, rt: &Runtime) -> bool {
+        rt.needs_poll()
+            || self
+                .first_event_at()
+                .is_some_and(|at| at <= self.shared.clock.elapsed())
     }
 
     /// Whether the driver had work of its own — ops to offer, results to

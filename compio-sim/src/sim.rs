@@ -294,8 +294,14 @@ impl Sim {
                 continue;
             }
             // Nothing is queued. Pick up finished I/O, expired timers,
-            // deferred and cross-thread wakes in every runtime.
+            // deferred and cross-thread wakes in every runtime that has any.
+            // A runtime with none would do nothing: skipping it changes
+            // nothing, in order or otherwise.
             for (process, rt) in runtimes.iter() {
+                #[cfg(compio_sim)]
+                if runtimes.len() > 1 && !self.world.needs_poll(rt) {
+                    continue;
+                }
                 self.shared
                     .as_active(*process, || rt.poll_with(Some(Duration::ZERO)));
             }

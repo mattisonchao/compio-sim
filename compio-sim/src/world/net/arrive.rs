@@ -290,8 +290,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             }
         }
         Packet::Fin { to, closed } => {
-            if let Some(s) = stream_mut(st, to) {
-                // A FIN the peer sends again when it closes changes nothing.
+            let unix = is_unix(st, to);
+            // A FIN again on close changes nothing; a reset TCP socket is closed.
+            if let Some(s) = stream_mut(st, to).filter(|s| unix || !s.reset) {
                 let first = !s.eof;
                 s.eof = true;
                 s.peer_closed |= closed;
@@ -303,8 +304,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 peer_fin_after_close(st, to);
             }
             heard(st, to);
-            // Keep-alive goes on probing in CLOSE_WAIT, as on Linux, until the
-            // connection is closed both ways (see `Socket::probing`).
+            // Keep-alive probes in CLOSE_WAIT until closed both ways (`Socket::probing`).
         }
         Packet::Rst { to } => {
             if !break_connection(st, to) {

@@ -405,8 +405,8 @@ fn close_stream(
     if stream.closed_both_ways() && !unix {
         return Duration::ZERO;
     }
-    // So is one that was reset: Linux's socket is closed already and sends
-    // nothing, so the peer never reads a FIN after its own reset.
+    // A reset connection, or one keep-alive gave up on, is closed already:
+    // Linux sends nothing more, not even a FIN.
     if stream.reset && !unix {
         return Duration::ZERO;
     }

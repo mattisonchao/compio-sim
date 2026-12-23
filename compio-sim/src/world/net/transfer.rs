@@ -14,6 +14,8 @@ use super::arrive::{named_by, read_by_peer, stream_mut};
 use super::bind::{autobind, source_ip};
 use super::connect::this_host;
 use super::control::recv_control;
+use super::failure::unreported_reset;
+use super::flags::{check_recv, check_send};
 use super::log;
 use super::multicast::{self, is_many};
 use super::packet::transmit;
@@ -50,10 +52,7 @@ fn poll_send(
     addr: Option<&SockAddr>,
     flags: SendFlags,
 ) -> Poll<io::Result<usize>> {
-    // As on Linux, a datagram socket sends no urgent data.
-    if flags.bits() & libc::MSG_OOB.cast_unsigned() != 0 && st.socket(h)?.is_datagram() {
-        return Poll::Ready(Err(errno(libc::EOPNOTSUPP)));
-    }
+    check_send(st, h, flags)?;
     let mut limit = usize::MAX;
     let len: usize = bufs.iter().map(|b| b.len()).sum();
     let socket = st.socket(h)?;
@@ -298,24 +297,6 @@ fn max_datagram(to: &SocketAddr) -> usize {
     }
 }
 
-/// The error a reset left on stream `h` that no call has reported yet, which
-/// the next write returns, as the next read would: `ECONNRESET`, or
-/// `ETIMEDOUT` when keep-alive gave up. Writes after it fail with `EPIPE`.
-/// A reset after the peer's FIN (CLOSE_WAIT) leaves `EPIPE` too, as on
-/// Linux, and a Unix stream whose peer is gone always gives `EPIPE`.
-fn unreported_reset(st: &mut State, h: SimHandle, unix: bool) -> Option<i32> {
-    let s = stream_mut(st, h)?;
-    if unix || !s.reset || s.reset_reported || s.eof || s.write_shut {
-        return None;
-    }
-    s.reset_reported = true;
-    Some(if s.timed_out {
-        libc::ETIMEDOUT
-    } else {
-        libc::ECONNRESET
-    })
-}
-
 pub(crate) fn recv(
     st: &mut State,
     cx: &mut OpCx<'_>,
@@ -346,16 +327,7 @@ fn poll_recv(
     control: &mut [u8],
     flags: RecvFlags,
 ) -> Poll<io::Result<RecvMeta>> {
-    // The simulated network sends no urgent data: a stream socket has none
-    // to read, which Linux fails with `EINVAL`.
-    if flags.bits() & libc::MSG_OOB.cast_unsigned() != 0 && !st.socket(h)?.is_datagram() {
-        return Poll::Ready(Err(errno(libc::EINVAL)));
-    }
-    // As on Linux, a read of a TCP or UDP socket's error queue never waits;
-    // the network queues no error there. A Unix socket ignores the flag.
-    if flags.bits() & libc::MSG_ERRQUEUE.cast_unsigned() != 0 && !st.socket(h)?.is_unix() {
-        return Poll::Ready(Err(errno(libc::EAGAIN)));
-    }
+    check_recv(st, h, flags)?;
     // A stream read returns some of what has arrived, as segments come in:
     // how much is drawn from the seed. With `MSG_WAITALL` it waits until the
     // buffers can be filled, or no more can come, and returns all of it.

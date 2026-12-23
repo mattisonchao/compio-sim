@@ -1,0 +1,34 @@
+//! The flags of a send or receive that ask for what the simulated network
+//! never has: urgent data, and errors queued on the socket. Linux answers
+//! them at once, without waiting.
+
+use std::io;
+
+use compio::driver::op::{RecvFlags, SendFlags};
+use compio::driver::sim::SimHandle;
+
+use crate::world::{State, errno};
+
+/// Fails a send of urgent data on a datagram socket with `EOPNOTSUPP`, as
+/// Linux does.
+pub(super) fn check_send(st: &State, h: SimHandle, flags: SendFlags) -> io::Result<()> {
+    if flags.bits() & libc::MSG_OOB.cast_unsigned() != 0 && st.socket(h)?.is_datagram() {
+        return Err(errno(libc::EOPNOTSUPP));
+    }
+    Ok(())
+}
+
+/// Fails a read of urgent data on a stream socket with `EINVAL`, as Linux
+/// does when there is none, and a read of a TCP or UDP socket's error queue
+/// with `EAGAIN`: the network queues no error there. A Unix socket ignores
+/// `MSG_ERRQUEUE`.
+pub(super) fn check_recv(st: &State, h: SimHandle, flags: RecvFlags) -> io::Result<()> {
+    let socket = st.socket(h)?;
+    if flags.bits() & libc::MSG_OOB.cast_unsigned() != 0 && !socket.is_datagram() {
+        return Err(errno(libc::EINVAL));
+    }
+    if flags.bits() & libc::MSG_ERRQUEUE.cast_unsigned() != 0 && !socket.is_unix() {
+        return Err(errno(libc::EAGAIN));
+    }
+    Ok(())
+}

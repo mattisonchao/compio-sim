@@ -37,6 +37,7 @@ mod control;
 mod crossing;
 mod failure;
 mod faults;
+mod flags;
 mod hold;
 mod latency;
 mod log;

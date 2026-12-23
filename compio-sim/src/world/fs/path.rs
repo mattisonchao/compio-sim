@@ -238,9 +238,15 @@ impl Fs {
     /// socket's, looked up as Linux's `unix_find_bsd` does: symlinks
     /// followed, a trailing slash asking for a directory, and the lookup's
     /// own error (`ENOENT`, `ENOTDIR`, `EACCES`, ...) returned as it is.
+    /// Connecting or sending to a socket writes to it, so its file must
+    /// grant write permission (`EACCES`), checked before its kind.
     pub(crate) fn socket_node(&self, path: &Path) -> io::Result<(u64, bool)> {
         let path = self.resolve_path(Path::new("/"), &c_path(path)?, true)?;
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
-        Ok((ino, self.inodes[&ino].kind == Kind::Socket))
+        let inode = &self.inodes[&ino];
+        if inode.mode & 0o200 == 0 {
+            return Err(errno(libc::EACCES));
+        }
+        Ok((ino, inode.kind == Kind::Socket))
     }
 }

@@ -1,5 +1,6 @@
 //! How a Unix socket's path is looked up when a socket binds, connects or
-//! sends to it: by the rules of any path.
+//! sends to it: by the rules of any path, and needing write permission on
+//! the socket's file.
 
 use compio::fs;
 use compio_sim_conformance::{Scratch, conformance};
@@ -72,5 +73,33 @@ conformance! {
         chmod(&d("hidden"), 0o755).await;
         assert_eq!((c, s), (Some(libc::EACCES), Some(libc::EACCES)));
         assert_eq!(connect(&hidden), None);
+    }
+
+    /// Pins: connecting or sending to a Unix socket needs write permission
+    /// on its file: without it both fail with EACCES, read permission is
+    /// not needed, and the check comes before the file's kind (a read-only
+    /// regular file gives EACCES, not ECONNREFUSED).
+    async fn a_unix_socket_file_needs_write_permission() {
+        let dir = Scratch::new();
+        let d = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let listener = socket(Type::STREAM);
+        listener.bind(&SockAddr::unix(d("s")).unwrap()).unwrap();
+        listener.listen(8).unwrap();
+        let receiver = socket(Type::DGRAM);
+        receiver.bind(&SockAddr::unix(d("u")).unwrap()).unwrap();
+        fs::write(d("file"), b"x".to_vec()).await.0.unwrap();
+
+        chmod(&d("s"), 0o555).await;
+        chmod(&d("u"), 0o555).await;
+        chmod(&d("file"), 0o444).await;
+        assert_eq!(connect(&d("s")), Some(libc::EACCES));
+        assert_eq!(send_to(&d("u")), Some(libc::EACCES));
+        assert_eq!(connect(&d("file")), Some(libc::EACCES));
+        chmod(&d("s"), 0o222).await;
+        chmod(&d("u"), 0o222).await;
+        chmod(&d("file"), 0o644).await;
+        assert_eq!(connect(&d("s")), None);
+        assert_eq!(send_to(&d("u")), None);
+        assert_eq!(connect(&d("file")), Some(libc::ECONNREFUSED));
     }
 }

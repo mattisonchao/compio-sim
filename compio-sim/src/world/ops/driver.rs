@@ -228,14 +228,7 @@ impl SimWorld for World {
                 OpDesc::new(DiskOp::Write, file.path().to_path_buf()).range(offset, data.len());
             let id = cx.id();
             let res = st.disk_op(cx, desc, |st| {
-                let now = st.now;
-                if let Some(capacity) = st.disk_mut().capacity {
-                    let growth = st.fs().growth(&file, offset, data.len());
-                    if growth > 0 && st.fs().used() + growth > capacity {
-                        return Poll::Ready(Err(errno(libc::ENOSPC)));
-                    }
-                }
-                Poll::Ready(st.fs().write_at(&file, offset, &data, now))
+                Poll::Ready(st.write_file(&file, offset, &data))
             });
             // Remember the bytes, should the op be cancelled but land anyway.
             if res.is_pending()

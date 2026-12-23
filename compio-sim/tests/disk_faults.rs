@@ -306,3 +306,56 @@ fn a_latent_error_takes_any_range() {
         assert_eq!(err.raw_os_error(), Some(libc::EIO));
     });
 }
+
+#[test]
+fn a_cancelled_write_that_lands_still_needs_space() {
+    use compio_sim::fs::{DiskOp, OpFilter};
+
+    run(0, async |disk| {
+        let mut file = open_rw("/data/f").await;
+        file.write_all_at(vec![1; 8], 0).await.unwrap();
+        disk.set_capacity(Some(disk.usage() + 4));
+        disk.land_cancelled_at(1, OpFilter::any().kinds([DiskOp::Write]));
+        let write = file.write_all_at(vec![2; 8], 8);
+        let res = compio::time::timeout(Duration::from_nanos(1), write).await;
+        assert!(res.is_err(), "the write finished first");
+        compio::time::sleep(Duration::from_secs(1)).await;
+        // As a write that ran, it fails for space and changes nothing.
+        assert_eq!(disk.usage(), 8);
+        assert_eq!(read(&file).await.unwrap(), [1; 8]);
+        let writes: Vec<_> = disk
+            .trace("/data/f")
+            .into_iter()
+            .filter(|e| e.kind == DiskOp::Write)
+            .map(|e| e.result)
+            .collect();
+        assert_eq!(writes, [Some(Ok(8)), Some(Err(libc::ENOSPC))]);
+    });
+}
+
+#[test]
+fn an_op_in_flight_when_power_is_lost_fails_after_the_restart() {
+    use compio_sim::fs::{CrashPoint, DiskOp, OpFilter};
+
+    run(0, async |disk| {
+        drop(durable_file(disk).await);
+        disk.crash_at(1, CrashPoint::Before, OpFilter::any().under("/data/g"));
+        let rename = compio::runtime::spawn(compio::fs::rename("/data/f", "/data/h"));
+        compio::time::sleep(Duration::from_nanos(1)).await;
+        let err = open_rw_result("/data/g").await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EIO));
+        disk.restart();
+        // The rename was cut by the power loss: it fails, and doesn't run
+        // on the restarted disk.
+        let err = rename.await.unwrap().unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EIO));
+        assert!(compio::fs::metadata("/data/f").await.is_ok());
+        let renames: Vec<_> = disk
+            .trace("/data/f")
+            .into_iter()
+            .filter(|e| e.kind == DiskOp::Rename)
+            .map(|e| e.result)
+            .collect();
+        assert_eq!(renames, [Some(Err(libc::EIO))]);
+    });
+}

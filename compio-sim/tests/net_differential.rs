@@ -105,6 +105,18 @@ fn outcome<T: std::fmt::Debug>(r: std::io::Result<T>) -> String {
     }
 }
 
+/// The result of a bind to port 0, marked as one: see [`host_port_zero`].
+fn port_zero(result: String) -> String {
+    format!("port 0: {result}")
+}
+
+/// Whether Linux failed a bind to port 0 with `EADDRINUSE`. The kernel then
+/// found no free port to pick, because of what else the host holds: not
+/// the model's to match.
+fn host_port_zero(real: &str) -> bool {
+    real == port_zero(format!("errno {:?}", Some(libc::EADDRINUSE)))
+}
+
 /// Runs `ops` on whatever network the calls reach: the kernel outside a
 /// simulation, the simulated one inside.
 async fn run(ops: &[Op], settle: bool) -> Vec<String> {
@@ -167,7 +179,7 @@ async fn run(ops: &[Op], settle: bool) -> Vec<String> {
                 };
                 let fam = *fam;
                 match *op {
-                    Op::BindAny(_) => outcome(sock.bind(&SockAddr::from(loopback(fam)))),
+                    Op::BindAny(_) => port_zero(outcome(sock.bind(&SockAddr::from(loopback(fam))))),
                     // A port of the other type is in another port space, where
                     // anything else on the host may hold it.
                     Op::BindSame(_, t) | Op::BindWildcard(_, t)
@@ -187,7 +199,9 @@ async fn run(ops: &[Op], settle: bool) -> Vec<String> {
                                 Fam::V4 => std::net::IpAddr::from(Ipv4Addr::UNSPECIFIED),
                                 Fam::V6 => std::net::IpAddr::from(Ipv6Addr::UNSPECIFIED),
                             };
-                            outcome(sock.bind(&SockAddr::from(SocketAddr::new(ip, a.port()))))
+                            let r =
+                                outcome(sock.bind(&SockAddr::from(SocketAddr::new(ip, a.port()))));
+                            if a.port() == 0 { port_zero(r) } else { r }
                         }
                         None => "no address".into(),
                     },
@@ -263,7 +277,7 @@ async fn run(ops: &[Op], settle: bool) -> Vec<String> {
 
 #[test]
 fn random_socket_calls_match_the_real_network() {
-    let (mut cases, mut noisy) = (0, 0);
+    let (mut cases, mut noisy, mut port_zero_skips) = (0, 0, 0);
     for seed in [5_u64, 6] {
         let mut rng = Lcg(seed);
         for case in 0..1000 {
@@ -285,6 +299,16 @@ fn random_socket_calls_match_the_real_network() {
                 .block_on(async move { run(&sim_ops, true).await })
                 .unwrap();
             for (i, (r, s)) in real.iter().zip(&sim).enumerate() {
+                // What follows depends on the port Linux could not pick.
+                if s != r && host_port_zero(r) {
+                    eprintln!(
+                        "seed {seed} case {case}: skipped from op {i} {:?}: Linux found no free \
+                         port for a bind to port 0 (EADDRINUSE), the simulation {s}",
+                        ops[i]
+                    );
+                    port_zero_skips += 1;
+                    break;
+                }
                 assert_eq!(
                     s,
                     r,
@@ -300,6 +324,10 @@ fn random_socket_calls_match_the_real_network() {
         }
     }
     assert!(noisy * 20 < cases, "{noisy} noisy cases of {cases}");
+    assert!(
+        port_zero_skips * 100 <= cases,
+        "{port_zero_skips} of {cases} cases skipped for EADDRINUSE on a bind to port 0, over 1%"
+    );
 }
 
 /// Runs `ops` on the kernel, outside any simulation: nothing in it waits,

@@ -353,8 +353,16 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             };
             // A `SO_REUSEPORT` group sends a datagram where its program,
             // run on the payload, says, or else keeps each sender on one
-            // socket, as Linux hashes the flow.
-            let group = st.net.group(receiver);
+            // socket, as Linux hashes the flow. A socket alone at its
+            // address, the usual case, needs no list.
+            let alone = [receiver];
+            let shared;
+            let group: &[SimHandle] = if st.net.members(receiver).is_empty() {
+                &alone
+            } else {
+                shared = st.net.group(receiver);
+                &shared
+            };
             // As on Linux, no IP socket takes it when each is connected to
             // another peer.
             if matches!(to, Addr::Inet(_)) && !group.iter().any(|&m| takes_from(st, m, &from)) {
@@ -362,10 +370,15 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 port_unreachable(st, sender, &to);
                 return;
             }
+            // A socket alone in its group takes every datagram: no hash to
+            // pick by, so no sender's address to format.
             let receiver = st
                 .net
-                .steer(receiver, &group, &data)
-                .unwrap_or_else(|| group[(flow_hash(&from) % group.len() as u64) as usize]);
+                .steer(receiver, group, &data)
+                .unwrap_or_else(|| match group {
+                    [only] => *only,
+                    _ => group[(flow_hash(&from) % group.len() as u64) as usize],
+                });
             if !takes_from(st, receiver, &from) {
                 log::dropped_on_arrival(st, Reason::NotFromPeer);
                 return;

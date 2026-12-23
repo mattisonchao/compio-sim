@@ -335,7 +335,7 @@ pub(crate) struct RuntimePicker {
     // The runtime ticked last, for turns under `Fifo`.
     last: usize,
     // The runtimes with tasks queued, kept between picks for its capacity.
-    ready: Vec<(usize, Active)>,
+    ready: Vec<usize>,
 }
 
 impl RuntimePicker {
@@ -370,32 +370,32 @@ impl RuntimePicker {
                 .iter()
                 .enumerate()
                 .filter(|(_, (_, rt))| rt.has_scheduled_tasks())
-                .map(|(i, (key, _))| (i, *key)),
+                .map(|(i, _)| i),
         );
-        let index = (!ready.is_empty()).then(|| self.pick(&ready));
+        let index = (!ready.is_empty()).then(|| self.pick(&ready, runtimes));
         self.ready = ready;
         index
     }
 
-    /// `ready` holds the index and key of every runtime with tasks queued, in
-    /// run-loop order, at least one. Returns the index to tick.
-    fn pick(&mut self, ready: &[(usize, Active)]) -> usize {
+    /// `ready` holds the index in `runtimes` of every runtime with tasks
+    /// queued, in run-loop order, at least one. Returns the index to tick.
+    fn pick(&mut self, ready: &[usize], runtimes: &[(Active, Runtime)]) -> usize {
         let index = match ready.len() {
-            1 => ready[0].0,
+            1 => ready[0],
             n => match self.scheduling {
                 Scheduling::Random => {
-                    ready[context::with(|shared| shared.below(Stream::Sched, n as u64)) as usize].0
+                    ready[context::with(|shared| shared.below(Stream::Sched, n as u64)) as usize]
                 }
                 Scheduling::Fifo => ready
                     .iter()
-                    .map(|&(i, _)| i)
+                    .copied()
                     .find(|&i| i > self.last)
-                    .unwrap_or(ready[0].0),
+                    .unwrap_or(ready[0]),
                 Scheduling::Pct { .. } => {
-                    let keys: Vec<_> = ready.iter().map(|&(_, key)| key).collect();
+                    let keys: Vec<_> = ready.iter().map(|&i| runtimes[i].0).collect();
                     let pct = self.pct.as_mut().expect("made for Pct");
                     let key = pct.pick(&keys);
-                    ready[keys.iter().position(|k| *k == key).expect("picked")].0
+                    ready[keys.iter().position(|k| *k == key).expect("picked")]
                 }
             },
         };

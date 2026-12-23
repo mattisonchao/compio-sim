@@ -99,6 +99,8 @@ Each TCP segment between two machines, data or a SYN, breaks with the rate, draw
 
 `DiskFailures` is not in `Faults::random()`: a store that trusts its disk is right to break when the disk lies. The example survives failed fsyncs because a server that sees a disk error restarts itself and serves only what is durable.
 
+To check that one process keeps what it acknowledged through a power loss, start smaller: the [crash-recovery](../crash-recovery/SKILL.md) skill tests a queue on disk, and shows the directory sync that is easy to forget.
+
 ## Checking
 
 - **Linearizability**: record each client operation in a `History` with `invoke`, then `complete` it with its result. Drop the pending operation when the outcome is unknown (a timeout: it may still take effect), or `fail` it when it surely had no effect. `check_kv` checks key-value histories key by key; `check` takes any sequential `Model`.

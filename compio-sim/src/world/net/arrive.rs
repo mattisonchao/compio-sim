@@ -286,8 +286,8 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 peer_fin_after_close(st, to);
             }
             heard(st, to);
-            // After the peer's FIN, keep-alive has nothing left to watch.
-            clear_keepalive(st, to);
+            // Keep-alive goes on probing in CLOSE_WAIT, as on Linux, until the
+            // connection is closed both ways (see `Socket::probing`).
         }
         Packet::Rst { to } => {
             if !break_connection(st, to) {

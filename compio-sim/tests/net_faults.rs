@@ -481,3 +481,14 @@ fn a_syn_ack_to_a_client_that_gave_up_is_reset_over_the_link() {
         })
         .unwrap();
 }
+
+#[test]
+fn a_reset_from_a_closed_socket_waits_behind_a_held_fin() {
+    // `net::hold` keeps the server's reply and FIN until the release, which
+    // sends them in order; the RST that answers the client's later data
+    // comes behind them (#268).
+    reply_and_close_through(
+        |m| net::hold_oneway(m, Group::outside()),
+        |m| net::release(m, Group::outside()),
+    );
+}

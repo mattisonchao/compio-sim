@@ -378,8 +378,7 @@ pub(super) enum Late {
 /// read: its address is free.
 pub(super) fn abort_after_close(st: &mut State, conn: SimHandle, late: Late) {
     st.net
-        .time_wait
-        .retain(|t| t.conn != conn || (t.fin_received && late == Late::Data));
+        .retain_time_wait(|t| t.conn != conn || (t.fin_received && late == Late::Data));
 }
 
 fn close_stream(st: &mut State, src: Host, unix: bool, state: SocketState, force_reset: bool) {

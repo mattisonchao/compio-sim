@@ -40,7 +40,7 @@ fn held(st: &State, h: SimHandle, host: Host, addr: SocketAddr, dual: bool) -> i
             && !shares(s.reuse_addr(), s.reuse_port())
     });
     Ok(open
-        || st.net.time_wait.iter().any(|t| {
+        || st.net.time_wait_any(host, addr.port(), |t| {
             t.host == host
                 && t.until > st.now
                 && overlaps(addr, dual, t.addr, t.dual)
@@ -462,7 +462,7 @@ fn taken_for(st: &State, host: Host, local: SocketAddr, peer: &Addr) -> bool {
         });
     bound
         || connected
-        || net.time_wait.iter().any(|t| {
+        || net.time_wait_any(host, local.port(), |t| {
             t.host == host
                 && t.until > st.now
                 && overlaps(local, false, t.addr, t.dual)

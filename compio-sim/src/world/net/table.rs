@@ -130,9 +130,38 @@ impl Net {
     /// Whether a TCP connection of `host` in TIME_WAIT holds an address that
     /// clashes with `addr`.
     fn in_time_wait(&self, host: Host, addr: SocketAddr, dual: bool) -> bool {
-        self.time_wait
-            .iter()
-            .any(|t| t.host == host && overlaps(addr, dual, t.addr, t.dual))
+        self.time_wait_any(host, addr.port(), |t| {
+            t.host == host && overlaps(addr, dual, t.addr, t.dual)
+        })
+    }
+
+    /// Whether an entry in TIME_WAIT satisfies `f`, which holds only for an
+    /// entry of `host` on `port`: every question asked of them is whether
+    /// an address clashes, which needs the same port. The walk runs only
+    /// when an entry holds the port.
+    pub(super) fn time_wait_any(
+        &self,
+        host: Host,
+        port: u16,
+        f: impl FnMut(&TimeWait) -> bool,
+    ) -> bool {
+        self.time_wait_ports.contains_key(&(host, port)) && self.time_wait.iter().any(f)
+    }
+
+    /// Keeps the TIME_WAIT entries for which `keep` holds, and the count of
+    /// each port with them.
+    pub(super) fn retain_time_wait(&mut self, mut keep: impl FnMut(&TimeWait) -> bool) {
+        let ports = &mut self.time_wait_ports;
+        self.time_wait.retain(|t| {
+            let kept = keep(t);
+            if !kept && let Some(count) = ports.get_mut(&(t.host, t.addr.port())) {
+                *count -= 1;
+                if *count == 0 {
+                    ports.remove(&(t.host, t.addr.port()));
+                }
+            }
+            kept
+        });
     }
 
     /// Drops the TIME_WAIT entries that ended by `now`.
@@ -140,7 +169,7 @@ impl Net {
         if now < self.time_wait_earliest {
             return;
         }
-        self.time_wait.retain(|t| t.until > now);
+        self.retain_time_wait(|t| t.until > now);
         self.time_wait_earliest = self
             .time_wait
             .iter()
@@ -152,6 +181,8 @@ impl Net {
     /// Holds an address in TIME_WAIT (or FIN_WAIT) until `entry.until`.
     pub(super) fn push_time_wait(&mut self, entry: TimeWait) {
         self.time_wait_earliest = self.time_wait_earliest.min(entry.until);
+        let port = (entry.host, entry.addr.port());
+        *self.time_wait_ports.entry(port).or_default() += 1;
         self.time_wait.push(entry);
     }
 
@@ -167,7 +198,7 @@ impl Net {
 
     /// `host` lost power: its connections in TIME_WAIT are gone.
     pub(crate) fn forget_time_wait(&mut self, host: Host) {
-        self.time_wait.retain(|t| t.host != host);
+        self.retain_time_wait(|t| t.host != host);
     }
 
     /// The socket of `kind` bound to receive at `addr`.

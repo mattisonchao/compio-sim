@@ -80,12 +80,15 @@ impl Fs {
         let mut hops = 0;
         'restart: while let Some(path) = pending.pop() {
             let mut cur = PathBuf::from("/");
+            // The inode of `cur` when the step before found it, so that its
+            // search check needs no second lookup.
+            let mut cur_ino = None;
             let comps: Vec<_> = path.components().skip(1).collect();
             for (i, c) in comps.iter().enumerate() {
                 let last = i + 1 == comps.len();
                 // As on Linux, looking anything up in a directory needs its
                 // search (x) permission.
-                self.check_search(&cur)?;
+                self.check_search(cur_ino.take().or_else(|| self.lookup(&cur)))?;
                 // Every component before this one is resolved, so `..` goes
                 // up from a directory, never from a symlink.
                 if *c == Component::ParentDir {
@@ -102,6 +105,7 @@ impl Fs {
                     }
                     return Err(errno(libc::ENOENT));
                 };
+                cur_ino = Some(*ino);
                 let inode = &self.inodes[ino];
                 match inode.kind {
                     Kind::Symlink if !last || follow => {
@@ -153,10 +157,10 @@ impl Fs {
         self.entries.get(path).copied()
     }
 
-    /// A directory at `dir` must grant search (x) permission, or the lookup
-    /// fails with `EACCES`.
-    fn check_search(&self, dir: &Path) -> io::Result<()> {
-        match self.lookup(dir).map(|ino| &self.inodes[&ino]) {
+    /// A directory, the inode `dir` if any, must grant search (x)
+    /// permission, or the lookup fails with `EACCES`.
+    fn check_search(&self, dir: Option<u64>) -> io::Result<()> {
+        match dir.map(|ino| &self.inodes[&ino]) {
             Some(inode) if inode.kind == Kind::Dir && inode.mode & 0o100 == 0 => {
                 Err(errno(libc::EACCES))
             }

@@ -152,9 +152,7 @@ fn send_now(
                 })?,
             };
             autobind(st, h, Some(&dest))?;
-            if let Addr::Inet(to) = &dest
-                && data.len() > max_datagram(to)
-            {
+            if data.len() > max_datagram(st.socket(h)?, &dest) {
                 return Err(errno(libc::EMSGSIZE));
             }
             // As on Linux, the send reports, and clears, an error that came
@@ -292,16 +290,16 @@ fn check_length(unix: bool, addr: &SockAddr) -> io::Result<()> {
     Ok(())
 }
 
-/// The largest UDP payload Linux sends to `to` in one datagram: an IP
-/// packet's 65535 bytes less the UDP header and, over IPv4, the IP header
-/// (IPv6's payload length leaves its header out). Larger fails with
-/// `EMSGSIZE`.
-fn max_datagram(to: &SocketAddr) -> usize {
+/// The largest datagram Linux sends from `socket` to `dest`, larger failing
+/// with `EMSGSIZE`: over UDP an IP packet's 65535 bytes less the UDP header
+/// and, over IPv4, the IP header; over a Unix socket the send buffer less 32.
+fn max_datagram(socket: &Socket, dest: &Addr) -> usize {
     const UDP_HEADER: usize = 8;
     const IPV4_HEADER: usize = 20;
-    match to {
-        SocketAddr::V4(_) => 65_535 - IPV4_HEADER - UDP_HEADER,
-        SocketAddr::V6(_) => 65_535 - UDP_HEADER,
+    match dest {
+        Addr::Inet(SocketAddr::V4(_)) => 65_535 - IPV4_HEADER - UDP_HEADER,
+        Addr::Inet(SocketAddr::V6(_)) => 65_535 - UDP_HEADER,
+        _ => socket.buffer(libc::SO_SNDBUF).saturating_sub(32),
     }
 }
 

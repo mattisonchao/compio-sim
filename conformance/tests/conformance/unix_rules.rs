@@ -206,4 +206,41 @@ conformance! {
         let err = compio::time::timeout(Duration::from_secs(5), writer).await.expect("the write ends");
         assert_eq!(err.unwrap().kind(), std::io::ErrorKind::BrokenPipe);
     }
+
+    /// Pins: a Unix datagram carries at most the sender's send buffer less 32 bytes (`SO_SNDBUF` as read back, connected or not); one byte more fails with EMSGSIZE, checked before the destination is looked for.
+    async fn a_unix_datagram_is_limited_by_the_send_buffer() {
+        let dir = Scratch::new();
+        let receiver = Socket::new(Domain::UNIX, Type::DGRAM, None).unwrap();
+        let to = SockAddr::unix(dir.join("r")).unwrap();
+        receiver.bind(&to).unwrap();
+        receiver.set_nonblocking(true).unwrap();
+        receiver.set_recv_buffer_size(1 << 20).unwrap();
+        let mut buf = vec![MaybeUninit::<u8>::uninit(); 1 << 20];
+        for (sndbuf, connect) in [(Some(4096), false), (Some(4096), true), (None, false)] {
+            for extra in [0, 1] {
+                let sender = Socket::new(Domain::UNIX, Type::DGRAM, None).unwrap();
+                sender.set_nonblocking(true).unwrap();
+                if let Some(n) = sndbuf {
+                    sender.set_send_buffer_size(n).unwrap();
+                }
+                let len = sender.send_buffer_size().unwrap() - 32 + extra;
+                let sent = if connect {
+                    sender.connect(&to).unwrap();
+                    sender.send(&vec![0u8; len])
+                } else {
+                    sender.send_to(&vec![0u8; len], &to)
+                };
+                match extra {
+                    0 => assert_eq!(sent.unwrap(), len),
+                    _ => assert_eq!(sent.unwrap_err().raw_os_error(), Some(libc::EMSGSIZE)),
+                }
+                while receiver.recv(&mut buf).is_ok() {}
+            }
+        }
+        let sender = Socket::new(Domain::UNIX, Type::DGRAM, None).unwrap();
+        let len = sender.send_buffer_size().unwrap() - 31;
+        let missing = SockAddr::unix(dir.join("missing")).unwrap();
+        let err = sender.send_to(&vec![0u8; len], &missing).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EMSGSIZE));
+    }
 }

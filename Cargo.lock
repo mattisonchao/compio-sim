@@ -172,9 +172,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst"
-version = "0.19.2-dst.5.1"
+version = "0.19.2-dst.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b7d8605b09d1f6b2ad72c9462a95bc8996da6a3f871399cdd150e3544e0f943"
+checksum = "e563d0ffe78f18e023dbc57f754ddb203bef3b21552ab327f6011813b86774e7"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -190,9 +190,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-driver"
-version = "0.12.6-dst.5.1"
+version = "0.12.6-dst.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af9b34a067f4e845b8077a17d21211b20f373f3d1d6ae4657f06307e325379c2"
+checksum = "1c6f0de8dae7c52de75d4a2248963c85001c2ca7cdc417822ea8d5927c682f18"
 dependencies = [
  "bitflags",
  "cfg_aliases",
@@ -219,9 +219,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-executor"
-version = "0.1.4-dst.5.1"
+version = "0.1.4-dst.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00097e9b30c2ce19595ce1f795426e2010d96096c8782d23287ab9eb036b165d"
+checksum = "987233648648d907558d6bf45290d8b19d39537fa496bef766dd9dd02c5cbcaa"
 dependencies = [
  "compio-log",
  "compio-send-wrapper",
@@ -232,9 +232,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-fs"
-version = "0.12.1-dst.5.1"
+version = "0.12.1-dst.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9b72804e2fd0580486f7a19aba299bb6158b43ee723e0ba43bf16a526f32aff"
+checksum = "eb8523109467a62ffda8da54e788e1ec1d1ce47b501eb3efe90f740b44042117"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
@@ -251,9 +251,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-io"
-version = "0.10.1-dst.5.1"
+version = "0.10.1-dst.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ef23fd9e0b8f5b7b33c2a97e15e5e7afe4ef16d33daa4bd47a24fa8a3ae552f"
+checksum = "8c635a19e478b0c85da17145219f2cc02711cb59733fefda3679a493a2f6e757"
 dependencies = [
  "bytemuck",
  "compio-buf",
@@ -268,9 +268,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-net"
-version = "0.12.5-dst.5.1"
+version = "0.12.5-dst.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9b30a8ae2c783bc7f2e6aadde6e132845a6c3b2b5546940bae4f6fe18478077"
+checksum = "58ba254a9ec24f04cac1d0ddd29583d736f0b99cce6f9ce8cf64dfb0fa6cdfee"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -289,9 +289,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-quic"
-version = "0.8.2-dst.5.1"
+version = "0.8.2-dst.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8ae8b0e1fcc0983966b89fbfd08cd7231e2d95072cd20ce2c756784a14df496"
+checksum = "310811a69eaad4dc80d3fb6ea49f1d62da65dd9f19e11fb81cfc928c02d54daf"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
@@ -314,9 +314,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-runtime"
-version = "0.12.6-dst.5.1"
+version = "0.12.6-dst.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c06f2368c8defd8fa49f944762ce5e183109d3355ac5324526adea3e217a0255"
+checksum = "239dc8af2ec0a963d9c8179b30e4cb2d67aace278e38128b572a91397be113b3"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -334,9 +334,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-tls"
-version = "0.10.0-dst.5.1"
+version = "0.10.0-dst.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef30ef48c80404f1a4ca37d730fde365dc18ffa172265f7fd7e5d3abc30a1c4a"
+checksum = "30f1ea76b415c652dc86583c44df2ddac3a21c7106ffe14cc6e2650e487bbbfb"
 dependencies = [
  "compio-buf",
  "compio-dst-io",
@@ -347,9 +347,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-ws"
-version = "0.4.0-dst.5.1"
+version = "0.4.0-dst.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23d0586c3c4fc1ef14b111e144f3a032f60f92a3da5a755ea74c885f90fe7dae"
+checksum = "f630e7298f138b456b27b0b1a44a0122983f3ec5c20a5e0b4a5b81f5ac944837"
 dependencies = [
  "async-tungstenite",
  "compio-buf",

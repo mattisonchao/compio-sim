@@ -16,7 +16,7 @@ compio-sim depends on one exact compio source, and your code must use that same 
 compio = { version = "0.19.2", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
-compio = { package = "compio-dst", version = "=0.19.2-dst.5.1", features = ["time"] }
+compio = { package = "compio-dst", version = "=0.19.2-dst.5.2", features = ["time"] }
 compio-sim = "0.4.13"
 ```
 

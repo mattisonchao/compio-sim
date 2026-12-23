@@ -40,3 +40,4 @@ mod unix_files;
 mod unix_names;
 mod unix_rules;
 mod unix_shutdown;
+mod vectored_reads;

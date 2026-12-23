@@ -13,5 +13,6 @@ A skill is a folder holding a `SKILL.md`: a short guide to one task. You can rea
 | [cluster](cluster/SKILL.md) | Simulate processes that crash and restart, machines, datacenters and multi-core servers, and choose how tasks interleave |
 | [workloads](workloads/SKILL.md) | Test a cluster under crashes, partitions and disk faults with test specs, workloads and a linearizability checker |
 | [crash-recovery](crash-recovery/SKILL.md) | Test that a program keeps the data it acknowledged through a power loss, and see the directory sync it is easy to forget |
+| [leases](leases/SKILL.md) | Test that a lease lock stays exclusive under clock skew, and see why it must be timed with the monotonic clock |
 
 The full API documentation is in rustdoc: run `cargo doc --open -p compio-sim`.

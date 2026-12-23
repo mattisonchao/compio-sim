@@ -52,6 +52,10 @@ compio-sim net 0.004211003s drop      #5 udp datagram 3 bytes, client 10.1.1.1:3
 
 The log only reads the network, so the run is the same with it on or off: same draws, same trace digest. Unix sockets are not logged. Under `COMPIO_SIM_CHECK_DETERMINISM=1` each seed runs twice, so its log prints twice.
 
+## Debugging a seed without changing it
+
+A seed replays only while the run does the same things. Anything you add that takes part in the run can change it from that point on, and move or hide the failure you are chasing: a disk operation such as `metadata()` takes virtual time and draws from the disk's stream, a sleep or a timeout moves the schedule, and a draw from `compio_sim::rand` shifts the later draws of that stream. Debug a seed with what only observes: prints (`eprintln!`), the trace (`Sim::trace`, and the divergence report under the determinism check), and `COMPIO_SIM_NET_LOG=1`.
+
 ## What compio-sim controls for you
 
 With `RUSTFLAGS="--cfg compio_sim"` on Linux, compio-sim replaces libc's clock and random functions while a simulation runs on the thread. Outside a simulation they forward to the real libc.

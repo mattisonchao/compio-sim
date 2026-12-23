@@ -26,8 +26,12 @@ pub struct Site {
 pub trait Hook {
     /// The task reached the barrier `name`: a future that finishes when the
     /// test resumes it, or `None` when no barrier of that name is
-    /// registered and the task goes on at once.
-    fn barrier(&self, name: &str) -> Option<Paused>;
+    /// registered and the task goes on at once. The default registers none,
+    /// so a hook written before barriers keeps working.
+    fn barrier(&self, name: &str) -> Option<Paused> {
+        let _ = name;
+        None
+    }
 
     /// Whether `site` fires now, `fire` being its firing probability.
     fn buggify(&self, site: &'static Site, fire: f64) -> bool;

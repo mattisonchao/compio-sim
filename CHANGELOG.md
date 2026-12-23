@@ -23,6 +23,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   its future dropped) is not handed out, and several tasks of the test
   may wait at one barrier at once. An unregistered barrier returns at
   once and draws nothing, so seeds replay unchanged (#92, #207, #208).
+  `compio_sim_buggify::hook::Hook` gains a `barrier` method for them,
+  with a default that registers none, so a hook of its own keeps
+  working.
 - `Sim::step(duration)` runs a simulation for a slice of virtual time,
   or until its clients finish, and reports whether they have, so a test
   can check the state between slices. A seed stepped to its end has the
@@ -103,10 +106,6 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   can replay differently from 0.4.x: the simulated driver no longer makes
   maps from the thread's hash-map keys, so the maps the program makes get
   other keys. Such seeds still replay from their seed.
-- `compio_sim_buggify::hook::Hook` has a new required method, `barrier`,
-  for the barriers above: a simulator of its own that implements the
-  trait must add it (returning `None` lets every task go on at once).
-  compio-sim's own hook implements it.
 - A library's `buggify!` sites need `compio-sim-buggify` 0.5 when its
   tests run on compio-sim 0.5: a site built against 0.4 belongs to
   another crate, which the simulation never hooks, so it never fires,

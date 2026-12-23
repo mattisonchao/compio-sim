@@ -70,6 +70,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - Seeds whose code uses `compio::time::timeout` can replay differently than
   in 0.4.12: when the result and the deadline are ready in the same poll,
   `timeout` now always returns the result (#231).
+- compio-sim depends on compio-dst 0.19.2-dst.5.1 (was 0.19.2-dst.5), whose
+  `timeout` polls its future before its deadline (#231). Code built with
+  compio-sim takes the same version.
 
 ## 0.4.12 (2026-12-23)
 

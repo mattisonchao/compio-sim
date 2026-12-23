@@ -70,4 +70,28 @@ conformance! {
             assert_eq!(get(&s, libc::SOL_SOCKET, name, 8).unwrap(), 5i64.to_ne_bytes());
         }
     }
+
+    /// Pins: values Linux refuses, keeping the old one: a negative
+    /// TCP_USER_TIMEOUT (EINVAL), an SO_PRIORITY outside 0 to 6 for a
+    /// process without CAP_NET_ADMIN (EPERM). A device name SO_BINDTODEVICE
+    /// holds is read only into room for the longest (IFNAMSIZ, EINVAL for
+    /// less); none reads as empty into any room.
+    async fn options_refuse_values_out_of_range() {
+        let int = |v: i32| v.to_ne_bytes();
+        let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        let tcp = libc::IPPROTO_TCP;
+        assert_eq!(set(&s, tcp, libc::TCP_USER_TIMEOUT, &int(500)), None);
+        assert_eq!(set(&s, tcp, libc::TCP_USER_TIMEOUT, &int(-1)), Some(libc::EINVAL));
+        assert_eq!(get(&s, tcp, libc::TCP_USER_TIMEOUT, 4).unwrap(), int(500));
+        let sol = libc::SOL_SOCKET;
+        assert_eq!(set(&s, sol, libc::SO_PRIORITY, &int(6)), None);
+        assert_eq!(set(&s, sol, libc::SO_PRIORITY, &int(7)), Some(libc::EPERM));
+        assert_eq!(set(&s, sol, libc::SO_PRIORITY, &int(-1)), Some(libc::EPERM));
+        assert_eq!(get(&s, sol, libc::SO_PRIORITY, 4).unwrap(), int(6));
+        assert_eq!(get(&s, sol, libc::SO_BINDTODEVICE, 16).unwrap(), b"");
+        assert_eq!(get(&s, sol, libc::SO_BINDTODEVICE, 15).unwrap(), b"");
+        assert_eq!(set(&s, sol, libc::SO_BINDTODEVICE, b"lo\0"), None);
+        assert_eq!(get(&s, sol, libc::SO_BINDTODEVICE, 16).unwrap(), b"lo\0");
+        assert_eq!(get(&s, sol, libc::SO_BINDTODEVICE, 15), Err(libc::EINVAL));
+    }
 }

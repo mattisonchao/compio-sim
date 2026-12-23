@@ -425,14 +425,23 @@ pub(super) fn refused(unix: bool, level: i32, name: i32, value: &[u8]) -> Option
 /// adjusts: `SO_RCVLOWAT` 0 is 1, and a negative one is the largest, which
 /// TCP caps at half its largest receive buffer (`tcp_rmem[2]`, 6 MiB by
 /// default). A timeout (`SO_RCVTIMEO`, `SO_SNDTIMEO`) is checked as
-/// [`timeout`] does. Others are kept as given.
+/// [`timeout`] does. A negative `TCP_USER_TIMEOUT` fails with `EINVAL`, and a
+/// `SO_PRIORITY` outside 0 to 6 with `EPERM`, as for a process without
+/// `CAP_NET_ADMIN`. Others are kept as given.
 pub(super) fn normalized(tcp: bool, level: i32, name: i32, value: &[u8]) -> io::Result<Vec<u8>> {
     if level == libc::SOL_SOCKET && matches!(name, libc::SO_RCVTIMEO | libc::SO_SNDTIMEO) {
         return timeout(value);
     }
+    let int = |v: &[u8]| i32::from_ne_bytes(v.try_into().expect("four bytes"));
     Ok(match ((level, name), value.get(..4)) {
+        ((libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT), Some(v)) if int(v) < 0 => {
+            return Err(errno(libc::EINVAL));
+        }
+        ((libc::SOL_SOCKET, libc::SO_PRIORITY), Some(v)) if !(0..=6).contains(&int(v)) => {
+            return Err(errno(libc::EPERM));
+        }
         ((libc::SOL_SOCKET, libc::SO_RCVLOWAT), Some(v)) => {
-            let v = i32::from_ne_bytes(v.try_into().expect("four bytes"));
+            let v = int(v);
             let v = if v < 0 { i32::MAX } else { v };
             let v = if tcp { v.min(6 * 1024 * 1024 / 2) } else { v };
             v.max(1).to_ne_bytes().to_vec()

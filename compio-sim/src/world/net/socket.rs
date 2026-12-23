@@ -161,6 +161,13 @@ impl Socket {
                 Kind::Dgram => libc::SOCK_DGRAM,
             }),
             (libc::SOL_SOCKET, libc::SO_PROTOCOL) => int(self.protocol),
+            // Linux reads a device name only into room for the longest.
+            key @ (libc::SOL_SOCKET, libc::SO_BINDTODEVICE)
+                if buf.len() < libc::IFNAMSIZ
+                    && self.options.get(&key).is_some_and(|v| !v.is_empty()) =>
+            {
+                return Err(errno(libc::EINVAL));
+            }
             (libc::SOL_SOCKET, libc::SO_DOMAIN) => int(self.family),
             (libc::SOL_SOCKET, libc::SO_ERROR) => int(self.take_error().unwrap_or(0)),
             (libc::SOL_SOCKET, libc::SO_ACCEPTCONN) => int(i32::from(matches!(

@@ -164,6 +164,10 @@ pub(crate) struct Socket {
     // connected: Linux records them, though the call fails, and a
     // connection made later starts shut that way.
     idle_shut: (bool, bool),
+    // A non-blocking TCP connect failed and a call other than `connect`
+    // reported it: as on Linux, the socket stays closed both ways
+    // (`idle_shut`) until the next connect, which fails with `ECONNABORTED`.
+    connect_aborted: bool,
     // The number of the socket's latest connect attempt, which its SYN and
     // the SYN-ACK carry: a SYN-ACK for an earlier attempt (one aborted or
     // timed out) matches nothing.

@@ -45,6 +45,7 @@ impl Socket {
             routed: false,
             addr_locked: false,
             idle_shut: (false, false),
+            connect_aborted: false,
             connect_attempt: 0,
             peer: None,
             options: BTreeMap::new(),
@@ -183,6 +184,29 @@ impl Socket {
         Ok(n)
     }
 
+    /// The error of a connect that failed, which a call other than `connect`
+    /// reports (`SO_ERROR`, a read, a write), as Linux reports and clears
+    /// `sk_err`. Unlike a `connect` that returns it, which disconnects the
+    /// socket (`tcp_disconnect`), this leaves a TCP socket closed both ways:
+    /// reads give the end, writes `EPIPE`, until the next connect fails with
+    /// `ECONNABORTED`.
+    pub(super) fn take_connect_error(&mut self) -> Option<io::Error> {
+        let SocketState::Connecting {
+            result: result @ Some(_),
+            ..
+        } = &mut self.state
+        else {
+            return None;
+        };
+        let err = result.take();
+        self.state = SocketState::Idle;
+        if !self.is_unix() {
+            self.idle_shut = (true, true);
+            self.connect_aborted = true;
+        }
+        err
+    }
+
     /// The error pending on the socket, which `SO_ERROR` reads and clears,
     /// as Linux's `sk_err`: a datagram socket's ICMP error, a failed
     /// connect, or a reset no call has reported yet. A failed connect leaves
@@ -191,11 +215,7 @@ impl Socket {
         let unix = self.is_unix();
         match &mut self.state {
             SocketState::Dgram(d) => d.error.take(),
-            SocketState::Connecting { result, .. } => {
-                let code = result.take()?.raw_os_error();
-                self.state = SocketState::Idle;
-                code
-            }
+            SocketState::Connecting { .. } => self.take_connect_error()?.raw_os_error(),
             SocketState::Stream(s) if s.reset && !s.reset_reported => {
                 s.reset_reported = true;
                 Some(s.reset_error(unix))

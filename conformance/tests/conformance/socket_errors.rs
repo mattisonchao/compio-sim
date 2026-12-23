@@ -193,4 +193,59 @@ conformance! {
         tcp.bind(&any_local().into()).unwrap();
         assert_eq!(tcp.accept().unwrap_err().raw_os_error(), Some(libc::EINVAL));
     }
+
+    /// Pins: a non-blocking TCP connect refused while in progress reports ECONNREFUSED to the first read, write or SO_ERROR, once, and leaves the socket closed: reads give the end, writes EPIPE, getpeername ENOTCONN, and listen EINVAL. The next connect fails with ECONNABORTED and frees the socket, which then connects. A blocking connect that fails frees the socket at once instead.
+    async fn a_refused_non_blocking_connect_reports_once_then_the_socket_is_closed() {
+        for first in ["recv", "send", "so_error"] {
+            let port = {
+                let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+                socket.bind(&any_local().into()).unwrap();
+                socket.local_addr().unwrap().as_socket().unwrap().port()
+            };
+            let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            let err = socket.connect(&to.into()).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EINPROGRESS), "{first}");
+            sleep(Duration::from_millis(20)).await;
+            let mut buf = [std::mem::MaybeUninit::uninit(); 4];
+            let reported = match first {
+                "recv" => socket.recv(&mut buf).unwrap_err().raw_os_error(),
+                "send" => socket.send(b"x").unwrap_err().raw_os_error(),
+                _ => socket.take_error().unwrap().and_then(|e| e.raw_os_error()),
+            };
+            assert_eq!(reported, Some(libc::ECONNREFUSED), "{first}");
+            assert!(socket.take_error().unwrap().is_none(), "{first}");
+            assert_eq!(socket.recv(&mut buf).unwrap(), 0, "{first}");
+            assert_eq!(socket.peek(&mut buf).unwrap(), 0, "{first}");
+            assert_eq!(socket.send(b"x").unwrap_err().raw_os_error(), Some(libc::EPIPE), "{first}");
+            assert_eq!(socket.peer_addr().unwrap_err().raw_os_error(), Some(libc::ENOTCONN), "{first}");
+            assert_eq!(socket.listen(1).unwrap_err().raw_os_error(), Some(libc::EINVAL), "{first}");
+
+            let listener = TcpListener::bind(any_local()).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let live = SockAddr::from(listener.local_addr().unwrap());
+            let err = socket.connect(&live).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::ECONNABORTED), "{first}");
+            let err = socket.connect(&live).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EINPROGRESS), "{first}");
+            sleep(Duration::from_millis(20)).await;
+            assert!(socket.take_error().unwrap().is_none(), "{first}");
+            listener.accept().unwrap();
+            assert_eq!(socket.send(b"x").unwrap(), 1, "{first}");
+        }
+
+        // A blocking connect that fails leaves nothing behind.
+        let port = {
+            let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            socket.bind(&any_local().into()).unwrap();
+            socket.local_addr().unwrap().as_socket().unwrap().port()
+        };
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        assert_eq!(socket.connect(&to.into()).unwrap_err().raw_os_error(), Some(libc::ECONNREFUSED));
+        let mut buf = [std::mem::MaybeUninit::uninit(); 4];
+        assert_eq!(socket.recv(&mut buf).unwrap_err().raw_os_error(), Some(libc::ENOTCONN));
+        socket.listen(1).unwrap();
+    }
 }

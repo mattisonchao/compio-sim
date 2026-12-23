@@ -117,6 +117,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         routed: false,
                         addr_locked: false,
                         idle_shut: (false, false),
+                        connect_aborted: false,
                         connect_attempt: 0,
                         peer: Some(from.clone()),
                         // An accepted socket takes the listener's options,

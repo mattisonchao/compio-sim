@@ -28,6 +28,9 @@ pub(crate) fn listen(st: &mut State, h: SimHandle) -> io::Result<()> {
         SocketState::Connecting { .. } | SocketState::Stream(_) => {
             return Err(errno(libc::EINVAL));
         }
+        // A failed connect reported by another call leaves the socket
+        // connecting to Linux (`SS_CONNECTING`) until the next connect.
+        SocketState::Idle if socket.connect_aborted => return Err(errno(libc::EINVAL)),
         SocketState::Idle | SocketState::Dgram(_) => {}
     }
     // A Unix socket listens only under a name it was bound to.
@@ -129,6 +132,14 @@ pub(crate) fn connect(
             leave_peer(st, h, old);
         }
         return Poll::Ready(Ok(()));
+    }
+    // A TCP connect that failed and was reported by another call left the
+    // socket closed (`Socket::take_connect_error`): Linux fails the next
+    // connect with `ECONNABORTED` and disconnects the socket.
+    if socket.connect_aborted {
+        socket.connect_aborted = false;
+        socket.idle_shut = (false, false);
+        return Poll::Ready(Err(errno(libc::ECONNABORTED)));
     }
     // Linux binds a datagram socket's port before it looks at the address,
     // so a connect that fails leaves it bound.

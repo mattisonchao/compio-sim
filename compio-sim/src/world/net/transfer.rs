@@ -43,6 +43,10 @@ fn poll_send(
     control: &[u8],
     addr: Option<&SockAddr>,
 ) -> Poll<io::Result<usize>> {
+    // A connect that failed reports its error to the first write.
+    if let Some(e) = st.socket_mut(h)?.take_connect_error() {
+        return Poll::Ready(Err(e));
+    }
     let mut limit = usize::MAX;
     let len: usize = bufs.iter().map(|b| b.len()).sum();
     let socket = st.socket(h)?;
@@ -331,6 +335,11 @@ fn poll_recv(
     // the network queues no error there. A Unix socket ignores the flag.
     if flags.bits() & libc::MSG_ERRQUEUE.cast_unsigned() != 0 && !st.socket(h)?.is_unix() {
         return Poll::Ready(Err(errno(libc::EAGAIN)));
+    }
+    // A connect that failed reports its error to the first read, as Linux's
+    // `sk_err` (see `Socket::take_connect_error`).
+    if let Some(e) = st.socket_mut(h)?.take_connect_error() {
+        return Poll::Ready(Err(e));
     }
     // A stream read returns some of what has arrived, as segments come in:
     // how much is drawn from the seed. With `MSG_WAITALL` it waits until the

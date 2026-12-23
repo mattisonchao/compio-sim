@@ -68,8 +68,9 @@ fn dup_onto(fd: c_int, new: c_int, call: impl FnOnce() -> c_int) -> c_int {
     forget(new);
     duplicated(fd, result);
     if replaced {
-        // The driver looks for closed placeholders only after a report.
-        compio::driver::sim::report_close();
+        // The driver looks for closed placeholders only after a report, and
+        // then only at the number it names.
+        compio::driver::sim::report_close_fd(new);
     }
     result
 }

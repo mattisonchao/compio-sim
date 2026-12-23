@@ -103,8 +103,9 @@ pub unsafe extern "C" fn close(fd: c_int) -> c_int {
     // SAFETY: forwarded unchanged.
     let result = unsafe { real(fd) };
     if placeholder {
-        // The driver looks for closed placeholders only after a report.
-        compio::driver::sim::report_close();
+        // The driver looks for closed placeholders only after a report, and
+        // then only at the fd it names.
+        compio::driver::sim::report_close_fd(fd);
     }
     result
 }

@@ -290,4 +290,21 @@ conformance! {
         l.shutdown(Shutdown::Read).unwrap();
         assert_eq!(errno(l.send(b"x")), Some(libc::EPIPE));
     }
+
+    /// Pins: a TCP socket that isn't connected, once shut down for reading (the shutdown fails with ENOTCONN but is kept), reads the end of the stream, a peek included; shut down for writing only, a read still fails with ENOTCONN. Stopping a listener forgets an earlier shutdown, so it fails with ENOTCONN again until the next one.
+    async fn a_read_after_shutting_down_an_idle_socket_reads_the_end() {
+        let mut buf = [MaybeUninit::uninit(); 4];
+        let s = tcp();
+        assert_eq!(errno(s.shutdown(Shutdown::Write)), Some(libc::ENOTCONN));
+        assert_eq!(errno(s.recv(&mut buf)), Some(libc::ENOTCONN));
+        assert_eq!(errno(s.shutdown(Shutdown::Read)), Some(libc::ENOTCONN));
+        assert_eq!(s.recv(&mut buf).unwrap(), 0);
+        assert_eq!(s.peek(&mut buf).unwrap(), 0);
+
+        let l = listener();
+        l.shutdown(Shutdown::Both).unwrap();
+        assert_eq!(errno(l.recv(&mut buf)), Some(libc::ENOTCONN));
+        assert_eq!(errno(l.shutdown(Shutdown::Read)), Some(libc::ENOTCONN));
+        assert_eq!(l.recv(&mut buf).unwrap(), 0);
+    }
 }

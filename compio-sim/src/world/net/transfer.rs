@@ -463,6 +463,11 @@ fn poll_recv(
                 flags,
             }))
         }
+        // A TCP socket that isn't connected but kept a shutdown for reading
+        // (see `close::shutdown`) reads the end of the stream, as on Linux.
+        SocketState::Idle if family != libc::AF_UNIX && socket.idle_shut.0 => {
+            Poll::Ready(Ok(RecvMeta::new(0)))
+        }
         // A Unix stream that isn't connected finds the read invalid, as
         // Linux does; TCP isn't connected.
         SocketState::Connecting { .. } | SocketState::Idle | SocketState::Listening { .. } => {

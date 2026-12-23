@@ -126,6 +126,29 @@ impl Fs {
         }
     }
 
+    /// Check a read of `len` bytes at `offset` as a whole, before any of
+    /// its buffers is read: as Linux's rw_verify_area, a range that ends
+    /// past the largest offset is invalid.
+    pub(crate) fn read_range(&self, file: &OpenFile, offset: u64, len: usize) -> io::Result<()> {
+        let inode = self
+            .inodes
+            .get(&file.ino)
+            .ok_or_else(|| errno(libc::EBADF))?;
+        if inode.kind == Kind::Dir {
+            return Err(errno(libc::EISDIR));
+        }
+        if !file.read {
+            return Err(errno(libc::EBADF));
+        }
+        if offset
+            .checked_add(len as u64)
+            .is_none_or(|end| end > MAX_OFFSET)
+        {
+            return Err(errno(libc::EINVAL));
+        }
+        Ok(())
+    }
+
     pub(crate) fn read_at(
         &self,
         file: &OpenFile,

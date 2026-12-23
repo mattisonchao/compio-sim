@@ -186,6 +186,7 @@ impl SimWorld for World {
             let len = bufs.iter().map(|b| b.len()).sum();
             let desc = OpDesc::new(DiskOp::Read, file.path().to_path_buf()).range(offset, len);
             st.disk_op(cx, desc, |st| {
+                st.fs().read_range(&file, offset, len)?;
                 let p = st.disk_mut().faults.read_error;
                 if st.chance(Stream::Disk, p) {
                     st.fs().mark_bad(file.ino(), offset, len as u64);

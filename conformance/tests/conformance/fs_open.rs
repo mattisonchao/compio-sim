@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 
 use compio::BufResult;
 use compio::fs::{self, File, OpenOptions};
-use compio::io::AsyncWriteAt;
+use compio::io::{AsyncReadAt, AsyncWriteAt};
 use compio_sim_conformance::{Scratch, conformance};
 
 conformance! {
@@ -40,6 +40,25 @@ conformance! {
         let mut file = File::create(dir.join("f")).await.unwrap();
         let BufResult(res, _) = file.write_at(b"ab".to_vec(), 1 << 63).await;
         assert_eq!(res.unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
+
+    /// Pins: a read whose range ends past i64::MAX fails with InvalidInput, even at a valid offset (4 bytes at i64::MAX - 2); one that ends at i64::MAX reads nothing.
+    async fn a_read_past_the_largest_offset_is_invalid() {
+        let dir = Scratch::new();
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(dir.join("f"))
+            .await
+            .unwrap();
+        let max = i64::MAX as u64;
+        let BufResult(res, _) = file.read_at(Vec::with_capacity(4), max - 2).await;
+        assert_eq!(res.unwrap_err().kind(), ErrorKind::InvalidInput);
+        let BufResult(res, _) = file.read_at(Vec::with_capacity(2), max - 2).await;
+        assert_eq!(res.unwrap(), 0);
+        let BufResult(res, _) = file.read_at(Vec::with_capacity(0), max).await;
+        assert_eq!(res.unwrap(), 0);
     }
 
     /// Pins: set_len past i64::MAX fails with InvalidInput.

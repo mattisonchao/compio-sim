@@ -19,6 +19,8 @@ use crate::trace::{Actor, Event, Origin, Stream, Trace};
 
 use super::Active;
 
+mod trace;
+
 /// State of one simulation that code inside it can reach.
 #[derive(Debug)]
 pub(crate) struct Shared {
@@ -349,25 +351,6 @@ impl Shared {
     /// Makes `actor` the one running, for the origin of later events.
     pub(crate) fn set_actor(&self, actor: Actor) {
         self.actor.set(actor);
-    }
-
-    /// Lets the trace show `machine` by its name.
-    pub(crate) fn name_machine(&self, machine: crate::machine::Machine, name: &str) {
-        self.trace.borrow_mut().name_machine(machine, name);
-    }
-
-    /// Lets the trace show `process`, on `machine`, by its name.
-    pub(crate) fn name_process(
-        &self,
-        process: crate::process::Process,
-        name: &str,
-        machine: crate::machine::Machine,
-    ) {
-        self.trace.borrow_mut().name_process(process, name, machine);
-    }
-
-    pub(crate) fn trace(&self) -> Trace {
-        self.trace.borrow().clone()
     }
 
     #[cfg(compio_sim)]

@@ -178,6 +178,9 @@ impl Net {
     }
 
     pub(super) fn unbind(&mut self, kind: Kind, host: Host, addr: &Addr, h: SimHandle) {
+        if matches!(addr, Addr::Unix(Some(_))) {
+            self.unix_nodes.retain(|_, s| *s != h);
+        }
         self.dual_stack.remove(&h);
         self.picked_port.remove(&h);
         let key = (kind, host, addr.clone());

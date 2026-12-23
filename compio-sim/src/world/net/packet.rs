@@ -112,6 +112,7 @@ pub(super) fn transmit_from(
             to_host,
             data,
             tos,
+            target,
         } = &packet
     {
         let copy = Packet::Datagram {
@@ -121,6 +122,7 @@ pub(super) fn transmit_from(
             to_host: *to_host,
             data: data.clone(),
             tos: *tos,
+            target: *target,
         };
         let at = (st.now + st.net_delay() + extra).max(clogged).max(floor);
         st.schedule(at, Event::Net(copy));

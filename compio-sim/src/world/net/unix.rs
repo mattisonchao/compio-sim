@@ -9,47 +9,126 @@ use compio::driver::sim::SimHandle;
 use super::{Addr, Kind, Socket, SocketState};
 use crate::world::{Host, Object, State, errno};
 
-/// The Unix socket of `kind` named `dest` on `host`, as Linux's
+/// The Unix socket that `dest` reaches on `host`, and its name. As Linux's
+/// `unix_find_bsd`, a path finds the socket through its file, whatever
+/// the socket bound it as: a file renamed, linked, or reached through a
+/// symlink. Another live socket may have bound that name since, so the
+/// socket is the one found, and the name only names it as a peer. A
+/// missing path fails with `ENOENT`, and a file that is not a socket's, or
+/// whose socket is closed, with `ECONNREFUSED`. Other names are their own,
+/// with no socket found here.
+pub(super) fn unix_target(
+    st: &mut State,
+    host: Host,
+    dest: &Addr,
+) -> io::Result<(Addr, Option<SimHandle>)> {
+    let Addr::Unix(Some(path)) = dest else {
+        return Ok((dest.clone(), None));
+    };
+    let (ino, socket) = st.fs().node(path).ok_or_else(|| errno(libc::ENOENT))?;
+    let h = *st
+        .net
+        .unix_nodes
+        .get(&(host, ino))
+        .filter(|_| socket)
+        .ok_or_else(|| errno(libc::ECONNREFUSED))?;
+    let name = st.socket(h).ok().and_then(|s| s.local.clone());
+    Ok((name.ok_or_else(|| errno(libc::ECONNREFUSED))?, Some(h)))
+}
+
+/// The Unix socket of `kind` that `dest` reaches on `host`, as Linux's
 /// `unix_find_other` finds it when a datagram socket connects or sends:
-/// a missing path fails with `ENOENT`, a name nobody bound (or a path
-/// that isn't a socket's) with `ECONNREFUSED`, a path bound by a socket of
-/// the other type with `EPROTOTYPE`.
+/// a path as [`unix_target`] finds it (`dest` becomes its name), an
+/// abstract name nobody bound of that type fails with `ECONNREFUSED`, and
+/// a path to a socket of the other type with `EPROTOTYPE`.
 pub(super) fn unix_peer(
     st: &mut State,
     host: Host,
     kind: Kind,
-    dest: &Addr,
+    dest: &mut Addr,
 ) -> io::Result<SimHandle> {
-    if let Addr::Unix(Some(path)) = dest
-        && !st.fs().exists(path)
-    {
-        return Err(errno(libc::ENOENT));
+    let (name, target) = unix_target(st, host, dest)?;
+    *dest = name;
+    match target {
+        Some(h) if st.socket(h)?.kind == kind => Ok(h),
+        Some(_) => Err(errno(libc::EPROTOTYPE)),
+        None => st
+            .net
+            .lookup(kind, host, dest)
+            .ok_or_else(|| errno(libc::ECONNREFUSED)),
     }
-    if let Some(peer) = st.net.lookup(kind, host, dest) {
-        return Ok(peer);
+}
+
+/// The listener a SYN for `to` on `host` reaches: the Unix socket its path
+/// led to (`target`) if it listens and takes connections, or else the
+/// socket listening at `to`.
+pub(super) fn listener_for(
+    st: &State,
+    host: Host,
+    to: &Addr,
+    target: Option<SimHandle>,
+) -> Option<SimHandle> {
+    if let Some(t) = target {
+        let listening = st
+            .socket(t)
+            .is_ok_and(|s| matches!(s.state, SocketState::Listening { .. }) && !s.idle_shut.0);
+        return listening.then_some(t);
     }
-    let other = match kind {
-        Kind::Stream => Kind::Dgram,
-        Kind::Dgram => Kind::Stream,
+    st.net
+        .listeners
+        .get(&(host, to.clone()))
+        .copied()
+        .or_else(|| match to {
+            Addr::Inet(_) => st.net.lookup(Kind::Stream, host, to),
+            Addr::Unix(_) | Addr::Abstract(_) => None,
+        })
+}
+
+/// The Unix datagram socket that `h` sends to: `dest`, given (`given`) or
+/// the one it connected to, found as [`unix_dgram_peer`] finds it, before
+/// it sends, as Linux does. A peer it connected to that is gone leaves it
+/// unconnected, as on Linux, and a receiver shut down for reading takes
+/// nothing (`EPIPE`).
+pub(super) fn unix_receiver(
+    st: &mut State,
+    h: SimHandle,
+    dest: &mut Addr,
+    given: bool,
+) -> io::Result<SimHandle> {
+    let connected = match &st.socket(h)?.state {
+        SocketState::Dgram(d) if !given => d.unix_peer,
+        _ => None,
     };
-    // A path names one socket, of the wrong type here; an abstract name is
-    // looked up by type and finds none.
-    if matches!(dest, Addr::Unix(Some(_))) && st.net.lookup(other, host, dest).is_some() {
-        return Err(errno(libc::EPROTOTYPE));
+    let receiver = match unix_dgram_peer(st, h, dest, connected) {
+        Ok(receiver) => receiver,
+        Err(e) => {
+            if !given && e.raw_os_error() == Some(libc::ECONNREFUSED) {
+                let socket = st.socket_mut(h)?;
+                socket.peer = None;
+                if let SocketState::Dgram(d) = &mut socket.state
+                    && let Some(old) = d.unix_peer.take()
+                {
+                    leave_peer(st, h, old);
+                }
+            }
+            return Err(e);
+        }
+    };
+    if matches!(&st.socket(receiver)?.state, SocketState::Dgram(d) if d.read_shut) {
+        return Err(errno(libc::EPIPE));
     }
-    Err(errno(libc::ECONNREFUSED))
+    Ok(receiver)
 }
 
 /// The Unix datagram socket named `dest` that `h` connects or sends to,
-/// found as [`unix_peer`] finds it, or `connected`, the one `h` connected
-/// to, which must still be open (`ECONNREFUSED`): one the program closed
-/// has no name. As Linux's
-/// `unix_may_send`, one that is connected to another socket takes nothing
-/// from `h`: `EPERM`.
+/// found as [`unix_peer`] finds it (which `dest` becomes), or `connected`,
+/// the one `h` connected to, which must still be open (`ECONNREFUSED`):
+/// one the program closed has no name. As Linux's `unix_may_send`, one
+/// that is connected to another socket takes nothing from `h`: `EPERM`.
 pub(super) fn unix_dgram_peer(
     st: &mut State,
     h: SimHandle,
-    dest: &Addr,
+    dest: &mut Addr,
     connected: Option<SimHandle>,
 ) -> io::Result<SimHandle> {
     let host = st.socket(h)?.host;

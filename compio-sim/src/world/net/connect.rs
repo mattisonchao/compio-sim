@@ -11,7 +11,7 @@ use socket2::SockAddr;
 
 use super::bind::{autobind, bind_to_route, dissolve, forget_route};
 use super::packet::transmit;
-use super::unix::{leave_peer, unix_dgram_peer, unix_peer};
+use super::unix::{leave_peer, listener_for, unix_dgram_peer, unix_peer, unix_target};
 use super::waiters::{self, Waiters};
 use super::{Addr, Kind, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
@@ -172,7 +172,7 @@ pub(crate) fn connect(
     } else {
         Addr::from_sock(addr)?
     };
-    let dest = this_host(named, v4_local);
+    let mut dest = this_host(named, v4_local);
     let socket = st.socket_mut(h)?;
     let unix = socket.is_unix();
     // A Unix stream that listens or is connected looks its peer up first,
@@ -180,10 +180,11 @@ pub(crate) fn connect(
     // refused before the socket's own state answers.
     if unix && busy && matches!(dest, Addr::Unix(Some(_)) | Addr::Abstract(_)) {
         let host = socket.host;
-        unix_peer(st, host, Kind::Stream, &dest)?;
+        let peer = unix_peer(st, host, Kind::Stream, &mut dest)?;
         // A listener that refuses connections (shut down for reading)
         // isn't listed.
-        if !st.net.listeners.contains_key(&(host, dest.clone())) {
+        let target = matches!(dest, Addr::Unix(Some(_))).then_some(peer);
+        if listener_for(st, host, &dest, target).is_none() {
             return Poll::Ready(Err(errno(libc::ECONNREFUSED)));
         }
     }
@@ -197,7 +198,7 @@ pub(crate) fn connect(
                 _ => None,
             };
             let unix_peer = if dest.is_unix() {
-                Some(unix_dgram_peer(st, h, &dest, None)?)
+                Some(unix_dgram_peer(st, h, &mut dest, None)?)
             } else {
                 None
             };
@@ -243,14 +244,15 @@ pub(crate) fn connect(
             Poll::Ready(Err(errno(if unix { libc::EINVAL } else { libc::EISCONN })))
         }
         SocketState::Idle => {
+            let mut target = None;
             if socket.is_unix() {
+                let host = socket.host;
                 match &dest {
-                    // Missing path: ENOENT now, as the kernel resolves it at once.
-                    Addr::Unix(Some(path)) if !st.fs().exists(path) => {
-                        return Poll::Ready(Err(errno(libc::ENOENT)));
-                    }
+                    // A path finds its socket now, as the kernel resolves it
+                    // at once: see `unix_target`.
+                    Addr::Unix(Some(_)) => (dest, target) = unix_target(st, host, &dest)?,
                     // An abstract name nobody listens on is refused on arrival.
-                    Addr::Unix(Some(_)) | Addr::Abstract(_) => {}
+                    Addr::Abstract(_) => {}
                     _ => return Poll::Ready(Err(errno(libc::EINVAL))),
                 }
             }
@@ -281,6 +283,7 @@ pub(crate) fn connect(
                     from,
                     to: dest,
                     to_host,
+                    target,
                 },
             );
             if let Some(timeout) = st.config.connect_timeout

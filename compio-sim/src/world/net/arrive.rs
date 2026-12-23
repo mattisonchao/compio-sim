@@ -14,6 +14,7 @@ use super::close::{
 use super::connect::clear_connect_timeout;
 use super::options::{arm_keepalive, clear_keepalive, heard};
 use super::packet::{flow_hash, is_unix, transmit_from};
+use super::unix::listener_for;
 use super::{Addr, Kind, Packet, Received, Socket, SocketState, Stream};
 use crate::Stream as RandomStream;
 use crate::world::tcp_info::Counters;
@@ -68,16 +69,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             from,
             to,
             to_host,
+            target,
         } => {
-            let listener = st
-                .net
-                .listeners
-                .get(&(to_host, to.clone()))
-                .copied()
-                .or_else(|| match &to {
-                    Addr::Inet(_) => st.net.lookup(Kind::Stream, to_host, &to),
-                    Addr::Unix(_) | Addr::Abstract(_) => None,
-                });
+            let listener = listener_for(st, to_host, &to, target);
             // A `SO_REUSEPORT` group spreads connections over its listening
             // sockets: by its program, run on the SYN's (empty) payload, or
             // at random.
@@ -307,6 +301,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             to_host,
             data,
             tos,
+            target,
         } => {
             // A NAT that was rebound passes datagrams to its address on to
             // the socket behind it, and none to the addresses it left or,
@@ -326,7 +321,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 Addr::Unix(_) | Addr::Abstract(_) => (to_host, to),
             };
-            let Some(receiver) = st.net.lookup(Kind::Dgram, to_host, &to) else {
+            let Some(receiver) = target.or_else(|| st.net.lookup(Kind::Dgram, to_host, &to)) else {
                 port_unreachable(st, sender, &to);
                 return;
             };

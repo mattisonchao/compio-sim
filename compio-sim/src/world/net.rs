@@ -321,6 +321,10 @@ pub(crate) struct Net {
     nat_gone: BTreeSet<SocketAddr>,
     // The number of NAT addresses handed out so far.
     nat_addresses: u32,
+    // The socket bound to each Unix socket file, by machine and inode: as
+    // on Linux, a path finds a socket through its file, whatever the file
+    // is named now.
+    unix_nodes: BTreeMap<(Host, u64), SimHandle>,
     // The next abstract name a Unix autobind tries, per machine.
     next_unix_name: BTreeMap<Host, u32>,
     // The IPv6 sockets bound to `[::]` that take IPv4 traffic too.
@@ -385,6 +389,9 @@ pub(crate) enum Packet {
         from: Addr,
         to: Addr,
         to_host: Host,
+        // The Unix socket a path led to, found through its file: it, not the
+        // socket bound to its name now, takes the packet.
+        target: Option<SimHandle>,
     },
     SynAck {
         client: SimHandle,
@@ -410,6 +417,8 @@ pub(crate) enum Packet {
         to_host: Host,
         data: Vec<u8>,
         tos: u8,
+        // As for `Syn`.
+        target: Option<SimHandle>,
     },
 }
 

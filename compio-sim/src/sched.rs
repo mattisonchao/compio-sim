@@ -55,7 +55,7 @@ impl Scheduling {
             Self::Fifo => None,
             Self::Random => Some(SchedulerFactory::new(move || {
                 Box::new(RandomOrder {
-                    runnable: Vec::new(),
+                    runnable: Queue::default(),
                     tracer,
                     spawns: Spawns::default(),
                 })
@@ -170,10 +170,89 @@ impl Spawns {
     }
 }
 
+/// The runnable tasks, in the order the draws index. While many are queued
+/// it also keeps where each one is, so that taking one out by key (a task
+/// that left while queued) walks nothing. The order is the same either way.
+#[derive(Debug, Default)]
+struct Queue {
+    keys: Vec<TaskKey>,
+    at: Option<BTreeMap<TaskKey, usize>>,
+}
+
+/// From this many queued tasks the queue keeps their places; below
+/// [`PLACES_UNTIL`] it lets them go, as a short walk costs less.
+const PLACES_FROM: usize = 1024;
+const PLACES_UNTIL: usize = 256;
+
+impl Queue {
+    #[inline]
+    fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// Queue `key`, last. The executor never queues a task twice.
+    #[inline]
+    fn push(&mut self, key: TaskKey) {
+        self.keys.push(key);
+        if self.at.is_some() || self.keys.len() >= PLACES_FROM {
+            self.place_last();
+        }
+    }
+
+    /// Take out the task at `index`; the last one takes its place.
+    #[inline]
+    fn take(&mut self, index: usize) -> TaskKey {
+        let key = self.keys.swap_remove(index);
+        if self.at.is_some() {
+            self.unplace(key, index);
+        }
+        key
+    }
+
+    /// Where `key` is, if it is queued.
+    #[inline]
+    fn find(&self, key: TaskKey) -> Option<usize> {
+        match &self.at {
+            Some(at) => at.get(&key).copied(),
+            None => self.keys.iter().position(|&k| k == key),
+        }
+    }
+
+    /// Record the place of the key just queued, or of every key once there
+    /// are [`PLACES_FROM`].
+    #[inline(never)]
+    fn place_last(&mut self) {
+        let last = self.keys.len() - 1;
+        match &mut self.at {
+            Some(at) => {
+                let old = at.insert(self.keys[last], last);
+                debug_assert!(old.is_none(), "a task is queued once");
+            }
+            None => {
+                self.at = Some(self.keys.iter().enumerate().map(|(i, &k)| (k, i)).collect());
+            }
+        }
+    }
+
+    /// `key` left from `index`, which the last key took: forget its place
+    /// and move that one's, or let every place go once few are queued.
+    #[inline(never)]
+    fn unplace(&mut self, key: TaskKey, index: usize) {
+        if self.keys.len() < PLACES_UNTIL {
+            self.at = None;
+        } else if let Some(at) = &mut self.at {
+            at.remove(&key);
+            if let Some(&moved) = self.keys.get(index) {
+                at.insert(moved, index);
+            }
+        }
+    }
+}
+
 /// Polls a uniformly random runnable task.
 #[derive(Debug)]
 struct RandomOrder {
-    runnable: Vec<TaskKey>,
+    runnable: Queue,
     tracer: Option<Tracer>,
     spawns: Spawns,
 }
@@ -197,7 +276,7 @@ impl Scheduler for RandomOrder {
             1 => 0,
             n => context::with(|shared| shared.below(Stream::Sched, n as u64)) as usize,
         };
-        let key = self.runnable.swap_remove(index);
+        let key = self.runnable.take(index);
         if let Some(tracer) = self.tracer {
             tracer.poll(key, self.spawns.of(key));
         }
@@ -205,8 +284,8 @@ impl Scheduler for RandomOrder {
     }
 
     fn remove(&mut self, key: TaskKey) {
-        if let Some(index) = self.runnable.iter().position(|&k| k == key) {
-            self.runnable.swap_remove(index);
+        if let Some(index) = self.runnable.find(key) {
+            self.runnable.take(index);
         }
         self.spawns.remove(key);
     }

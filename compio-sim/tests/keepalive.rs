@@ -286,3 +286,41 @@ fn a_connection_keepalive_gave_up_on_sends_no_fin_when_closed() {
         })
         .unwrap();
 }
+
+/// Keep-alive gives up during a partition that holds the peer's FIN: when
+/// the partition heals the FIN reaches a socket Linux closed already, and
+/// the read reports ETIMEDOUT, not the end of the stream.
+#[test]
+fn a_fin_held_past_a_keepalive_timeout_is_dropped() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("peer", dc);
+            process::spawn_on(m, "peer", || async {
+                let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                let (conn, _) = listener.accept().await.unwrap();
+                // Closes during the partition: its FIN is held.
+                compio::time::sleep(Duration::from_secs(1)).await;
+                drop(conn);
+                std::future::pending::<()>().await;
+            });
+            compio::time::sleep(Duration::from_millis(1)).await;
+            let mut conn = TcpStream::connect("peer:80").await.unwrap();
+            let keepalive = TcpKeepalive::new()
+                .with_time(IDLE)
+                .with_interval(INTERVAL)
+                .with_retries(RETRIES);
+            SockRef::from(&conn).set_tcp_keepalive(&keepalive).unwrap();
+            net::partition(Group::outside(), m);
+            compio::time::sleep(IDLE + INTERVAL * (RETRIES + 2)).await;
+            net::heal_all();
+            compio::time::sleep(Duration::from_secs(1)).await;
+            let r = read(&mut conn).await;
+            assert_eq!(
+                r.map_err(|e| e.raw_os_error()),
+                Err(Some(libc::ETIMEDOUT)),
+                "keep-alive's error, not the end"
+            );
+        })
+        .unwrap();
+}

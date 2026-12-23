@@ -156,6 +156,67 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   the next driver poll look at the placeholders. The binary counts the
   driver's `fstat` calls with hooks of its own.
 
+## 0.4.14 (unreleased)
+
+### Fixed
+
+- A read with `MSG_OOB` fails with `ENOTCONN` on a TCP listener and with
+  `EOPNOTSUPP` on a Unix datagram socket, as on Linux, instead of
+  `EINVAL` and of ignoring the flag (#240).
+- A real fd made inside a simulation and closed with a raw system call no
+  longer makes I/O on another file that reuses its number an escape, in
+  that run or a later one (#243).
+- An RST after the peer's FIN no longer fails a TCP read with
+  `ECONNRESET`: the read returns 0 and `SO_ERROR` reads `EPIPE`, as on
+  Linux (#245).
+- A simulated socket's fd closed by `fclose`, `freopen`, `close_range`,
+  `closefrom`, or `syscall` with `SYS_close` or `SYS_close_range` closes
+  the socket at once, as `close` does: the peer sees the close and the
+  address is free, instead of the socket staying open until another close
+  (#247). A close by a raw system call without libc is still seen only at
+  the next close; the escapes skill describes it.
+- A Unix socket is found through its file, as on Linux: connecting or
+  sending through a renamed, hard-linked or symlinked socket file reaches
+  the socket, and a file that is not a live socket's is refused (#248).
+- An RST after a TCP socket's own shutdown for writing is reported by the
+  next write (`ECONNRESET`), not the next read, as on Linux (#249).
+- TCP keep-alive goes on probing after the peer's FIN, as on Linux, and
+  gives up on a peer gone silent with `ETIMEDOUT` (#250).
+- A failed seed's replay line, in a build with `--cfg compio_sim`, is
+  followed by a reminder to keep the same `RUSTFLAGS`: the command alone
+  rebuilt without the cfg and ran no simulated test (#254).
+- A negative `SO_SNDBUF` or `SO_RCVBUF` request, such as -1, keeps the
+  maximum buffer size, as on Linux, instead of the minimum (#258).
+- An RST that answers data sent to a closed TCP socket travels the link
+  from that socket's machine, behind the data and FIN it sent before it
+  closed, instead of arriving first from the sender's own machine: the
+  peer reads the reply and the end, then the reset, as on Linux (#268).
+
+### Changed
+
+- Seeds that read urgent data from a TCP listener or a Unix datagram
+  socket can replay differently than in 0.4.13: the read fails as on
+  Linux (#240).
+- Seeds that read or write a file whose fd number a simulation used
+  before, closed without libc, no longer fail with an escape (#243).
+- Seeds whose TCP connection is reset after the peer's FIN can replay
+  differently than in 0.4.13: reads see EOF where they failed with
+  `ECONNRESET` (#245).
+- Seeds that connect to a Unix path whose file is no live socket's are
+  refused at connect, not on arrival, and can replay differently than in
+  0.4.13 (#248).
+- Seeds that write to a TCP socket shut down for writing after its peer
+  reset it can replay differently than in 0.4.13 (#249).
+- Seeds with keep-alive on a connection whose peer sent its FIN can
+  replay differently than in 0.4.13: probes are sent and the connection
+  can time out (#250).
+- Seeds that set a socket buffer to a negative size can replay
+  differently than in 0.4.13: the buffer is the largest, not the
+  smallest (#258).
+- Seeds where data reaches a TCP socket after it closed can replay
+  differently than in 0.4.13: the RST that answers arrives later, after
+  the closed socket's FIN, and crosses the link's faults (#268).
+
 ## 0.4.13 (2026-12-24)
 
 ### Fixed

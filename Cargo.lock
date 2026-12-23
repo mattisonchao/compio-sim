@@ -451,6 +451,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crash-recovery"
+version = "0.0.0"
+dependencies = [
+ "compio-dst",
+ "compio-sim",
+]
+
+[[package]]
 name = "crossbeam-queue"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"

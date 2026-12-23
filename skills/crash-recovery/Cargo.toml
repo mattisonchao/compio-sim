@@ -1,0 +1,16 @@
+[package]
+name = "crash-recovery"
+description = "The example of the crash-recovery skill: a queue on disk that keeps what it acknowledged through a power loss"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+compio = { workspace = true, features = ["runtime", "time", "fs"] }
+
+[dev-dependencies]
+compio-sim.workspace = true
+
+[lints]
+workspace = true

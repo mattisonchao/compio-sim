@@ -5,14 +5,103 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ## Unreleased
 
+### Changed
+
+The first five are the most likely to change an existing test.
+
+- compio-sim depends on compio-dst 0.19.2-dst.5.2 (was 0.19.2-dst.5.1).
+  A project that names compio-dst itself must move its pin to
+  `=0.19.2-dst.5.2` too, or it builds two copies of compio.
+- Seeds whose TCP connection is reset can replay differently than in
+  0.4.13. After the peer's FIN, an RST no longer fails a read: the read
+  returns 0 and `SO_ERROR` reads `EPIPE` (#245). A FIN that arrives after
+  the reset no longer turns the reset into a clean end, so the read
+  reports the reset (#272). A reset socket sends no FIN when it is closed
+  or its process killed (#271). A test that expects `ECONNRESET` from a
+  read after a FIN, or `Ok(0)` after a reset, needs the other answer.
+- Seeds that close a simulated socket's fd with `fclose`, `freopen`,
+  `close_range`, `closefrom` or `syscall(SYS_close, ..)` can replay
+  differently than in 0.4.13: the socket closes at once, so its peer sees
+  the close and its address is free, where it stayed open until another
+  close (#247).
+- Seeds with keep-alive on a connection whose peer sent its FIN can replay
+  differently than in 0.4.13: probes go on, and a silent peer ends the
+  connection with `ETIMEDOUT` where it stayed open (#250).
+- Seeds that reach a Unix socket by path can replay differently than in
+  0.4.13: a connect or send through a renamed, hard-linked or symlinked
+  socket file now reaches the socket, and one to a file that is no live
+  socket's is refused at the call, not on arrival (#248).
+- Seeds that write to a TCP socket shut down for writing after its peer
+  reset it can replay differently than in 0.4.13: the next write reports
+  `ECONNRESET`, not the next read (#249).
+- Seeds that read urgent data from a TCP listener or a Unix datagram
+  socket can replay differently than in 0.4.13: the read fails as on
+  Linux (#240).
+- Seeds that set a socket buffer to a negative size can replay differently
+  than in 0.4.13: the buffer is the largest, not the smallest (#258).
+- Seeds where data reaches a TCP socket after it closed, or a client gives
+  up a connect whose SYN reached a listener, can replay differently than
+  in 0.4.13: the RST that answers crosses the link, after the closed
+  socket's FIN, and the server's side is reset after the round trip (#268,
+  #269).
+- Seeds that read or write a file whose fd number a simulation used
+  before, closed without libc, no longer fail with an escape (#243).
+
 ### Fixed
 
+- Vectored reads into reserved buffers read nothing on the real kernel:
+  io_uring's `read_vectored_at` and `read_vectored`, and polling's
+  `read_vectored`. compio-dst 0.19.2-dst.5.2 fixes them (upstream compio
+  #1097); the simulation was not affected.
 - A simulated socket's fd closed by `fclose`, `freopen`, `close_range`,
   `closefrom`, or `syscall` with `SYS_close` or `SYS_close_range` closes
   the socket at once, as `close` does: the peer sees the close and the
   address is free, instead of the socket staying open until another close
   (#247). A close by a raw system call without libc is still seen only at
   the next close; the escapes skill describes it.
+- A child forked from a simulation that closes its fds before it execs, as
+  a `pre_exec` hook or a C library spawning a helper does, no longer hangs
+  on a lock another thread held at the fork: in the child the close hooks
+  only forward.
+- An RST after the peer's FIN no longer fails a TCP read with
+  `ECONNRESET`: the read returns 0 and `SO_ERROR` reads `EPIPE`, as on
+  Linux (#245).
+- A FIN that reaches a TCP socket after its connection was reset is
+  dropped, as on Linux, instead of turning the reset's error into a clean
+  end of the stream: a FIN in flight when `net::reset` hits, or held by a
+  partition past a keep-alive timeout, no longer reads as `Ok(0)` (#272).
+- A TCP socket whose connection was reset, or that keep-alive gave up on,
+  sends nothing when it is closed or its process is killed, as on Linux,
+  instead of a FIN that its peer read as a clean end of the stream (#271).
+- An RST after a TCP socket's own shutdown for writing is reported by the
+  next write (`ECONNRESET`), not the next read, as on Linux (#249).
+- TCP keep-alive goes on probing after the peer's FIN, as on Linux, and
+  gives up on a peer gone silent with `ETIMEDOUT` (#250).
+- An RST that answers data sent to a closed TCP socket travels the link
+  from that socket's machine, behind the data and FIN it sent before it
+  closed: the peer reads the reply and the end, then the reset, as on
+  Linux (#268).
+- A SYN-ACK that reaches a client which gave up its connect, and the RST
+  that answers it, cross the link between the two machines, with its
+  latency, clogs and partitions: the server's connection is reset after the
+  round trip (#269).
+- A Unix socket is found through its file, as on Linux: connecting or
+  sending through a renamed, hard-linked or symlinked socket file reaches
+  the socket, and a file that is not a live socket's is refused (#248).
+- A read with `MSG_OOB` fails with `ENOTCONN` on a TCP listener and with
+  `EOPNOTSUPP` on a Unix datagram socket, as on Linux, instead of `EINVAL`
+  and of ignoring the flag (#240).
+- A negative `SO_SNDBUF` or `SO_RCVBUF` request, such as -1, keeps the
+  maximum buffer size, as on Linux, instead of the minimum (#258).
+- A real fd made inside a simulation and closed with a raw system call no
+  longer makes I/O on another file that reuses its number an escape, in
+  that run or a later one (#243).
+- A failed seed's replay line, in a build with `--cfg compio_sim`, is
+  followed by a reminder to keep the same `RUSTFLAGS`: the command alone
+  rebuilt without the cfg and ran no simulated test (#254).
+- The docs of `Disk::restart` say that rules not triggered yet and random
+  disk faults last across a restart or a boot, that `stop_failing` removes
+  the rules, and that a machine wipe replaces them with the disk.
 
 ## 0.4.13 (2026-12-24)
 

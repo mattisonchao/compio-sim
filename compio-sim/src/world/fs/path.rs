@@ -189,8 +189,10 @@ impl Fs {
         absolute(base, cpath(path))
     }
 
-    pub(crate) fn exists(&self, path: &Path) -> bool {
-        self.resolve(&joined(Path::new("/"), path), true)
-            .is_ok_and(|p| self.lookup(&p).is_some())
+    /// The inode at `path`, symlinks followed, and whether it is a socket's.
+    pub(crate) fn node(&self, path: &Path) -> Option<(u64, bool)> {
+        let path = self.resolve(&joined(Path::new("/"), path), true).ok()?;
+        let ino = self.lookup(&path)?;
+        Some((ino, self.inodes[&ino].kind == Kind::Socket))
     }
 }

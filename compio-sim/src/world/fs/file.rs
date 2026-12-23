@@ -13,7 +13,8 @@ use super::{ChangeOp, Dirty, Fs, KEPT_FLAGS, Kind, MAX_OFFSET, OpenFile, UMASK, 
 use crate::world::errno;
 
 impl Fs {
-    pub(crate) fn make_socket_node(&mut self, path: &Path, now: Duration) -> io::Result<()> {
+    /// Makes the file of a Unix socket bound to `path`, and returns its inode.
+    pub(crate) fn make_socket_node(&mut self, path: &Path, now: Duration) -> io::Result<u64> {
         let path = self.resolve(&joined(Path::new("/"), path), false)?;
         if self.lookup(&path).is_some() {
             return Err(errno(libc::EADDRINUSE));
@@ -22,7 +23,7 @@ impl Fs {
         self.check_writable(&parent(&path))?;
         let ino = self.new_inode(Kind::Socket, 0o755 & !UMASK, now);
         self.change(ChangeOp::Add { path, ino });
-        Ok(())
+        Ok(ino)
     }
 
     pub(crate) fn open(

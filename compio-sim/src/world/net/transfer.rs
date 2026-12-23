@@ -14,7 +14,7 @@ use super::bind::{autobind, source_ip};
 use super::connect::this_host;
 use super::packet::transmit;
 use super::socket::recv_control;
-use super::unix::{leave_peer, unix_dgram_peer};
+use super::unix::unix_receiver;
 use super::waiters;
 use super::{Addr, Kind, Packet, Socket, SocketState};
 use crate::Stream as RandomStream;
@@ -119,7 +119,7 @@ fn send_now(
                 autobind(st, h, None)?;
             }
             let socket = st.socket(h)?;
-            let dest = match addr {
+            let mut dest = match addr {
                 Some(a) => {
                     check_length(unix, a)?;
                     socket.check_family(a)?;
@@ -161,33 +161,11 @@ fn send_now(
             // A Unix destination must be a socket that is there, as Linux finds
             // it before it sends, and one connected to another socket takes
             // nothing from this one (`EPERM`).
-            if unix {
-                let connected = match (&st.socket(h)?.state, addr) {
-                    (SocketState::Dgram(d), None) => d.unix_peer,
-                    _ => None,
-                };
-                let receiver = match unix_dgram_peer(st, h, &dest, connected) {
-                    Ok(receiver) => receiver,
-                    Err(e) => {
-                        // The peer it is connected to is gone: as Linux, the
-                        // socket is no longer connected.
-                        if addr.is_none() && e.raw_os_error() == Some(libc::ECONNREFUSED) {
-                            let socket = st.socket_mut(h)?;
-                            socket.peer = None;
-                            if let SocketState::Dgram(d) = &mut socket.state
-                                && let Some(old) = d.unix_peer.take()
-                            {
-                                leave_peer(st, h, old);
-                            }
-                        }
-                        return Err(e);
-                    }
-                };
-                // A receiver shut down for reading takes nothing.
-                if matches!(&st.socket(receiver)?.state, SocketState::Dgram(d) if d.read_shut) {
-                    return Err(errno(libc::EPIPE));
-                }
-            }
+            let target = if unix {
+                Some(unix_receiver(st, h, &mut dest, addr.is_some())?)
+            } else {
+                None
+            };
             let socket = st.socket(h)?;
             let tos = socket.send_tos(control);
             let to_host = st.net.route(socket.host, &dest);
@@ -222,6 +200,7 @@ fn send_now(
                     to_host,
                     data,
                     tos,
+                    target,
                 },
             );
             Ok(len)

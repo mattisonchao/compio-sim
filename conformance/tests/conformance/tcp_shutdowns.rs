@@ -208,4 +208,43 @@ conformance! {
             assert!(c.take_error().unwrap().is_none());
         }
     }
+
+    /// Pins: a connection reset while it waits in the accept queue is still accepted: what the client sent before its abortive close (SO_LINGER zero) reads first, then the read fails with ECONNRESET, getpeername with ENOTCONN, and a write with EPIPE. With nothing sent, the first read fails. A graceful close instead leaves the data, then the end, and the peer.
+    async fn a_connection_reset_in_the_accept_queue_is_accepted_reset() {
+        let l = listener();
+        let name = l.local_addr().unwrap();
+        l.set_nonblocking(true).unwrap();
+        for (sent, abort) in [(true, true), (false, true), (true, false)] {
+            let c = tcp();
+            c.connect(&name).unwrap();
+            if sent {
+                assert_eq!(c.send(b"abc").unwrap(), 3);
+            }
+            settle().await;
+            if abort {
+                c.set_linger(Some(Duration::ZERO)).unwrap();
+            }
+            drop(c);
+            settle().await;
+            let (s, _) = l.accept().unwrap();
+            s.set_nonblocking(true).unwrap();
+            let (mut got, mut buf) = (0, [MaybeUninit::uninit(); 8]);
+            let end = loop {
+                match s.recv(&mut buf) {
+                    Ok(0) => break None,
+                    Ok(n) => got += n,
+                    Err(e) => break e.raw_os_error(),
+                }
+            };
+            assert_eq!(got, if sent { 3 } else { 0 }, "sent {sent}, abort {abort}");
+            if abort {
+                assert_eq!(end, Some(libc::ECONNRESET));
+                assert_eq!(errno(s.peer_addr()), Some(libc::ENOTCONN));
+                assert_eq!(errno(s.send(b"x")), Some(libc::EPIPE));
+            } else {
+                assert_eq!(end, None);
+                assert!(s.peer_addr().is_ok());
+            }
+        }
+    }
 }

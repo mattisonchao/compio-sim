@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use compio::driver::sim::SimHandle;
 
-use super::{Addr, HOST_V4, HOST_V6, Kind, Net};
+use super::{Addr, HOST_V4, HOST_V6, Kind, Net, TimeWait};
 use crate::world::{Host, errno};
 
 impl Net {
@@ -135,7 +135,22 @@ impl Net {
 
     /// Drops the TIME_WAIT entries that ended by `now`.
     pub(super) fn expire_time_wait(&mut self, now: Duration) {
+        if now < self.time_wait_earliest {
+            return;
+        }
         self.time_wait.retain(|t| t.until > now);
+        self.time_wait_earliest = self
+            .time_wait
+            .iter()
+            .map(|t| t.until)
+            .min()
+            .unwrap_or(Duration::MAX);
+    }
+
+    /// Holds an address in TIME_WAIT (or FIN_WAIT) until `entry.until`.
+    pub(super) fn push_time_wait(&mut self, entry: TimeWait) {
+        self.time_wait_earliest = self.time_wait_earliest.min(entry.until);
+        self.time_wait.push(entry);
     }
 
     /// The host of `conn`, a socket closed first whose connection still

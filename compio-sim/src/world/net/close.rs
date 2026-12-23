@@ -174,7 +174,7 @@ pub(super) fn hold_in_time_wait(st: &mut State, h: SimHandle) {
             until: st.now + duration,
         };
         st.net.expire_time_wait(st.now);
-        st.net.time_wait.push(entry);
+        st.net.push_time_wait(entry);
     }
 }
 
@@ -329,7 +329,7 @@ fn enter_time_wait(st: &mut State, h: SimHandle, socket: &Socket) {
         return;
     }
     st.net.expire_time_wait(st.now);
-    st.net.time_wait.push(TimeWait {
+    st.net.push_time_wait(TimeWait {
         host: socket.host,
         addr: *addr,
         dual: st.net.dual_stack.contains(&h),
@@ -361,6 +361,7 @@ pub(super) fn peer_fin_after_close(st: &mut State, conn: SimHandle) {
     {
         t.fin_received = true;
         t.until = now + duration;
+        st.net.time_wait_earliest = st.net.time_wait_earliest.min(t.until);
     }
 }
 

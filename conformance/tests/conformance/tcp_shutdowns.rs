@@ -247,4 +247,37 @@ conformance! {
             }
         }
     }
+
+    /// Pins: the peer of an abortive close (SO_LINGER zero), or of a close with its data unread, reads what was sent before it, then ECONNRESET, then the end, however late it reads: the closed side sends nothing after its RST.
+    async fn a_reset_peer_reads_its_reset_after_the_data() {
+        for abort in [true, false] {
+            let l = listener();
+            let a = tcp();
+            a.connect(&l.local_addr().unwrap()).unwrap();
+            let (mut b, _) = l.accept().unwrap();
+            a.send(b"before").unwrap();
+            if abort {
+                a.set_linger(Some(Duration::ZERO)).unwrap();
+            } else {
+                b.send(b"unread").unwrap();
+            }
+            settle().await;
+            drop(a);
+            // Read late.
+            settle().await;
+            settle().await;
+            let mut got = 0;
+            let mut buf = [0u8; 64];
+            let err = loop {
+                match b.read(&mut buf) {
+                    Ok(0) => panic!("the end before the reset (abort {abort})"),
+                    Ok(n) => got += n,
+                    Err(e) => break e.raw_os_error(),
+                }
+            };
+            assert_eq!(got, 6, "abort {abort}");
+            assert_eq!(err, Some(libc::ECONNRESET), "abort {abort}");
+            assert_eq!(b.read(&mut buf).unwrap(), 0, "abort {abort}");
+        }
+    }
 }

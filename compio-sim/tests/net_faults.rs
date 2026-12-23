@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use compio::BufResult;
-use compio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use compio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use compio::net::{TcpListener, TcpStream, UdpSocket};
 use compio::time::{sleep, timeout};
 use compio_sim::machine::Machine;
@@ -480,4 +480,66 @@ fn a_syn_ack_to_a_client_that_gave_up_is_reset_over_the_link() {
             );
         })
         .unwrap();
+}
+
+/// A connection reset at both ends, then closed by one before the other
+/// read: the closed socket was already closed on Linux and sends nothing,
+/// so the other still reads its reset. With `kill`, its process dies
+/// instead, which closes its sockets.
+fn reset_then_close(kill: bool) {
+    sim(0)
+        .block_on(async move {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            let read = Rc::new(Cell::new(None));
+            let r = read.clone();
+            process::spawn_on(m, "server", move || {
+                let r = r.clone();
+                async move {
+                    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                    let (mut conn, _) = listener.accept().await.unwrap();
+                    // Wait past the reset and the client's close.
+                    sleep(Duration::from_millis(200)).await;
+                    let BufResult(res, _) = conn.read(Vec::with_capacity(8)).await;
+                    r.set(Some(res.map_err(|e| e.kind())));
+                }
+            });
+            sleep(Duration::from_millis(1)).await;
+            let client_machine = machine::add("client", dc);
+            let done = Rc::new(Cell::new(false));
+            let d = done.clone();
+            let client = process::spawn_on(client_machine, "client", move || {
+                let d = d.clone();
+                async move {
+                    let conn = TcpStream::connect("server:80").await.unwrap();
+                    sleep(Duration::from_millis(50)).await;
+                    // Reset by now; close it before the server reads.
+                    drop(conn);
+                    d.set(true);
+                    std::future::pending::<()>().await;
+                }
+            });
+            sleep(Duration::from_millis(20)).await;
+            net::reset(m, client_machine);
+            if kill {
+                process::kill(client);
+            }
+            sleep(Duration::from_millis(500)).await;
+            assert_eq!(
+                read.get(),
+                Some(Err(io::ErrorKind::ConnectionReset)),
+                "the server reads its reset, not a FIN"
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_reset_socket_sends_no_fin_when_it_closes() {
+    reset_then_close(false);
+}
+
+#[test]
+fn a_reset_socket_sends_no_fin_when_its_process_dies() {
+    reset_then_close(true);
 }

@@ -243,3 +243,46 @@ fn keepalive_gives_up_on_a_peer_silent_after_its_fin() {
             .unwrap();
     }
 }
+
+/// A connection keep-alive gave up on, during a partition, then closed: on
+/// Linux it is closed already and sends nothing, so once the partition
+/// heals the peer does not read the end of the stream.
+#[test]
+fn a_connection_keepalive_gave_up_on_sends_no_fin_when_closed() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("peer", dc);
+            let got = std::rc::Rc::new(std::cell::Cell::new(None));
+            let r = got.clone();
+            process::spawn_on(m, "peer", move || {
+                let r = r.clone();
+                async move {
+                    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                    let (mut conn, _) = listener.accept().await.unwrap();
+                    let res = timeout(Duration::from_secs(120), read(&mut conn)).await;
+                    r.set(Some(res.map(|r| r.map_err(|e| e.kind()))));
+                }
+            });
+            compio::time::sleep(Duration::from_millis(1)).await;
+            let conn = TcpStream::connect("peer:80").await.unwrap();
+            let keepalive = TcpKeepalive::new()
+                .with_time(IDLE)
+                .with_interval(INTERVAL)
+                .with_retries(RETRIES);
+            SockRef::from(&conn).set_tcp_keepalive(&keepalive).unwrap();
+            net::partition(Group::outside(), m);
+            // Past the idle time and every probe: keep-alive gives up.
+            compio::time::sleep(IDLE + INTERVAL * (RETRIES + 2)).await;
+            drop(conn);
+            compio::time::sleep(Duration::from_millis(10)).await;
+            net::heal_all();
+            compio::time::sleep(Duration::from_secs(5)).await;
+            assert_ne!(
+                got.get(),
+                Some(Ok(Ok(0))),
+                "the peer read a FIN from a dead connection"
+            );
+        })
+        .unwrap();
+}

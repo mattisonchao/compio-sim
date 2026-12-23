@@ -30,7 +30,7 @@ mod advise;
 mod lock;
 mod sockopt;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -39,12 +39,15 @@ use libc::{c_int, c_void, iovec, off_t, off64_t, size_t, sockaddr, socklen_t, ss
 use crate::interpose::escape::{Verdict, check, deny};
 use crate::interpose::{real, set_errno};
 
-// The real fds made inside a simulation and not yet closed. fd numbers are
-// process-wide, so this is too.
-static RECORDED: Mutex<BTreeSet<c_int>> = Mutex::new(BTreeSet::new());
+// The real fds made inside a simulation and not yet closed, with the file
+// each named then (device, inode). fd numbers are process-wide, so this is
+// too. An fd closed without libc (a raw system call) stays here until a
+// check finds its number names another file; reused for the same file, it
+// still counts as made inside.
+static RECORDED: Mutex<BTreeMap<c_int, Identity>> = Mutex::new(BTreeMap::new());
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
-fn recorded() -> std::sync::MutexGuard<'static, BTreeSet<c_int>> {
+fn recorded() -> std::sync::MutexGuard<'static, BTreeMap<c_int, Identity>> {
     RECORDED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -53,11 +56,13 @@ fn recorded() -> std::sync::MutexGuard<'static, BTreeSet<c_int>> {
 /// Records `fd`, just made by a call with `verdict`, if it was made inside a
 /// simulation.
 pub(super) fn created(verdict: Verdict, fd: c_int) {
-    if verdict == Verdict::Let && fd >= 0 {
+    if verdict == Verdict::Let
+        && fd >= 0
+        && let Some(identity) = identity(fd)
+    {
         let mut fds = recorded();
-        if fds.insert(fd) {
-            COUNT.store(fds.len(), Ordering::Release);
-        }
+        fds.insert(fd, identity);
+        COUNT.store(fds.len(), Ordering::Release);
     }
 }
 
@@ -66,17 +71,46 @@ pub(super) fn forget(fd: c_int) {
         return;
     }
     let mut fds = recorded();
-    if fds.remove(&fd) {
+    if fds.remove(&fd).is_some() {
         COUNT.store(fds.len(), Ordering::Release);
     }
 }
 
 /// Whether I/O `call` on `fd` may go to libc.
 pub(super) fn io_allowed(call: &'static str, fd: c_int) -> bool {
-    if COUNT.load(Ordering::Acquire) == 0 || fd <= 2 || !recorded().contains(&fd) {
+    if COUNT.load(Ordering::Acquire) == 0 || fd <= 2 {
         return true;
     }
+    {
+        let mut fds = recorded();
+        let Some(made) = fds.get(&fd).copied() else {
+            return true;
+        };
+        // Closed without libc since, and the number now names another file
+        // (or none): not the fd the simulation made.
+        if identity(fd) != Some(made) {
+            fds.remove(&fd);
+            COUNT.store(fds.len(), Ordering::Release);
+            return true;
+        }
+    }
     check(call, || format!("fd {fd}")) != Verdict::Deny
+}
+
+/// The file an fd names: its device and inode.
+type Identity = (libc::dev_t, libc::ino_t);
+
+/// The file `fd` names now, or `None` if it is not open.
+fn identity(fd: c_int) -> Option<Identity> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `fstat` writes the whole `stat` when it succeeds.
+    let stat = unsafe {
+        if libc::fstat(fd, stat.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stat.assume_init()
+    };
+    Some((stat.st_dev, stat.st_ino))
 }
 
 /// `close(2)`.

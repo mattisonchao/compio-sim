@@ -100,6 +100,36 @@ fn a_closed_fd_is_forgotten() {
 }
 
 #[test]
+fn an_fd_closed_by_a_raw_system_call_is_forgotten_once_reused() {
+    let dir = scratch("raw-close");
+    let inside = dir.join("file");
+    // Made inside one run, and left open.
+    let stale = sim(Escapes::fail().allow("open"))
+        .block_on(async move { std::os::fd::IntoRawFd::into_raw_fd(File::open(&inside).unwrap()) })
+        .unwrap();
+    // Closed without libc, its number reused for another file opened outside.
+    // A raw `dup3` does both at once, so no other thread of this binary takes
+    // the number in between.
+    fs::write(dir.join("other"), b"other").unwrap();
+    let other = File::open(dir.join("other")).unwrap();
+    // SAFETY: `stale` is this test's, and `other` stays open across the call.
+    let fd = unsafe { libc::syscall(libc::SYS_dup3, other.as_raw_fd(), stale, libc::O_CLOEXEC) };
+    assert_eq!(fd, libc::c_long::from(stale));
+    drop(other);
+    // SAFETY: `stale` now names `other`'s file, and nothing else owns it.
+    let mut file = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(stale) };
+    // A later run reads it: not an fd that run, or any run, made.
+    let contents = sim(Escapes::fail())
+        .block_on(async move {
+            let mut buf = Vec::new();
+            file.read_to_end(&mut buf).unwrap();
+            buf
+        })
+        .unwrap();
+    assert_eq!(contents, b"other");
+}
+
+#[test]
 fn stdout_and_stderr_are_not_escapes() {
     sim(Escapes::fail())
         .block_on(async {

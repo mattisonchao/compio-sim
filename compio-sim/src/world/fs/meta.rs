@@ -19,7 +19,9 @@ impl Fs {
         let inode = &self.inodes[&ino];
         let size = match inode.kind {
             Kind::File => inode.data.len() as u64,
-            Kind::Dir => 4096,
+            // As ext4: a directory takes a block, and none once it is removed.
+            Kind::Dir if self.entries.values().any(|i| *i == ino) => 4096,
+            Kind::Dir => 0,
             Kind::Symlink => inode.target.as_os_str().len() as u64,
             Kind::Socket => 0,
         };

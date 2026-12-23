@@ -115,4 +115,17 @@ conformance! {
         assert_eq!(times(&d.join("f")).await.2, 2);
         assert_eq!(times(&d).await.2, 3);
     }
+
+    /// Pins: a directory held open after it is removed reports no links and a size of 0, while a directory with a name reports a block (4096 bytes, as ext4).
+    async fn a_removed_directory_held_open_is_empty() {
+        let dir = Scratch::new();
+        let d = dir.join("d");
+        compio::fs::create_dir(&d).await.unwrap();
+        let handle = compio::fs::File::open(&d).await.unwrap();
+        let named = handle.metadata().await.unwrap();
+        assert_eq!((named.nlink(), named.len()), (2, 4096));
+        compio::fs::remove_dir(&d).await.unwrap();
+        let removed = handle.metadata().await.unwrap();
+        assert_eq!((removed.nlink(), removed.len()), (0, 0));
+    }
 }

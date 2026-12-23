@@ -2,17 +2,14 @@
 //! by socket, by address and by when they end.
 
 use std::cmp::Reverse;
-use std::collections::hash_map::Entry;
-use std::collections::{BinaryHeap, HashMap};
-use std::hash::BuildHasherDefault;
+use std::collections::BinaryHeap;
 use std::time::Duration;
 
 use compio::driver::sim::SimHandle;
 
 use super::TimeWait;
-use crate::world::{Host, IdHasher};
-
-type IdMap<K, V> = HashMap<K, V, BuildHasherDefault<IdHasher>>;
+use super::port_index::{IdMap, PortIndex};
+use crate::world::Host;
 
 /// The TIME_WAIT (and FIN_WAIT) entries, at most one per closed socket.
 ///
@@ -23,27 +20,12 @@ type IdMap<K, V> = HashMap<K, V, BuildHasherDefault<IdHasher>>;
 #[derive(Default)]
 pub(super) struct TimeWaits {
     by_conn: IdMap<SimHandle, TimeWait>,
-    by_port: IdMap<(Host, u16), Holders>,
+    by_port: PortIndex,
     // When each entry ends, earliest first: no later than each entry's end.
     // A FIN that moves an end later leaves its item, which re-queues the
     // entry when it comes up; one that moves it earlier pushes a new item.
     // A removed entry leaves its item behind, skipped when it comes up.
     by_until: BinaryHeap<Reverse<(Duration, SimHandle)>>,
-}
-
-/// The entries on one (host, port): mostly one.
-enum Holders {
-    One(SimHandle),
-    Many(Vec<SimHandle>),
-}
-
-impl Holders {
-    fn as_slice(&self) -> &[SimHandle] {
-        match self {
-            Self::One(conn) => std::slice::from_ref(conn),
-            Self::Many(conns) => conns,
-        }
-    }
 }
 
 impl TimeWaits {
@@ -59,26 +41,13 @@ impl TimeWaits {
         port: u16,
         mut f: impl FnMut(&TimeWait) -> bool,
     ) -> bool {
-        self.by_port
-            .get(&(host, port))
-            .is_some_and(|holders| holders.as_slice().iter().any(|c| f(&self.by_conn[c])))
+        self.by_port.any(host, port, |c| f(&self.by_conn[&c]))
     }
 
     /// Holds `entry`'s address until `entry.until`.
     pub(super) fn push(&mut self, entry: TimeWait) {
         let conn = entry.conn;
-        match self.by_port.entry((entry.host, entry.addr.port())) {
-            Entry::Vacant(v) => {
-                v.insert(Holders::One(conn));
-            }
-            Entry::Occupied(mut o) => {
-                let holders = o.get_mut();
-                match holders {
-                    Holders::One(first) => *holders = Holders::Many(vec![*first, conn]),
-                    Holders::Many(conns) => conns.push(conn),
-                }
-            }
-        }
+        self.by_port.insert(entry.host, entry.addr.port(), conn);
         self.by_until.push(Reverse((entry.until, conn)));
         let old = self.by_conn.insert(conn, entry);
         debug_assert!(old.is_none(), "a closed socket enters TIME_WAIT once");
@@ -87,18 +56,7 @@ impl TimeWaits {
     /// Lets the entry of `conn` go.
     pub(super) fn remove(&mut self, conn: SimHandle) -> Option<TimeWait> {
         let entry = self.by_conn.remove(&conn)?;
-        if let Entry::Occupied(mut o) = self.by_port.entry((entry.host, entry.addr.port())) {
-            let empty = match o.get_mut() {
-                Holders::One(_) => true,
-                Holders::Many(conns) => {
-                    conns.retain(|c| *c != conn);
-                    conns.is_empty()
-                }
-            };
-            if empty {
-                o.remove();
-            }
-        }
+        self.by_port.remove(entry.host, entry.addr.port(), conn);
         Some(entry)
     }
 

@@ -44,6 +44,7 @@ mod log;
 mod multicast;
 mod options;
 mod packet;
+mod port_index;
 mod settings;
 mod socket;
 mod stream;

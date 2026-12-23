@@ -109,6 +109,10 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                             local.unwrap_or(Addr::Unix(None))
                         }
                     };
+                    let listed = match (&to, st.net.stream_ports.is_some()) {
+                        (Addr::Inet(dialed), true) => Some(dialed.port()),
+                        _ => None,
+                    };
                     let server = Socket {
                         host: to_host,
                         family: st.socket(l).map(|s| s.family).unwrap_or(libc::AF_INET),
@@ -116,6 +120,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         protocol: st.socket(l).map(|s| s.protocol).unwrap_or(0),
                         local: Some(local),
                         stale_name: None,
+                        port_listed: listed,
                         routed: false,
                         addr_locked: false,
                         idle_shut: (false, false),
@@ -133,6 +138,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         }),
                     };
                     let conn = st.new_handle(Object::Socket(server));
+                    if let (Some(port), Some(index)) = (listed, &mut st.net.stream_ports) {
+                        index.insert(to_host, port, conn);
+                    }
                     st.inherit_owner(conn, l);
                     arm_keepalive(st, conn);
                     if let Ok(Socket {

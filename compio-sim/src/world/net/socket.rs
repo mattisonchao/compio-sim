@@ -47,6 +47,7 @@ impl Socket {
             protocol,
             local: None,
             stale_name: None,
+            port_listed: None,
             routed: false,
             addr_locked: false,
             idle_shut: (false, false),

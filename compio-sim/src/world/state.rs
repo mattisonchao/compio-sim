@@ -293,7 +293,11 @@ impl State {
     /// Forget an object without closing it.
     pub(crate) fn remove_object(&mut self, h: SimHandle) -> Option<Object> {
         self.owners.remove(&h);
-        self.objects.remove(&h)
+        let object = self.objects.remove(&h);
+        if let Some(Object::Socket(socket)) = &object {
+            self.net.unlist_stream(h, socket);
+        }
+        object
     }
 
     pub(super) fn new_handle(&mut self, object: Object) -> SimHandle {

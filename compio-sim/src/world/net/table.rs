@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use compio::driver::sim::SimHandle;
 
-use super::{Addr, HOST_V4, HOST_V6, Kind, Net, TimeWait};
+use super::{Addr, HOST_V4, HOST_V6, Kind, Net, Socket, TimeWait};
 use crate::world::{Host, errno};
 
 impl Net {
@@ -191,6 +191,13 @@ impl Net {
     /// `host` lost power: its connections in TIME_WAIT are gone.
     pub(crate) fn forget_time_wait(&mut self, host: Host) {
         self.time_wait.forget(host);
+    }
+
+    /// Socket `h` is gone: it no longer holds a port.
+    pub(crate) fn unlist_stream(&mut self, h: SimHandle, socket: &Socket) {
+        if let (Some(port), Some(index)) = (socket.port_listed, &mut self.stream_ports) {
+            index.remove(socket.host, port, h);
+        }
     }
 
     /// The socket of `kind` bound to receive at `addr`.

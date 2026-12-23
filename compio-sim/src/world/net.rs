@@ -38,6 +38,7 @@ mod crossing;
 mod failure;
 mod faults;
 mod flags;
+mod held;
 mod hold;
 mod latency;
 mod log;
@@ -175,6 +176,8 @@ pub(crate) struct Socket {
     // What `getsockname` still reports of a port a failed connect gave
     // back, as Linux keeps it: the socket is unbound.
     stale_name: Option<Addr>,
+    // The port `Net::stream_ports` lists this stream under, if any.
+    port_listed: Option<u16>,
     // Whether a route chose the local address on a connect, rather than the
     // program binding it: a later connect may choose another.
     routed: bool,
@@ -333,6 +336,12 @@ pub(crate) struct Net {
     // TCP connections closed by the side that closed first, which hold
     // their address until they leave TIME_WAIT.
     time_wait: time_wait::TimeWaits,
+    // The streams that took each (host, port), each under the port in its
+    // `port_listed`: the sockets a bind on a port may clash with. A socket
+    // that let its address go stays until it is removed, so this may hold
+    // more. Built by the first bind that finds many objects, and kept from
+    // then on; before that, a bind walks the objects.
+    stream_ports: Option<port_index::PortIndex>,
     // Sockets closed lately, the host they were on, and when the last
     // packet they sent arrives: a RST they answer with arrives no earlier.
     closed_in_flight: Vec<(SimHandle, Host, Duration)>,

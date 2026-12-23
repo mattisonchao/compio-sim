@@ -6,47 +6,12 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use compio::driver::sim::SimHandle;
 use socket2::SockAddr;
 
+use super::held::{held, list_stream, list_streams};
 use super::multicast::is_many;
 use super::table::overlaps;
 use super::unix::{autobind_unix, name_peers};
-use super::{Addr, Kind, Net, Socket, SocketState};
-use crate::world::{Host, Object, State, errno};
-
-/// Whether a connection holds the TCP address `addr` of `host` against
-/// socket `h`: an open connection (accepted, or connected), or one in
-/// TIME_WAIT. As in Linux, `SO_REUSEADDR` on both sockets lets `h` bind over
-/// it, and so does `SO_REUSEPORT` on both. Listeners and other bound
-/// sockets are [`Net::in_use`]'s.
-fn held(st: &State, h: SimHandle, host: Host, addr: SocketAddr, dual: bool) -> io::Result<bool> {
-    let socket = st.socket(h)?;
-    let (reuse_addr, reuse_port) = (socket.reuse_addr(), socket.reuse_port());
-    let shares = |holder_addr: bool, holder_port: bool| {
-        (reuse_addr && holder_addr) || (reuse_port && holder_port)
-    };
-    let open = st.objects.iter().any(|(other, object)| {
-        let Object::Socket(s) = object else {
-            return false;
-        };
-        let (Some(Addr::Inet(local)), SocketState::Stream(stream)) = (&s.local, &s.state) else {
-            return false;
-        };
-        // A reset or timed-out connection has let its port go.
-        *other != h
-            && s.host == host
-            && s.kind == Kind::Stream
-            && !stream.reset
-            && !stream.timed_out
-            && overlaps(addr, dual, *local, st.net.dual_stack.contains(other))
-            && !shares(s.reuse_addr(), s.reuse_port())
-    });
-    Ok(open
-        || st.net.time_wait_any(host, addr.port(), |t| {
-            t.host == host
-                && t.until > st.now
-                && overlaps(addr, dual, t.addr, t.dual)
-                && !shares(t.reuse_addr, t.reuse_port)
-        }))
-}
+use super::{Addr, Kind, Net, Socket};
+use crate::world::{Host, State, errno};
 
 /// The source address peers see for a socket of `host` bound to `local` (or
 /// not bound) sending to `dest`.
@@ -116,8 +81,11 @@ fn bind_to(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
             }
             let dual = a.ip().is_unspecified() && a.is_ipv6() && st.socket(h)?.dual_stack();
             st.net.expire_time_wait(st.now);
-            if kind == Kind::Stream && a.port() != 0 && held(st, h, host, a, dual)? {
-                return Err(errno(libc::EADDRINUSE));
+            if kind == Kind::Stream && a.port() != 0 {
+                list_streams(st);
+                if held(st, h, host, a, dual)? {
+                    return Err(errno(libc::EADDRINUSE));
+                }
             }
             if a.port() == 0 {
                 a.set_port(st.net.ephemeral_port(kind, host, a.ip(), dual)?);
@@ -140,6 +108,9 @@ fn bind_to(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
                             st.net.dual_stack.insert(h);
                         }
                         st.socket_mut(h)?.local = Some(Addr::Inet(a));
+                        if kind == Kind::Stream {
+                            list_stream(st, h, a.port());
+                        }
                         return Ok(());
                     }
                     // A wildcard and a specific address on one port, all
@@ -176,6 +147,9 @@ fn bind_to(st: &mut State, h: SimHandle, addr: &SockAddr) -> io::Result<()> {
             addr
         }
     };
+    if let (Kind::Stream, Addr::Inet(a)) = (kind, &addr) {
+        list_stream(st, h, a.port());
+    }
     st.net.bound.insert((kind, host, addr.clone()), h);
     let locked = matches!(&addr, Addr::Inet(a) if !a.ip().is_unspecified());
     let socket = st.socket_mut(h)?;
@@ -229,6 +203,9 @@ pub(super) fn autobind(st: &mut State, h: SimHandle, dest: Option<&Addr>) -> io:
         st.socket_mut(h)?.routed = true;
     } else {
         st.net.bound.insert((kind, host, addr.clone()), h);
+    }
+    if kind == Kind::Stream {
+        list_stream(st, h, port);
     }
     st.socket_mut(h)?.local = Some(addr);
     Ok(())

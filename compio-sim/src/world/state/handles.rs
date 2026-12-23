@@ -85,6 +85,11 @@ impl<V> HandleMap<V> {
         old
     }
 
+    /// How many entries there are.
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len() - self.removed
+    }
+
     /// The entries in handle order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&SimHandle, &V)> {
         self.slots

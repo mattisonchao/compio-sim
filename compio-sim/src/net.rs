@@ -174,13 +174,15 @@ pub fn heal(a: impl Into<Group>, b: impl Into<Group>) {
 }
 
 /// Removes every network fault: partitions heal, holds are released, clogs
-/// and extra latency end, datagrams are no longer duplicated or reordered, and lost only as
-/// [`Builder::udp_loss`](crate::Builder::udp_loss) set, and cancelled
-/// accepts take connections only as
+/// and extra latency end, datagrams are no longer duplicated or reordered,
+/// and lost only as [`Builder::udp_loss`](crate::Builder::udp_loss) set,
+/// and cancelled accepts take connections only as
 /// [`Builder::cancelled_accept_lands`](crate::Builder::cancelled_accept_lands)
-/// set, broken links are repaired, and TCP connections break only as
-/// [`Builder::tcp_failure`](crate::Builder::tcp_failure)
-/// set.
+/// set. Broken links are repaired, and TCP connections break only as
+/// [`Builder::tcp_failure`](crate::Builder::tcp_failure) set: the rates
+/// that [`set_tcp_failure`] and [`set_tcp_failure_between`] gave end too.
+/// Latency set with [`set_latency`] or [`set_latency_between`] stays: it
+/// is configuration, not a fault.
 ///
 /// # Panics
 ///

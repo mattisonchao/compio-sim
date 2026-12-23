@@ -280,4 +280,14 @@ conformance! {
             assert_eq!(b.read(&mut buf).unwrap(), 0, "abort {abort}");
         }
     }
+
+    /// Pins: a send on a TCP socket that is neither connected nor connecting fails with EPIPE (Linux's sk_stream_wait_connect), not ENOTCONN: a new socket, a listener, and a listener a shutdown for reading stopped.
+    async fn a_send_without_a_connection_fails_with_epipe() {
+        let fresh = tcp();
+        assert_eq!(errno(fresh.send(b"x")), Some(libc::EPIPE));
+        let l = listener();
+        assert_eq!(errno(l.send(b"x")), Some(libc::EPIPE));
+        l.shutdown(Shutdown::Read).unwrap();
+        assert_eq!(errno(l.send(b"x")), Some(libc::EPIPE));
+    }
 }

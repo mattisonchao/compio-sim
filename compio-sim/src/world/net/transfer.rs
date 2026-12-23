@@ -256,6 +256,9 @@ fn send_now(
             }
             Ok(len)
         }
+        // Linux's TCP finds a socket neither connected nor connecting
+        // broken (`sk_stream_wait_connect`); a Unix one isn't connected.
+        SocketState::Idle | SocketState::Listening { .. } if !unix => Err(errno(libc::EPIPE)),
         _ => Err(errno(libc::ENOTCONN)),
     }
 }

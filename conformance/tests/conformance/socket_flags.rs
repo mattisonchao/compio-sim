@@ -125,4 +125,21 @@ conformance! {
         assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
         assert_eq!(socket.recv_with_flags(&mut buf, libc::MSG_WAITALL).unwrap(), 4);
     }
+
+    /// Pins: with no urgent data, a read with MSG_OOB fails with ENOTCONN on a TCP listener, EINVAL on a TCP socket not connected, and EOPNOTSUPP on a Unix datagram socket.
+    async fn oob_reads_fail_by_socket_kind() {
+        let listener = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        listener.bind(&any_local().into()).unwrap();
+        listener.listen(4).unwrap();
+        let fresh = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        let dir = compio_sim_conformance::Scratch::new();
+        let unix = Socket::new(Domain::UNIX, Type::DGRAM, None).unwrap();
+        unix.bind(&socket2::SockAddr::unix(dir.join("u")).unwrap()).unwrap();
+        let mut buf = [MaybeUninit::<u8>::uninit(); 4];
+        let flags = libc::MSG_OOB | libc::MSG_DONTWAIT;
+        for (socket, errno) in [(&listener, libc::ENOTCONN), (&fresh, libc::EINVAL), (&unix, libc::EOPNOTSUPP)] {
+            let err = socket.recv_with_flags(&mut buf, flags).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(errno));
+        }
+    }
 }

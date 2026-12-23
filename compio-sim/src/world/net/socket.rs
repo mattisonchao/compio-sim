@@ -64,6 +64,19 @@ impl Socket {
         self.kind == Kind::Dgram
     }
 
+    /// The error of a read with `MSG_OOB`, as Linux gives it with no urgent
+    /// data, which the simulated network never sends: `ENOTCONN` on a TCP
+    /// listener, `EINVAL` on any other stream, `EOPNOTSUPP` on a Unix
+    /// datagram socket. A UDP socket ignores the flag.
+    pub(crate) fn oob_read_error(&self) -> Option<i32> {
+        match (self.kind, &self.state) {
+            (Kind::Dgram, _) if self.is_unix() => Some(libc::EOPNOTSUPP),
+            (Kind::Dgram, _) => None,
+            (_, SocketState::Listening { .. }) if !self.is_unix() => Some(libc::ENOTCONN),
+            _ => Some(libc::EINVAL),
+        }
+    }
+
     fn unspecified(&self) -> Addr {
         match self.family {
             libc::AF_INET6 => Addr::Inet(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))),

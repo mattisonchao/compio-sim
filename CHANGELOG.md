@@ -88,6 +88,10 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Changed
 
+- Before a run reports a deadlock, every simulated socket's fd is checked
+  once, with `--cfg compio_sim`: a socket closed by a raw system call,
+  which no libc hook sees, closes then, and its peer sees the close
+  instead of the run failing with `Error::Deadlock`.
 - compio-dst 0.19.2-dst.6. With `--cfg compio_sim`, a `spawn_blocking`
   closure no longer runs inline while the runtime's driver is borrowed:
   the driver queues it, and the runtime runs the queue on the simulation

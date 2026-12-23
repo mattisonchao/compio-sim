@@ -331,6 +331,13 @@ impl Sim {
                             // the world yet. Poll once more without a
                             // timeout: a driver asks the world to wait only
                             // when it has nothing to do.
+                            //
+                            // A close that no libc hook saw (a raw system
+                            // call) has not reached the world either. A
+                            // report that names no fd makes each driver look
+                            // at every placeholder on this poll; with all
+                            // closes reported, it finds nothing new.
+                            compio::driver::sim::report_close();
                             for (process, rt) in runtimes.iter() {
                                 self.shared.as_active(*process, || rt.poll_with(None));
                             }

@@ -132,7 +132,7 @@ impl SimWorld for World {
     ) -> Poll<io::Result<SimHandle>> {
         self.with_state(|st| {
             let base = st.dir_path(dir)?;
-            let desc = OpDesc::new(DiskOp::Open, Fs::op_path(&base, path));
+            let desc = || OpDesc::new(DiskOp::Open, Fs::op_path(&base, path));
             st.disk_op(cx, desc, |st| {
                 let now = st.now;
                 let file = st.fs().open(&base, path, flags, mode, now)?;
@@ -161,7 +161,7 @@ impl SimWorld for World {
         self.with_state(|st| {
             let file = st.file(h)?.clone();
             let len = bufs.iter().map(|b| b.len()).sum();
-            let desc = OpDesc::new(DiskOp::Read, file.path().to_path_buf()).range(offset, len);
+            let desc = || OpDesc::new(DiskOp::Read, file.path().to_path_buf()).range(offset, len);
             st.disk_op(cx, desc, |st| {
                 let p = st.disk_mut().faults.read_error;
                 if st.chance(Stream::Disk, p) {
@@ -216,7 +216,7 @@ impl SimWorld for World {
                 data.extend_from_slice(buf);
             }
             let desc =
-                OpDesc::new(DiskOp::Write, file.path().to_path_buf()).range(offset, data.len());
+                || OpDesc::new(DiskOp::Write, file.path().to_path_buf()).range(offset, data.len());
             let id = cx.id();
             let res = st.disk_op(cx, desc, |st| {
                 Poll::Ready(st.write_file(&file, offset, &data))
@@ -246,7 +246,7 @@ impl SimWorld for World {
             } else {
                 DiskOp::Sync
             };
-            let desc = OpDesc::new(kind, file.path().to_path_buf());
+            let desc = || OpDesc::new(kind, file.path().to_path_buf());
             st.disk_op(cx, desc, |st| {
                 let p = st.disk_mut().faults.fsync_failure;
                 if kind != DiskOp::DirSync && st.chance(Stream::Disk, p) {
@@ -262,7 +262,7 @@ impl SimWorld for World {
     fn stat(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<Stat>> {
         self.with_state(|st| {
             let file = st.file(h)?.clone();
-            let desc = OpDesc::new(DiskOp::Stat, file.path().to_path_buf());
+            let desc = || OpDesc::new(DiskOp::Stat, file.path().to_path_buf());
             st.disk_op(cx, desc, |st| Poll::Ready(Ok(st.fs().stat_ino(file.ino()))))
         })
     }
@@ -276,7 +276,7 @@ impl SimWorld for World {
     ) -> Poll<io::Result<Stat>> {
         self.with_state(|st| {
             let base = st.dir_path(dir)?;
-            let desc = OpDesc::new(DiskOp::Stat, Fs::op_path(&base, path));
+            let desc = || OpDesc::new(DiskOp::Stat, Fs::op_path(&base, path));
             st.disk_op(cx, desc, |st| {
                 Poll::Ready(st.fs().path_stat(&base, path, follow_symlink))
             })
@@ -286,7 +286,7 @@ impl SimWorld for World {
     fn truncate(&self, cx: &mut OpCx<'_>, h: SimHandle, size: u64) -> Poll<io::Result<()>> {
         self.with_state(|st| {
             let file = st.file(h)?.clone();
-            let desc = OpDesc::new(DiskOp::Truncate, file.path().to_path_buf()).range(size, 0);
+            let desc = || OpDesc::new(DiskOp::Truncate, file.path().to_path_buf()).range(size, 0);
             st.disk_op(cx, desc, |st| {
                 let now = st.now;
                 Poll::Ready(st.fs().truncate(&file, size, now))
@@ -303,7 +303,7 @@ impl SimWorld for World {
     ) -> Poll<io::Result<()>> {
         self.with_state(|st| {
             let base = st.dir_path(dir)?;
-            let desc = OpDesc::new(DiskOp::Mkdir, Fs::op_path(&base, path));
+            let desc = || OpDesc::new(DiskOp::Mkdir, Fs::op_path(&base, path));
             st.disk_op(cx, desc, |st| {
                 let now = st.now;
                 Poll::Ready(st.fs().mkdir(&base, path, mode, now))
@@ -322,8 +322,10 @@ impl SimWorld for World {
         self.with_state(|st| {
             let old_base = st.dir_path(old_dir)?;
             let new_base = st.dir_path(new_dir)?;
-            let desc = OpDesc::new(DiskOp::Rename, Fs::op_path(&old_base, old_path))
-                .and(Fs::op_path(&new_base, new_path));
+            let desc = || {
+                OpDesc::new(DiskOp::Rename, Fs::op_path(&old_base, old_path))
+                    .and(Fs::op_path(&new_base, new_path))
+            };
             st.disk_op(cx, desc, |st| {
                 Poll::Ready(st.fs().rename(&old_base, old_path, &new_base, new_path))
             })
@@ -339,7 +341,7 @@ impl SimWorld for World {
     ) -> Poll<io::Result<()>> {
         self.with_state(|st| {
             let base = st.dir_path(dir)?;
-            let desc = OpDesc::new(DiskOp::Unlink, Fs::op_path(&base, path));
+            let desc = || OpDesc::new(DiskOp::Unlink, Fs::op_path(&base, path));
             st.disk_op(cx, desc, |st| {
                 Poll::Ready(st.fs().unlink(&base, path, is_dir))
             })
@@ -357,8 +359,10 @@ impl SimWorld for World {
         self.with_state(|st| {
             let src_base = st.dir_path(src_dir)?;
             let dst_base = st.dir_path(dst_dir)?;
-            let desc = OpDesc::new(DiskOp::Link, Fs::op_path(&src_base, src))
-                .and(Fs::op_path(&dst_base, dst));
+            let desc = || {
+                OpDesc::new(DiskOp::Link, Fs::op_path(&src_base, src))
+                    .and(Fs::op_path(&dst_base, dst))
+            };
             st.disk_op(cx, desc, |st| {
                 Poll::Ready(st.fs().hard_link(&src_base, src, &dst_base, dst))
             })
@@ -374,7 +378,7 @@ impl SimWorld for World {
     ) -> Poll<io::Result<()>> {
         self.with_state(|st| {
             let base = st.dir_path(dir)?;
-            let desc = OpDesc::new(DiskOp::Symlink, Fs::op_path(&base, link));
+            let desc = || OpDesc::new(DiskOp::Symlink, Fs::op_path(&base, link));
             st.disk_op(cx, desc, |st| {
                 let now = st.now;
                 Poll::Ready(st.fs().symlink(target, &base, link, now))
@@ -390,7 +394,7 @@ impl SimWorld for World {
     ) -> Poll<io::Result<Vec<SimDirEntry>>> {
         self.with_state(|st| {
             let base = st.dir_path(dir)?;
-            let desc = OpDesc::new(DiskOp::ReadDir, Fs::op_path(&base, path));
+            let desc = || OpDesc::new(DiskOp::ReadDir, Fs::op_path(&base, path));
             st.disk_op(cx, desc, |st| Poll::Ready(st.fs().read_dir(&base, path)))
         })
     }
@@ -404,7 +408,7 @@ impl SimWorld for World {
     ) -> Poll<io::Result<()>> {
         self.with_state(|st| {
             let file = st.file(h)?.clone();
-            let desc = OpDesc::new(DiskOp::Lock, file.path().to_path_buf());
+            let desc = || OpDesc::new(DiskOp::Lock, file.path().to_path_buf());
             let waker = cx.waker().clone();
             st.disk_op(cx, desc, |st| {
                 // A lock belongs to the open file description, and so to the
@@ -425,7 +429,7 @@ impl SimWorld for World {
     fn unlock(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<()>> {
         self.with_state(|st| {
             let file = st.file(h)?.clone();
-            let desc = OpDesc::new(DiskOp::Lock, file.path().to_path_buf());
+            let desc = || OpDesc::new(DiskOp::Lock, file.path().to_path_buf());
             st.disk_op(cx, desc, |st| {
                 st.fs().unlock(h, &file);
                 Poll::Ready(Ok(()))

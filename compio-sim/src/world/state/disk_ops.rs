@@ -138,10 +138,15 @@ impl State {
     /// `f` once the latency is over, and trace the result. `f` may return
     /// `Pending` (after storing the waker) to wait without being counted
     /// again.
+    ///
+    /// `desc` is called once, when the op is admitted at its first poll, so
+    /// the trace and the controls see what it names then; later polls do not
+    /// build it. Whatever may fail must be done by the caller before, at
+    /// every poll.
     pub(in crate::world) fn disk_op<T>(
         &mut self,
         cx: &OpCx<'_>,
-        desc: OpDesc,
+        desc: impl FnOnce() -> OpDesc,
         f: impl FnOnce(&mut State) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>>
     where
@@ -159,6 +164,7 @@ impl State {
                     return Poll::Ready(Err(errno(libc::EIO)));
                 }
                 let now = self.now;
+                let desc = desc();
                 let (entry, admit) = self.disk_mut().admit(
                     desc.kind,
                     desc.paths,

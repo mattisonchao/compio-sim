@@ -88,6 +88,12 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Changed
 
+- The errors a simulation ends with say what to do next, on a second
+  line: a deadlock what kind of wait to look for, a livelock which limit
+  to raise (or that the loop must wait or yield), an escape how to let
+  the call through, and a forced failpoint never reached that a site
+  built against another `compio-sim-buggify` version is never seen. The
+  first line is unchanged (#255).
 - Before a run reports a deadlock, every simulated socket's fd is checked
   once, with `--cfg compio_sim`: a socket closed by a raw system call,
   which no libc hook sees, closes then, and its peer sees the close

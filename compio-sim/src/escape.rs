@@ -124,8 +124,9 @@ impl fmt::Display for Escape {
         }
         write!(
             f,
-            " reached the real machine from inside the simulation\n{}",
-            self.backtrace
+            " reached the real machine from inside the simulation\nuse compio's API instead, or let \
+             it through with Escapes::fail().allow(\"{}\"); see compio_sim::escape\n{}",
+            self.call, self.backtrace
         )
     }
 }

@@ -362,10 +362,15 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 port_unreachable(st, sender, &to);
                 return;
             }
+            // A socket alone in its group takes every datagram: no hash to
+            // pick by, so no sender's address to format.
             let receiver = st
                 .net
                 .steer(receiver, &group, &data)
-                .unwrap_or_else(|| group[(flow_hash(&from) % group.len() as u64) as usize]);
+                .unwrap_or_else(|| match group.as_slice() {
+                    [only] => *only,
+                    _ => group[(flow_hash(&from) % group.len() as u64) as usize],
+                });
             if !takes_from(st, receiver, &from) {
                 log::dropped_on_arrival(st, Reason::NotFromPeer);
                 return;

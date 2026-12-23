@@ -114,4 +114,5 @@ WARM_UP.call_once(|| {
 - **Free space.** On 0.4.x `statvfs` or `statfs` on a path reads the host's disk; to see the simulated disk's capacity and free space, call `fstatvfs` or `fstatfs` on an open file.
 - **Process ids.** On 0.4.x `getpid` (`std::process::id()`) is the test binary's pid, shared by every simulated process and different in every run; don't use it to name files or to check whether an earlier instance is alive.
 - **File watching.** On 0.4.x `inotify` (the `notify` crate) watches the host's file system: a watch on a simulated path fails with `ENOENT`, or watches the host's directory of the same name and never sees simulated changes. Trigger reloads from the test instead.
+- **The working directory.** On 0.4.x `std::env::current_dir()` returns the host's working directory while compio resolves relative paths from the simulated `/`, and `set_current_dir` changes the directory of the whole test process (#338); use absolute paths, or relative ones only, and don't change directory.
 - **Static or musl binaries**, and code that issues the system call itself, bypass libc and are not covered.

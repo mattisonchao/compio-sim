@@ -8,7 +8,7 @@ use std::time::Duration;
 use compio::driver::op::{Mode, OFlags};
 use compio::driver::sim::SimHandle;
 
-use super::path::{joined, parent};
+use super::path::{joined, parent, trailing_slash};
 use super::{ChangeOp, Dirty, Fs, KEPT_FLAGS, Kind, MAX_OFFSET, OpenFile, UMASK, WriteSync};
 use crate::world::errno;
 
@@ -45,7 +45,15 @@ impl Fs {
         let exclusive = flags.contains(OFlags::CREATE) && flags.contains(OFlags::EXCL);
         // With O_EXCL, Linux never follows a final symlink: the link itself
         // is there, dangling or not.
-        let follow = !flags.contains(OFlags::NOFOLLOW) && !exclusive;
+        // As Linux, O_CREAT on a path that ends in a slash fails with
+        // EISDIR once the directories before its last name are found, and
+        // without O_CREAT a trailing slash follows a last symlink.
+        let slash = trailing_slash(path);
+        if slash && flags.contains(OFlags::CREATE) {
+            self.resolve_path(base, path, false)?;
+            return Err(errno(libc::EISDIR));
+        }
+        let follow = (!flags.contains(OFlags::NOFOLLOW) && !exclusive) || slash;
         let resolved = self.resolve_path(base, path, follow)?;
         let ino = match self.lookup(&resolved) {
             Some(ino) => {

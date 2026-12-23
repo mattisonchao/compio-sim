@@ -6,7 +6,7 @@ use std::path::Path;
 
 use compio::driver::op::Stat;
 
-use super::path::joined;
+use super::path::{joined, trailing_slash};
 use super::{Fs, GID, Kind, UID};
 use crate::world::errno;
 
@@ -77,7 +77,8 @@ impl Fs {
         let path = if path.is_empty() {
             self.resolve(&joined(base, Path::new("")), true)?
         } else {
-            self.resolve_path(base, path, follow)?
+            // A trailing slash follows a last symlink, even for lstat.
+            self.resolve_path(base, path, follow || trailing_slash(path))?
         };
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
         Ok(self.stat_ino(ino))

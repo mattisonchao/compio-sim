@@ -64,6 +64,14 @@ pub(super) fn last_is_dot(path: &CStr) -> Option<Dot> {
     }
 }
 
+/// Whether the path, as the caller wrote it, ends in a slash after a name:
+/// on Linux it then names a directory. [`Path`] drops a trailing slash, so
+/// the bytes are read.
+pub(super) fn trailing_slash(path: &CStr) -> bool {
+    let bytes = path.to_bytes();
+    bytes.last() == Some(&b'/') && bytes.iter().any(|b| *b != b'/')
+}
+
 /// A last component that is not a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dot {
@@ -143,6 +151,10 @@ impl Fs {
     /// read from the bytes. A path of PATH_MAX bytes or more, or with a name
     /// longer than NAME_MAX, fails with `ENAMETOOLONG`. An empty path fails
     /// with `ENOENT`.
+    ///
+    /// When `follow`, a path that ends in a slash must not name anything but
+    /// a directory (`ENOTDIR`); the ops that do not follow a last symlink
+    /// judge a trailing slash themselves, as Linux does.
     pub(super) fn resolve_path(
         &self,
         base: &Path,
@@ -163,6 +175,15 @@ impl Fs {
                 Some(Kind::Dir) => {}
                 Some(_) => return Err(errno(libc::ENOTDIR)),
                 None => return Err(errno(libc::ENOENT)),
+            }
+        } else if follow && trailing_slash(path) {
+            // A trailing slash: what the path names, if anything, must be a
+            // directory. A missing one is the op's to judge.
+            if self
+                .lookup(&resolved)
+                .is_some_and(|ino| self.inodes[&ino].kind != Kind::Dir)
+            {
+                return Err(errno(libc::ENOTDIR));
             }
         }
         Ok(resolved)

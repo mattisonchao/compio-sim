@@ -8,7 +8,7 @@ use std::time::Duration;
 use compio::driver::op::Mode;
 use compio::driver::sim::SimDirEntry;
 
-use super::path::{Dot, PATH_MAX, cpath, last_is_dot, parent};
+use super::path::{Dot, PATH_MAX, cpath, last_is_dot, parent, trailing_slash};
 use super::{ChangeOp, Fs, Kind, RenameOrdering, UMASK};
 use crate::world::errno;
 
@@ -67,6 +67,7 @@ impl Fs {
 
     pub(crate) fn unlink(&mut self, base: &Path, path: &CStr, is_dir: bool) -> io::Result<()> {
         let dot = last_is_dot(path);
+        let slash = trailing_slash(path);
         let path = self.resolve_path(base, path, false)?;
         // As Linux: rmdir of `.` is invalid, and of `..` finds it not empty.
         match (is_dir, dot) {
@@ -75,6 +76,12 @@ impl Fs {
             _ => {}
         }
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
+        // As Linux's unlinkat: a trailing slash, not followed, names a
+        // directory, which unlink refuses; anything else is not one.
+        if slash && !is_dir {
+            let dir = self.inodes[&ino].kind == Kind::Dir;
+            return Err(errno(if dir { libc::EISDIR } else { libc::ENOTDIR }));
+        }
         // As Linux's may_delete: the directory's permission, then the kind.
         self.check_writable(&parent(&path))?;
         let kind = self.inodes[&ino].kind;
@@ -103,6 +110,7 @@ impl Fs {
         new: &CStr,
     ) -> io::Result<()> {
         let dots = last_is_dot(old).is_some() || last_is_dot(new).is_some();
+        let slashes = trailing_slash(old) || trailing_slash(new);
         let old = self.resolve_path(old_base, old, false)?;
         let new = self.resolve_path(new_base, new, false)?;
         // As Linux: `.` or `..` can't be renamed, nor renamed over.
@@ -111,6 +119,10 @@ impl Fs {
         }
         let ino = self.lookup(&old).ok_or_else(|| errno(libc::ENOENT))?;
         self.check_parent(&new)?;
+        // As Linux: a trailing slash on either side moves only a directory.
+        if slashes && self.inodes[&ino].kind != Kind::Dir {
+            return Err(errno(libc::ENOTDIR));
+        }
         // Two names of one file: rename(2) does nothing and keeps both.
         if old == new || self.lookup(&new) == Some(ino) {
             return Ok(());
@@ -164,11 +176,17 @@ impl Fs {
         dst: &CStr,
     ) -> io::Result<()> {
         // As Linux, the source must exist before the destination is looked at.
-        let src = self.resolve_path(src_base, src, false)?;
+        // A trailing slash on the source follows it and needs a directory.
+        let src = self.resolve_path(src_base, src, trailing_slash(src))?;
         let ino = self.lookup(&src).ok_or_else(|| errno(libc::ENOENT))?;
+        let slash = trailing_slash(dst);
         let dst = self.resolve_path(dst_base, dst, false)?;
         if self.lookup(&dst).is_some() {
             return Err(errno(libc::EEXIST));
+        }
+        // As Linux, a new name with a trailing slash can only be a directory.
+        if slash {
+            return Err(errno(libc::ENOENT));
         }
         self.check_parent(&dst)?;
         self.check_writable(&parent(&dst))?;
@@ -194,9 +212,13 @@ impl Fs {
         if target.to_bytes().len() >= PATH_MAX {
             return Err(errno(libc::ENAMETOOLONG));
         }
+        let slash = trailing_slash(link);
         let link = self.resolve_path(base, link, false)?;
         if self.lookup(&link).is_some() {
             return Err(errno(libc::EEXIST));
+        }
+        if slash {
+            return Err(errno(libc::ENOENT));
         }
         self.check_parent(&link)?;
         self.check_writable(&parent(&link))?;

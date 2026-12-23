@@ -32,6 +32,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - `st_blocks` counts the whole 4096-byte blocks a file takes, in 512-byte
   units, as on ext4, and a short symlink takes none, instead of the size
   in 512-byte units (#219).
+- A read of a TCP or UDP socket's error queue (`MSG_ERRQUEUE`) fails with
+  `EAGAIN` at once, as on Linux, instead of waiting for data (a blocked
+  escape through libc) or reading it (#226).
 
 ### Changed
 
@@ -45,6 +48,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   (#214), and options never set read their defaults (#215).
 - Seeds whose code reads `st_blocks` can replay differently than in
   0.4.12: it counts whole blocks (#219).
+- Seeds whose code reads a socket's error queue can replay differently
+  than in 0.4.12: the read fails at once (#226).
 
 ## 0.4.12 (2026-12-23)
 

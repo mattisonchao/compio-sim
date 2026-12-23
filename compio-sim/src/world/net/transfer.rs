@@ -347,6 +347,12 @@ fn poll_recv(
     control: &mut [u8],
     flags: RecvFlags,
 ) -> Poll<io::Result<RecvMeta>> {
+    // A read of a TCP or UDP socket's error queue never waits, as on Linux,
+    // and the simulated network queues no error there (a Unix socket has no
+    // error queue: the flag is ignored).
+    if flags.bits() & libc::MSG_ERRQUEUE.cast_unsigned() != 0 && !st.socket(h)?.is_unix() {
+        return Poll::Ready(Err(errno(libc::EAGAIN)));
+    }
     // A stream read returns some of what has arrived, as segments come in:
     // how much is drawn from the seed. With `MSG_WAITALL` it waits until the
     // buffers can be filled, or no more can come, and returns all of it.

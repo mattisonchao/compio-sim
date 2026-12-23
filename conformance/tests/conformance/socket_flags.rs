@@ -1,5 +1,5 @@
-//! recv flags (`MSG_TRUNC`, `MSG_WAITALL`) and the address sharing that
-//! `SO_REUSEPORT` allows, through libc.
+//! recv flags (`MSG_TRUNC`, `MSG_WAITALL`, `MSG_ERRQUEUE`) and the address
+//! sharing that `SO_REUSEPORT` allows, through libc.
 
 use std::mem::MaybeUninit;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
@@ -51,5 +51,26 @@ conformance! {
         let loopback = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
         loopback.set_reuse_port(true).unwrap();
         loopback.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)).into()).unwrap();
+    }
+
+    /// Pins: recv with MSG_ERRQUEUE on a blocking TCP or UDP socket with no error queued returns at once with EAGAIN, data waiting or not, and leaves the data to read.
+    async fn recv_errqueue_never_waits() {
+        let listener = TcpListener::bind(any_local()).await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let udp = UdpSocket::bind(any_local()).unwrap();
+        let mut buf = [MaybeUninit::<u8>::uninit(); 8];
+        for socket in [SockRef::from(&client), SockRef::from(&udp)] {
+            let err = socket.recv_with_flags(&mut buf, libc::MSG_ERRQUEUE).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EAGAIN));
+        }
+        server.write_all(b"data".to_vec()).await.0.unwrap();
+        udp.send_to(b"data", udp.local_addr().unwrap()).unwrap();
+        sleep(Duration::from_millis(20)).await;
+        for socket in [SockRef::from(&client), SockRef::from(&udp)] {
+            let err = socket.recv_with_flags(&mut buf, libc::MSG_ERRQUEUE).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EAGAIN));
+            assert_eq!(socket.recv_with_flags(&mut buf[..4], libc::MSG_WAITALL).unwrap(), 4);
+        }
     }
 }

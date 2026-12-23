@@ -380,3 +380,104 @@ fn a_reset_from_a_closed_socket_does_not_overtake_its_fin() {
         })
         .unwrap();
 }
+
+/// A server that replies and closes while it cannot reach the client: the
+/// partition, one way, holds its reply and FIN, the client's data still
+/// reaches the closed socket, and the RST that answers waits behind them.
+/// `fault` cuts the link from the server to the client; `heal` restores it.
+fn reply_and_close_through(fault: fn(Machine), heal: fn(Machine)) {
+    sim(0)
+        .block_on(async move {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            let replied = Rc::new(Cell::new(false));
+            let r = replied.clone();
+            process::spawn_on(m, "server", move || {
+                let r = r.clone();
+                async move {
+                    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                    let (mut conn, _) = listener.accept().await.unwrap();
+                    let BufResult(res, _) = conn.read_exact(vec![0u8; 5]).await;
+                    res.unwrap();
+                    fault(machine::current().unwrap());
+                    conn.write_all(b"reply").await.unwrap();
+                    drop(conn);
+                    r.set(true);
+                }
+            });
+            sleep(Duration::from_millis(1)).await;
+            let mut conn = TcpStream::connect("server:80").await.unwrap();
+            conn.write_all(b"hello").await.unwrap();
+            while !replied.get() {
+                sleep(Duration::from_millis(1)).await;
+            }
+            sleep(Duration::from_millis(10)).await;
+            // Reaches the closed socket, which answers with a RST.
+            conn.write_all(b"more").await.unwrap();
+            sleep(Duration::from_millis(100)).await;
+            heal(m);
+            let start = time::elapsed();
+            let read = timeout(Duration::from_secs(5), conn.read_to_end(Vec::new())).await;
+            let BufResult(res, buf) =
+                read.expect("the reply and the end arrive soon after the heal");
+            assert_eq!(res.unwrap(), 5, "the reply, then the end");
+            assert_eq!(buf, b"reply");
+            assert!(time::elapsed() - start < Duration::from_secs(1));
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_reset_from_a_closed_socket_waits_behind_a_partitioned_fin() {
+    reply_and_close_through(
+        |m| net::partition_oneway(m, Group::outside()),
+        |_| net::heal_all(),
+    );
+}
+
+#[test]
+fn a_reset_from_a_closed_socket_waits_behind_a_clogged_fin() {
+    // The clog holds both ways for 300 ms; it ends on its own.
+    reply_and_close_through(
+        |m| net::clog(m, Group::outside(), Duration::from_millis(300)),
+        |_| {},
+    );
+}
+
+/// A SYN-ACK that reaches a client which gave up its connect is answered
+/// with a RST from the client's machine, over the link: with 500 ms each
+/// way, the SYN, the SYN-ACK and the RST cross it in turn, so the server's
+/// accepted connection is reset after 1.5 s, not as soon as it is queued.
+#[test]
+fn a_syn_ack_to_a_client_that_gave_up_is_reset_over_the_link() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            let reset_at = Rc::new(Cell::new(None));
+            let at = reset_at.clone();
+            process::spawn_on(m, "server", move || {
+                let at = at.clone();
+                async move {
+                    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                    let (mut conn, _) = listener.accept().await.unwrap();
+                    let BufResult(res, _) = conn.read_to_end(Vec::new()).await;
+                    assert_eq!(res.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+                    at.set(Some(time::elapsed()));
+                }
+            });
+            sleep(Duration::from_millis(1)).await;
+            net::add_latency(m, Group::outside(), Duration::from_millis(500));
+            let start = time::elapsed();
+            let gave_up =
+                timeout(Duration::from_millis(100), TcpStream::connect("server:80")).await;
+            assert!(gave_up.is_err());
+            sleep(Duration::from_secs(3)).await;
+            let reset = reset_at.get().expect("the server's connection is reset") - start;
+            assert!(
+                reset >= Duration::from_millis(1400),
+                "reset after {reset:?}"
+            );
+        })
+        .unwrap();
+}

@@ -64,10 +64,9 @@ pub(super) fn is_unix(st: &State, h: SimHandle) -> bool {
 fn dest_host(st: &State, packet: &Packet) -> Option<Host> {
     match packet {
         Packet::Syn { to_host, .. } | Packet::Datagram { to_host, .. } => Some(*to_host),
-        Packet::SynAck { client: to, .. }
-        | Packet::Data { to, .. }
-        | Packet::Fin { to, .. }
-        | Packet::Rst { to } => st
+        // A SYN-ACK goes back to the client's machine, its socket gone or not.
+        Packet::SynAck { client_host, .. } => Some(*client_host),
+        Packet::Data { to, .. } | Packet::Fin { to, .. } | Packet::Rst { to } => st
             .socket(*to)
             .ok()
             .map(|s| s.host)

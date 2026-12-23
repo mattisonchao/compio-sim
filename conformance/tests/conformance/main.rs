@@ -14,6 +14,7 @@ mod dir_lock;
 mod dir_permissions;
 mod dns;
 mod dup;
+mod file_privileges;
 mod fs;
 mod fs_links;
 mod fs_names;

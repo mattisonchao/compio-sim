@@ -144,6 +144,17 @@ impl Inode {
         self.dirty_seq += 1;
     }
 
+    /// A write or truncate by the simulated user, who is not root, drops
+    /// the file's privileges, as Linux's `file_remove_privs`: setuid always,
+    /// and setgid when group execute is set (without it, setgid marks
+    /// mandatory locking and stays).
+    fn drop_privileges(&mut self) {
+        self.mode &= !0o4000;
+        if self.mode & 0o010 != 0 {
+            self.mode &= !0o2000;
+        }
+    }
+
     /// Cut or extend the file to `len`. A latent error past the new end goes
     /// with the bytes it was on.
     fn set_len(&mut self, len: usize) {

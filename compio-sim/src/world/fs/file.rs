@@ -111,6 +111,7 @@ impl Fs {
                     let inode = self.inodes.get_mut(&ino).expect("inode");
                     inode.set_len(0);
                     inode.mtime = now;
+                    inode.drop_privileges();
                 }
                 ino
             }
@@ -264,6 +265,7 @@ impl Fs {
             data: data.to_vec(),
         });
         inode.mtime = now;
+        inode.drop_privileges();
         match file.sync {
             WriteSync::Off => {}
             WriteSync::Data => self.sync(file, true),
@@ -307,6 +309,7 @@ impl Fs {
         reserve(&mut inode.data, size as usize)?;
         inode.set_len(size as usize);
         inode.mtime = now;
+        inode.drop_privileges();
         Ok(())
     }
 }

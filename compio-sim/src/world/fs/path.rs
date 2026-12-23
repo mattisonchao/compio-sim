@@ -141,13 +141,18 @@ impl Fs {
     /// it, its symlink followed: that must be a directory (`ENOTDIR`) that
     /// exists (`ENOENT`), as on Linux. [`Path`] drops a last `.`, so it is
     /// read from the bytes. A path of PATH_MAX bytes or more, or with a name
-    /// longer than NAME_MAX, fails with `ENAMETOOLONG`.
+    /// longer than NAME_MAX, fails with `ENAMETOOLONG`. An empty path fails
+    /// with `ENOENT`.
     pub(super) fn resolve_path(
         &self,
         base: &Path,
         path: &CStr,
         follow: bool,
     ) -> io::Result<PathBuf> {
+        // As Linux, an empty path names nothing.
+        if path.is_empty() {
+            return Err(errno(libc::ENOENT));
+        }
         if path.to_bytes().len() >= PATH_MAX {
             return Err(errno(libc::ENAMETOOLONG));
         }

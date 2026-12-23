@@ -1,4 +1,5 @@
-//! What a path may be: how long its names and itself may be.
+//! What a path may be: how long its names and itself may be, and that it
+//! is not empty.
 
 use std::path::PathBuf;
 
@@ -67,5 +68,31 @@ conformance! {
         let r = fs::symlink("t".repeat(4096), dir.join("long")).await;
         assert_eq!(errno(r), Some(libc::ENAMETOOLONG));
         assert_eq!(errno(fs::symlink_metadata(dir.join("long")).await), Some(libc::ENOENT));
+    }
+
+    /// Pins: an empty path names nothing (ENOENT) for open, create, mkdir,
+    /// unlink, rmdir, rename, link and symlink, and as a symlink target;
+    /// compio stats with AT_EMPTY_PATH, so there it is the directory itself.
+    async fn an_empty_path_names_nothing() {
+        let dir = Scratch::new();
+        let file = dir.join("f");
+        fs::write(&file, b"x".to_vec()).await.0.unwrap();
+        assert_eq!(errno(fs::File::open("").await), Some(libc::ENOENT));
+        assert_eq!(errno(create(PathBuf::new()).await), Some(libc::ENOENT));
+        assert_eq!(errno(fs::create_dir("").await), Some(libc::ENOENT));
+        assert_eq!(errno(fs::remove_file("").await), Some(libc::ENOENT));
+        assert_eq!(errno(fs::remove_dir("").await), Some(libc::ENOENT));
+        assert_eq!(errno(fs::rename("", dir.join("g")).await), Some(libc::ENOENT));
+        assert_eq!(errno(fs::rename(&file, "").await), Some(libc::ENOENT));
+        assert_eq!(errno(fs::hard_link("", dir.join("g")).await), Some(libc::ENOENT));
+        assert_eq!(errno(fs::hard_link(&file, "").await), Some(libc::ENOENT));
+        assert_eq!(errno(fs::symlink("t", "").await), Some(libc::ENOENT));
+        assert_eq!(errno(fs::symlink("", dir.join("l")).await), Some(libc::ENOENT));
+        assert_eq!(errno(fs::symlink_metadata(dir.join("l")).await), Some(libc::ENOENT));
+        assert!(fs::metadata("").await.unwrap().is_dir());
+        assert!(fs::symlink_metadata("").await.unwrap().is_dir());
+        // Nothing moved or appeared.
+        assert_eq!(fs::read(&file).await.unwrap(), b"x");
+        assert_eq!(errno(fs::metadata(dir.join("g")).await), Some(libc::ENOENT));
     }
 }

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use compio::driver::op::Stat;
 
+use super::path::joined;
 use super::{Fs, GID, Kind, UID};
 use crate::world::errno;
 
@@ -70,8 +71,14 @@ impl Fs {
         stat
     }
 
+    /// compio stats a path with `AT_EMPTY_PATH`, so an empty path is the
+    /// directory `base` itself, as on Linux.
     pub(crate) fn path_stat(&self, base: &Path, path: &CStr, follow: bool) -> io::Result<Stat> {
-        let path = self.resolve_path(base, path, follow)?;
+        let path = if path.is_empty() {
+            self.resolve(&joined(base, Path::new("")), true)?
+        } else {
+            self.resolve_path(base, path, follow)?
+        };
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
         Ok(self.stat_ino(ino))
     }

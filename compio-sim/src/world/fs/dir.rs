@@ -186,7 +186,11 @@ impl Fs {
         link: &CStr,
         now: Duration,
     ) -> io::Result<()> {
-        // As Linux, the target is taken first, and must fit in PATH_MAX.
+        // As Linux, the target is taken first: it must name something, and
+        // fit in PATH_MAX.
+        if target.is_empty() {
+            return Err(errno(libc::ENOENT));
+        }
         if target.to_bytes().len() >= PATH_MAX {
             return Err(errno(libc::ENAMETOOLONG));
         }

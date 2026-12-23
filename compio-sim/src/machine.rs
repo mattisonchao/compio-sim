@@ -183,11 +183,16 @@ pub fn current() -> Option<Machine> {
 /// Crashes `machine`, as a power loss: kills every process on it and keeps
 /// it down until [`reboot`]. Does nothing if it is already down.
 ///
-/// With `--cfg compio_sim`, its sockets vanish without a FIN or RST, so
-/// peers keep half-open connections until their own timeouts, and its disk
-/// loses what was not synced, as `fs::Disk::power_loss` does. Its disk ops
-/// still in flight are cut: they fail with `EIO`, and a write of them never
-/// lands.
+/// With `--cfg compio_sim`, its sockets vanish without a FIN or RST. While
+/// it is down it still answers what reaches it, as a machine with no
+/// sockets would: a connect to it is refused, data sent to it resets the
+/// connection, and a datagram to it draws a refusal. A peer that sends no
+/// data (a FIN included) stays half-open, until its own timeouts.
+/// A machine without power would answer nothing: to test such a silent
+/// outage, cut the machine off with `net::partition` and heal only after it
+/// boots again. Its disk loses what was not synced, as
+/// `fs::Disk::power_loss` does. Its disk ops still in flight are cut: they
+/// fail with `EIO`, and a write of them never lands.
 pub fn kill(machine: Machine) {
     let Some(processes) = context::with(|shared| {
         let mut cluster = shared.cluster.borrow_mut();

@@ -183,4 +183,29 @@ conformance! {
             assert_eq!(errno(c.send(b"x")), Some(libc::EPIPE));
         }
     }
+
+    /// Pins: an RST after our own shutdown for writing (the peer closes with our data unread) is reported by the next write, ECONNRESET, before EPIPE, as `sk_stream_error` returns a pending error; or by the next read, which then sees the end. Either way, a read after it returns 0.
+    async fn a_reset_after_our_own_shutdown_is_reported_once() {
+        let l = listener();
+        let name = l.local_addr().unwrap();
+        for read_first in [false, true] {
+            let c = tcp();
+            c.connect(&name).unwrap();
+            let (s, _) = l.accept().unwrap();
+            assert_eq!(c.send(b"unread").unwrap(), 6);
+            c.shutdown(Shutdown::Write).unwrap();
+            settle().await;
+            drop(s);
+            settle().await;
+            let mut buf = [MaybeUninit::uninit(); 8];
+            if read_first {
+                assert_eq!(errno(c.recv(&mut buf)), Some(libc::ECONNRESET));
+            } else {
+                assert_eq!(errno(c.send(b"x")), Some(libc::ECONNRESET));
+            }
+            assert_eq!(c.recv(&mut buf).unwrap(), 0);
+            assert_eq!(errno(c.send(b"x")), Some(libc::EPIPE));
+            assert!(c.take_error().unwrap().is_none());
+        }
+    }
 }

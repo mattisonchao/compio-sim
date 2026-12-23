@@ -149,6 +149,14 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   on open files to the hard limit, since each simulated socket holds a
   real placeholder fd and many seeds at once can pass 1024.
 
+### Fixed
+
+- A TCP socket that a failure or an RST reset sends nothing when the
+  program closes it, as on Linux, instead of a FIN that its peer, after
+  0.4.14's change for #245, read as a clean end of the stream instead of
+  the reset. Seeds that close a reset connection can replay differently:
+  the peer sees no FIN after the reset.
+
 ### Tests
 
 - `tests/placeholder_fstat.rs` pins #35: with 128 simulated sockets open, a

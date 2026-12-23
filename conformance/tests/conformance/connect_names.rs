@@ -133,4 +133,29 @@ conformance! {
         assert_eq!(s.bind(&taken.local_addr().unwrap()).unwrap_err().raw_os_error(), Some(libc::EADDRINUSE));
         assert_eq!(name(&s), SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)));
     }
+
+    /// Pins: a non-blocking TCP connect refused after it returned keeps the
+    /// address its route chose, with its port, while SO_ERROR reports the
+    /// refusal; the next connect fails (ECONNABORTED) and disconnects the
+    /// socket, which then reports the unspecified address.
+    async fn a_refused_non_blocking_connect_keeps_its_route_until_a_connect_reports_it() {
+        let closed = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        closed.bind(&SockAddr::from(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))).unwrap();
+        let to = SockAddr::from(name(&closed));
+        drop(closed);
+        let client = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        client.set_nonblocking(true).unwrap();
+        let err = client.connect(&to).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINPROGRESS));
+        compio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let routed = name(&client);
+        assert_eq!(routed.ip(), Ipv4Addr::LOCALHOST);
+        assert_ne!(routed.port(), 0);
+        let refused = client.take_error().unwrap().unwrap();
+        assert_eq!(refused.raw_os_error(), Some(libc::ECONNREFUSED));
+        assert_eq!(name(&client), routed);
+        let err = client.connect(&to).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ECONNABORTED));
+        assert_eq!(name(&client), SocketAddr::from((Ipv4Addr::UNSPECIFIED, routed.port())));
+    }
 }

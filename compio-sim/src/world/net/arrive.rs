@@ -7,7 +7,7 @@ use std::time::Duration;
 use compio::driver::sim::{OpId, SimHandle};
 use socket2::SockAddr;
 
-use super::bind::{forget_route, release_port};
+use super::bind::release_port;
 use super::close::{Late, abort_after_close, connection_over, peer_fin_after_close};
 use super::connect::clear_connect_timeout;
 use super::crossing::{Crossing, crossing};
@@ -221,8 +221,10 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 }
                 waker.wake();
                 clear_connect_timeout(st, client);
+                // As Linux's tcp_done: a picked port goes back; the address the
+                // route chose stays until the connect reports the failure.
                 if failed {
-                    forget_route(st, client);
+                    release_port(st, client);
                 }
                 heard(st, client);
                 // Established now, when the SYN-ACK arrives.

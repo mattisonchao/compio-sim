@@ -9,8 +9,9 @@ use std::task::{Poll, Waker};
 use compio::driver::sim::{OpCx, OpId, SimHandle};
 use socket2::SockAddr;
 
-use super::bind::{autobind, bind_to_route, dissolve, forget_route};
+use super::bind::{autobind, bind_to_route, dissolve, release_port};
 use super::packet::transmit;
+use super::route::forget_route;
 use super::unix::{leave_peer, listener_for, unix_dgram_peer, unix_peer, unix_target};
 use super::waiters::{self, Waiters};
 use super::{Addr, Kind, Packet, Socket, SocketState, check_route, link_local};
@@ -135,10 +136,12 @@ pub(crate) fn connect(
     }
     // A TCP connect that failed and was reported by another call left the
     // socket closed (`Socket::take_connect_error`): Linux fails the next
-    // connect with `ECONNABORTED` and disconnects the socket.
+    // connect with `ECONNABORTED` and disconnects the socket, forgetting
+    // the address its route chose.
     if socket.connect_aborted {
         socket.connect_aborted = false;
         socket.idle_shut = (false, false);
+        forget_route(st, h);
         return Poll::Ready(Err(errno(libc::ECONNABORTED)));
     }
     // Linux binds a datagram socket's port before it looks at the address,
@@ -242,9 +245,11 @@ pub(crate) fn connect(
             // Only a failure is left here; success turns the socket into a stream.
             Some(err) => {
                 socket.state = SocketState::Idle;
-                // As Linux's tcp_disconnect, a failed TCP connect forgets a shutdown.
+                // As Linux's tcp_disconnect, a failed TCP connect forgets a shutdown
+                // and the address its route chose.
                 if !socket.is_unix() {
                     socket.idle_shut = (false, false);
+                    forget_route(st, h);
                 }
                 Poll::Ready(Err(err))
             }
@@ -324,9 +329,11 @@ pub(crate) fn connect(
                 SocketState::Connecting { result, .. } if result.is_some() => {
                     let err = result.take().expect("checked");
                     socket.state = SocketState::Idle;
-                    // As Linux's tcp_disconnect, a failed TCP connect forgets a shutdown.
+                    // As Linux's tcp_disconnect, a failed TCP connect forgets a shutdown
+                    // and the address its route chose.
                     if !socket.is_unix() {
                         socket.idle_shut = (false, false);
+                        forget_route(st, h);
                     }
                     Poll::Ready(Err(err))
                 }
@@ -353,7 +360,7 @@ pub(crate) fn connect_timed_out(st: &mut State, h: SimHandle) {
     } else {
         return;
     }
-    forget_route(st, h);
+    release_port(st, h);
 }
 
 pub(crate) fn cancel(st: &mut State, op: OpId) {

@@ -7,10 +7,11 @@ use std::time::Duration;
 use compio::driver::sim::SimHandle;
 
 use super::arrive::{stream_mut, wake_writer};
-use super::bind::{forget_route, release_port};
+use super::bind::release_port;
 use super::connect::clear_connect_timeout;
 use super::options::clear_keepalive;
 use super::packet::{PEER_HOST, peer_host, transmit, transmit_from};
+use super::route::forget_route;
 use super::{Addr, FIN_WAIT_TIMEOUT, Kind, Packet, Socket, SocketState, TimeWait};
 use crate::world::{Host, Object, State, errno};
 

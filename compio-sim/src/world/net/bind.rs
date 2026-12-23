@@ -271,47 +271,6 @@ pub(super) fn bind_to_route(st: &mut State, h: SimHandle, dest: &Addr) -> io::Re
     Ok(())
 }
 
-/// The connect of stream `h` failed. As on Linux: a port the system picked
-/// is given back (the socket is unbound, though `getsockname` still reports
-/// it), and a port the program chose stays bound; an address the route
-/// chose goes back to the unspecified one, and an address the program bound
-/// stays.
-pub(super) fn forget_route(st: &mut State, h: SimHandle) {
-    let picked = st.net.picked_port.contains(&h);
-    let Ok(socket) = st.socket(h) else {
-        return;
-    };
-    let (kind, host, reset_ip) = (socket.kind, socket.host, !socket.addr_locked);
-    let Some(Addr::Inet(old)) = socket.local.clone() else {
-        return;
-    };
-    let ip = if reset_ip {
-        unspecified(old.ip())
-    } else {
-        old.ip()
-    };
-    let name = Addr::Inet(SocketAddr::new(ip, old.port()));
-    if picked {
-        st.net.unbind(kind, host, &Addr::Inet(old), h);
-        if let Ok(socket) = st.socket_mut(h) {
-            socket.local = None;
-            socket.stale_name = Some(name);
-            socket.routed = false;
-        }
-        return;
-    }
-    let new = (kind, host, name);
-    if !reset_ip || old.ip().is_unspecified() || st.net.bound.contains_key(&new) {
-        return;
-    }
-    st.net.unbind(kind, host, &Addr::Inet(old), h);
-    st.net.bound.insert(new.clone(), h);
-    if let Ok(socket) = st.socket_mut(h) {
-        socket.local = Some(new.2);
-        socket.routed = false;
-    }
-}
-
 /// Whether a socket of `family` may bind `addr`, as Linux checks it: a
 /// socket address of its own family and of at least its size, `EINVAL` for
 /// one too short, and `EAFNOSUPPORT` for another IP family.
@@ -414,7 +373,7 @@ pub(super) fn dissolve(st: &mut State, h: SimHandle) {
 }
 
 /// The unspecified address of `ip`'s family.
-fn unspecified(ip: IpAddr) -> IpAddr {
+pub(super) fn unspecified(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),

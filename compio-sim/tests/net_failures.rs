@@ -1,14 +1,14 @@
 //! Random TCP connection failures and link repair, with `--cfg compio_sim`.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::ErrorKind;
 use std::rc::Rc;
 use std::time::Duration;
 
 use compio::BufResult;
 use compio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use compio::net::{TcpListener, TcpStream};
+use compio::net::{TcpListener, TcpSocket, TcpStream};
 use compio::time::sleep;
 use compio_sim::machine::{self, Machine};
 use compio_sim::net::{self, Group, TcpFailure};
@@ -270,4 +270,67 @@ fn the_fault_workload_breaks_connections_until_quiescence() {
     let (start, check) = *counts.borrow();
     assert!(start > 0, "no connection broke in the start phase");
     assert_eq!(check, 0, "connections broke after quiescence");
+}
+
+/// A SYN that breaks on its way to an `SO_REUSEPORT` group is refused from
+/// the group's machine before any listener of the group sees it (#269), and
+/// a hold of that machine's links keeps the refusal like any segment it
+/// sends: the connect fails at the release. Once the link is repaired,
+/// connections reach the group again.
+#[compio_sim::test]
+async fn a_refusal_from_a_reuseport_group_waits_for_a_hold_and_queues_nowhere() {
+    const CORES: usize = 2;
+    let dc = machine::add_datacenter();
+    let m = machine::add("pool", dc);
+    let accepted: Rc<Cell<usize>> = Rc::default();
+    let count = accepted.clone();
+    process::Builder::new("pool")
+        .machine(m)
+        .cores(CORES)
+        .spawn(move || {
+            let count = count.clone();
+            async move {
+                for core in 0..CORES {
+                    let count = count.clone();
+                    process::spawn_on_core(core, async move {
+                        let socket = TcpSocket::new_v4().await.unwrap();
+                        socket.set_reuseport(true).unwrap();
+                        socket.bind("0.0.0.0:80".parse().unwrap()).await.unwrap();
+                        let listener = socket.listen(64).await.unwrap();
+                        loop {
+                            let _conn = listener.accept().await.unwrap();
+                            count.set(count.get() + 1);
+                        }
+                    })
+                    .detach();
+                }
+            }
+        });
+    sleep(Duration::from_millis(1)).await;
+    let repair = Duration::from_millis(500);
+    let failing = TcpFailure::new().rate(1.0).repair(repair, repair);
+    net::set_tcp_failure_between(Group::outside(), m, failing);
+    net::hold_oneway(m, Group::outside());
+    let refused: Rc<Cell<Option<ErrorKind>>> = Rc::default();
+    let result = refused.clone();
+    compio::runtime::spawn(async move {
+        let err = TcpStream::connect("pool:80").await.unwrap_err();
+        result.set(Some(err.kind()));
+    })
+    .detach();
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(refused.get(), None, "the refusal waits for the release");
+    assert_eq!(net::in_flight(m, Group::outside()).len(), 1);
+    net::release(m, Group::outside());
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(refused.get(), Some(ErrorKind::ConnectionRefused));
+    assert_eq!(accepted.get(), 0, "no listener queued the refused SYN");
+    net::set_tcp_failure_between(Group::outside(), m, TcpFailure::new());
+    sleep(repair).await;
+    let mut conns = Vec::new();
+    for _ in 0..8 {
+        conns.push(TcpStream::connect("pool:80").await.unwrap());
+    }
+    sleep(Duration::from_millis(10)).await;
+    assert_eq!(accepted.get(), 8);
 }

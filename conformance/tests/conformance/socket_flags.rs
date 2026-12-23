@@ -1,5 +1,5 @@
-//! recv flags (`MSG_TRUNC`, `MSG_WAITALL`) and the address sharing that
-//! `SO_REUSEPORT` allows, through libc.
+//! recv flags (`MSG_TRUNC`, `MSG_WAITALL`, `MSG_ERRQUEUE`) and the address
+//! sharing that `SO_REUSEPORT` allows, through libc.
 
 use std::mem::MaybeUninit;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
@@ -51,5 +51,78 @@ conformance! {
         let loopback = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
         loopback.set_reuse_port(true).unwrap();
         loopback.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)).into()).unwrap();
+    }
+
+    /// Pins: recv with MSG_ERRQUEUE on a blocking TCP or UDP socket with no error queued returns at once with EAGAIN, data waiting or not, and leaves the data to read.
+    async fn recv_errqueue_never_waits() {
+        let listener = TcpListener::bind(any_local()).await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let udp = UdpSocket::bind(any_local()).unwrap();
+        let mut buf = [MaybeUninit::<u8>::uninit(); 8];
+        for socket in [SockRef::from(&client), SockRef::from(&udp)] {
+            let err = socket.recv_with_flags(&mut buf, libc::MSG_ERRQUEUE).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EAGAIN));
+        }
+        server.write_all(b"data".to_vec()).await.0.unwrap();
+        udp.send_to(b"data", udp.local_addr().unwrap()).unwrap();
+        sleep(Duration::from_millis(20)).await;
+        for socket in [SockRef::from(&client), SockRef::from(&udp)] {
+            let err = socket.recv_with_flags(&mut buf, libc::MSG_ERRQUEUE).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EAGAIN));
+            assert_eq!(socket.recv_with_flags(&mut buf[..4], libc::MSG_WAITALL).unwrap(), 4);
+        }
+    }
+
+    /// Pins: recv with MSG_TRUNC on a TCP stream discards what it reads, leaving the buffer as it was; with MSG_PEEK it only counts.
+    async fn tcp_recv_trunc_discards() {
+        let listener = TcpListener::bind(any_local()).await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        server.write_all(b"hello".to_vec()).await.0.unwrap();
+        sleep(Duration::from_millis(20)).await;
+        let socket = SockRef::from(&client);
+        let mut buf = [MaybeUninit::new(b'.'); 3];
+        let flags = libc::MSG_TRUNC | libc::MSG_PEEK | libc::MSG_WAITALL;
+        assert_eq!(socket.recv_with_flags(&mut buf, flags).unwrap(), 3);
+        let n = socket.recv_with_flags(&mut buf, libc::MSG_TRUNC | libc::MSG_WAITALL).unwrap();
+        assert_eq!(n, 3);
+        // SAFETY: every byte was set when the buffer was made.
+        #[allow(unsafe_code)]
+        let kept: Vec<u8> = buf.iter().map(|b| unsafe { b.assume_init() }).collect();
+        assert_eq!(kept, b"...");
+        let mut rest = [MaybeUninit::<u8>::uninit(); 2];
+        assert_eq!(socket.recv_with_flags(&mut rest, libc::MSG_WAITALL).unwrap(), 2);
+        // SAFETY: recv filled both bytes.
+        #[allow(unsafe_code)]
+        let rest: Vec<u8> = rest.iter().map(|b| unsafe { b.assume_init() }).collect();
+        assert_eq!(rest, b"lo");
+    }
+
+    /// Pins: a UDP socket cannot send urgent data: send with MSG_OOB fails with EOPNOTSUPP, before its destination is looked at.
+    async fn udp_send_oob_is_not_supported() {
+        let udp = UdpSocket::bind(any_local()).unwrap();
+        let socket = SockRef::from(&udp);
+        let to = udp.local_addr().unwrap().into();
+        let err = socket.send_to_with_flags(b"x", &to, libc::MSG_OOB).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EOPNOTSUPP));
+        let err = socket.send_with_flags(b"x", libc::MSG_OOB).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EOPNOTSUPP));
+    }
+
+    /// Pins: recv with MSG_OOB on a TCP stream with no urgent data fails with EINVAL, data waiting or not, and leaves the data to read.
+    async fn tcp_recv_oob_without_urgent_data_is_invalid() {
+        let listener = TcpListener::bind(any_local()).await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let socket = SockRef::from(&client);
+        let mut buf = [MaybeUninit::<u8>::uninit(); 4];
+        let err = socket.recv_with_flags(&mut buf, libc::MSG_OOB).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+        server.write_all(b"data".to_vec()).await.0.unwrap();
+        sleep(Duration::from_millis(20)).await;
+        let err = socket.recv_with_flags(&mut buf, libc::MSG_OOB).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+        assert_eq!(socket.recv_with_flags(&mut buf, libc::MSG_WAITALL).unwrap(), 4);
     }
 }

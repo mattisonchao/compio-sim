@@ -32,6 +32,16 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - `st_blocks` counts the whole 4096-byte blocks a file takes, in 512-byte
   units, as on ext4, and a short symlink takes none, instead of the size
   in 512-byte units (#219).
+- A read of a TCP or UDP socket's error queue (`MSG_ERRQUEUE`) fails with
+  `EAGAIN` at once, as on Linux, instead of waiting for data (a blocked
+  escape through libc) or reading it (#226).
+- A TCP read with `MSG_TRUNC` discards what it reads without copying it
+  into the buffer, as on Linux (#227).
+- A send with `MSG_OOB` on a datagram socket fails with `EOPNOTSUPP`, as
+  on Linux, instead of ignoring the flag (#228).
+- A read with `MSG_OOB` on a stream socket fails with `EINVAL`, as on Linux
+  with no urgent data pending (the simulated network sends none), instead
+  of reading ordinary data or waiting for it (#229).
 
 ### Changed
 
@@ -45,6 +55,11 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   (#214), and options never set read their defaults (#215).
 - Seeds whose code reads `st_blocks` can replay differently than in
   0.4.12: it counts whole blocks (#219).
+- Seeds whose code reads a socket's error queue can replay differently
+  than in 0.4.12: the read fails at once (#226). So can seeds that read
+  TCP with `MSG_TRUNC`, whose buffer now stays as it was (#227), or send
+  urgent data on a datagram socket, or read it from a stream, which now
+  fail (#228, #229).
 
 ## 0.4.12 (2026-12-23)
 

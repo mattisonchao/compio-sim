@@ -243,3 +243,67 @@ fn keepalive_gives_up_on_a_peer_silent_after_its_fin() {
             .unwrap();
     }
 }
+
+/// A held link answers no probe until it is released, as a link that loses
+/// every packet for a while: keep-alive gives up on a peer behind it after
+/// its FIN (CLOSE_WAIT) as it does on an established connection.
+#[test]
+fn keepalive_gives_up_on_a_peer_behind_a_held_link() {
+    for after_fin in [false, true] {
+        sim(0)
+            .block_on(async move {
+                let m = if after_fin {
+                    closer_machine().await
+                } else {
+                    quiet_machine().await
+                };
+                let host = if after_fin { "closer:80" } else { "quiet:80" };
+                let conn = TcpStream::connect(host).await.unwrap();
+                let keepalive = TcpKeepalive::new()
+                    .with_time(IDLE)
+                    .with_interval(INTERVAL)
+                    .with_retries(RETRIES);
+                SockRef::from(&conn).set_tcp_keepalive(&keepalive).unwrap();
+                let mut conn = conn;
+                if after_fin {
+                    assert_eq!(read(&mut conn).await.unwrap(), 0);
+                }
+                net::hold(Group::outside(), m);
+                compio::time::sleep(IDLE + INTERVAL * (RETRIES + 1)).await;
+                let err = SockRef::from(&conn).take_error().unwrap();
+                assert_eq!(
+                    err.map(|e| e.raw_os_error()),
+                    Some(Some(libc::ETIMEDOUT)),
+                    "keep-alive gave up behind the held link (after its FIN: {after_fin})"
+                );
+                net::release(Group::outside(), m);
+            })
+            .unwrap();
+    }
+}
+
+/// A hold released before keep-alive's last retry leaves the connection
+/// alive: the next probe is answered.
+#[test]
+fn keepalive_keeps_a_connection_held_for_less_than_its_retries() {
+    sim(0)
+        .block_on(async move {
+            let m = quiet_machine().await;
+            let conn = TcpStream::connect("quiet:80").await.unwrap();
+            let keepalive = TcpKeepalive::new()
+                .with_time(IDLE)
+                .with_interval(INTERVAL)
+                .with_retries(RETRIES);
+            SockRef::from(&conn).set_tcp_keepalive(&keepalive).unwrap();
+            net::hold(Group::outside(), m);
+            // The first probe and one retry go unanswered.
+            compio::time::sleep(IDLE + INTERVAL + INTERVAL / 2).await;
+            net::release(Group::outside(), m);
+            compio::time::sleep(INTERVAL * (RETRIES + 2)).await;
+            assert!(
+                SockRef::from(&conn).take_error().unwrap().is_none(),
+                "the connection outlived a short hold"
+            );
+        })
+        .unwrap();
+}

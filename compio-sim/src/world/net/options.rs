@@ -263,12 +263,11 @@ fn probe(st: &State, h: SimHandle) -> Probe {
         (Err(_), Some(addr)) => st.net.route(src, addr),
         (Err(_), None) => src,
     };
+    // A probe, or its answer, that a partition drops or a hold keeps back
+    // goes unanswered: a held link answers nothing until it is released.
     let faults = &st.net.faults;
-    if src != dst
-        && (faults.blocked.contains(&(src, dst))
-            || faults.blocked.contains(&(dst, src))
-            || st.net.down.contains(&dst))
-    {
+    let cut = |link| faults.blocked.contains(&link) || faults.holding.contains(&link);
+    if src != dst && (cut((src, dst)) || cut((dst, src)) || st.net.down.contains(&dst)) {
         return Probe::Lost;
     }
     match st.socket(*peer) {

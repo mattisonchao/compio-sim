@@ -244,12 +244,6 @@ fn recv_on(
     flags: c_int,
 ) -> Option<std::io::Result<RecvMeta>> {
     let wait = Wait::of(fd, flags);
-    // A call that may not wait returns what has arrived, `MSG_WAITALL` or not.
-    let flags = if wait == Wait::Never {
-        flags & !libc::MSG_WAITALL
-    } else {
-        flags
-    };
     serve(call, fd, wait, |world, h, cx| {
         // A call that may not wait says so: on a datagram socket shut down
         // for reading it finds nothing (`EAGAIN`) where a waiting one ends.

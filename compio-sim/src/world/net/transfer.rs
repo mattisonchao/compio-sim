@@ -352,9 +352,10 @@ fn poll_recv(
         return Poll::Ready(Err(e));
     }
     // A stream read returns some of what has arrived, as segments come in:
-    // how much is drawn from the seed. With `MSG_WAITALL` it waits until the
-    // buffers can be filled, or no more can come, and returns all of it.
+    // how much is drawn from the seed. With `MSG_WAITALL` it returns all that
+    // arrived, once it fills the buffers, no more can come, or it may not wait.
     let wait_all = flags.contains(RecvFlags::WAITALL);
+    let dontwait = flags.contains(RecvFlags::from_bits_retain(libc::MSG_DONTWAIT as u32));
     // As on Linux, what a Unix stream reads comes from its peer, named; a
     // TCP read names no one.
     let socket = st.socket(h)?;
@@ -366,7 +367,7 @@ fn poll_recv(
         SocketState::Stream(stream) => {
             let room: usize = bufs.iter().map(|b| b.len()).sum();
             let ended = stream.eof || stream.read_shut || stream.reset;
-            if wait_all && !ended && stream.inbox.len() < room {
+            if wait_all && !ended && !dontwait && stream.inbox.len() < room {
                 if let Some(s) = stream_mut(st, h) {
                     s.readers.wait(cx);
                 }
@@ -428,7 +429,6 @@ fn poll_recv(
             }
             // As on Linux, a TCP read of nothing that may wait already has
             // all it asked for; a Unix one waits for data like any other.
-            let dontwait = flags.contains(RecvFlags::from_bits_retain(libc::MSG_DONTWAIT as u32));
             if family != libc::AF_UNIX && !dontwait && bufs.iter().all(|b| b.is_empty()) {
                 return Poll::Ready(Ok(RecvMeta::new(0)));
             }

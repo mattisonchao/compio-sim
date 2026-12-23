@@ -42,6 +42,24 @@ conformance! {
         assert_eq!(n, 4096);
     }
 
+    /// Pins: recv with MSG_WAITALL that may not wait (MSG_DONTWAIT) returns all that has arrived, though less than the buffer, from writes sent apart; with nothing there, EAGAIN.
+    async fn recv_waitall_that_may_not_wait_takes_all_that_arrived() {
+        let listener = TcpListener::bind(any_local()).await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let flags = libc::MSG_WAITALL | libc::MSG_DONTWAIT;
+        let mut buf = vec![MaybeUninit::<u8>::uninit(); 4096];
+        let err = SockRef::from(&client).recv_with_flags(&mut buf, flags).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        for round in 0..8u8 {
+            server.write_all(vec![round; 100]).await.unwrap();
+            server.write_all(vec![round; 200]).await.unwrap();
+            sleep(Duration::from_millis(20)).await;
+            let n = SockRef::from(&client).recv_with_flags(&mut buf, flags).unwrap();
+            assert_eq!(n, 300, "round {round}");
+        }
+    }
+
     /// Pins: with SO_REUSEPORT on both, one UDP socket binds 0.0.0.0:p and another 127.0.0.1:p.
     async fn reuseport_shares_a_port_between_wildcard_and_loopback() {
         let wildcard = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();

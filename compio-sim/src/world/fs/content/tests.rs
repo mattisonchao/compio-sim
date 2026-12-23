@@ -119,3 +119,20 @@ fn a_write_merges_the_extents_it_touches() {
     expected.extend(b"cc\0\0");
     assert_eq!(buf.to_vec(), expected);
 }
+
+#[test]
+fn blocks_count_each_block_with_data_once() {
+    let mut c = Content::default();
+    assert_eq!(c.blocks(4096), 0);
+    c.write(0, &[1; 5]);
+    assert_eq!(c.blocks(4096), 1);
+    // Another extent in the same block takes no more.
+    c.write(100, &[1; 5]);
+    assert_eq!(c.blocks(4096), 1);
+    c.write(4095, &[1; 2]);
+    assert_eq!(c.blocks(4096), 2);
+    c.write(1 << 20, &[1]);
+    assert_eq!(c.blocks(4096), 3);
+    c.set_len(4 << 20);
+    assert_eq!(c.blocks(4096), 3);
+}

@@ -35,6 +35,26 @@ impl Content {
         self.extents.values().map(Vec::len).sum()
     }
 
+    /// How many blocks of `block` bytes hold data: those an extent reaches
+    /// into, each once, as a file system allocates whole blocks. A hole
+    /// takes none.
+    pub(super) fn blocks(&self, block: usize) -> usize {
+        let mut count = 0;
+        // The last block counted: two extents may share one.
+        let mut last: Option<usize> = None;
+        for (s, data) in &self.extents {
+            let first = s / block;
+            let end = (s + data.len() - 1) / block;
+            let from = match last {
+                Some(l) if l >= first => l + 1,
+                _ => first,
+            };
+            count += (end + 1).saturating_sub(from);
+            last = Some(end);
+        }
+        count
+    }
+
     /// How many of the bytes `start..end` are holes, or past the end.
     pub(super) fn unstored_in(&self, start: usize, end: usize) -> usize {
         let held: usize = self

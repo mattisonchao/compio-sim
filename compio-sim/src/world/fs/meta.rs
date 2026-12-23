@@ -9,6 +9,11 @@ use compio::driver::op::Stat;
 use super::{Fs, GID, Kind, UID};
 use crate::world::errno;
 
+/// The block size of the simulated file system, as ext4's.
+const BLOCK: usize = 4096;
+/// The longest symlink target ext4 keeps in the inode, plus one.
+const FAST_SYMLINK: u64 = 60;
+
 impl Fs {
     pub(crate) fn stat_ino(&self, ino: u64) -> Stat {
         let inode = &self.inodes[&ino];
@@ -27,13 +32,16 @@ impl Fs {
         stat.st_uid = UID;
         stat.st_gid = GID;
         stat.st_size = size as _;
-        stat.st_blksize = 4096;
-        // A file's holes take no blocks.
-        let held = match inode.kind {
-            Kind::File => inode.data.stored() as u64,
-            _ => size,
+        stat.st_blksize = BLOCK as _;
+        // As on ext4: whole 4096-byte blocks, counted in 512-byte units. A
+        // file's holes take none, and a short symlink, kept in its inode,
+        // none either.
+        let blocks = match inode.kind {
+            Kind::File => inode.data.blocks(BLOCK) as u64,
+            Kind::Symlink if size < FAST_SYMLINK => 0,
+            _ => size.div_ceil(BLOCK as u64),
         };
-        stat.st_blocks = held.div_ceil(512) as _;
+        stat.st_blocks = (blocks * (BLOCK as u64 / 512)) as _;
         stat.st_mtime = inode.mtime.as_secs() as _;
         stat.st_mtime_nsec = inode.mtime.subsec_nanos() as _;
         stat.st_atime = stat.st_mtime;

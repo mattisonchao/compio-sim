@@ -114,6 +114,33 @@ conformance! {
         assert_eq!(buf, [0, b'z']);
     }
 
+    /// Pins: st_blocks counts the 4096-byte blocks a file's data takes, in 512-byte units: none for an empty file or a hole, one block for 5 bytes, one more for a byte far past them; a short symlink takes none.
+    async fn st_blocks_counts_whole_blocks() {
+        let dir = Scratch::new();
+        let p = dir.join("f");
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(&p)
+            .await
+            .unwrap();
+        let blocks = async |f: &File| f.metadata().await.unwrap().blocks();
+        assert_eq!(blocks(&f).await, 0);
+        f.write_all_at(b"hello".to_vec(), 0).await.0.unwrap();
+        assert_eq!(blocks(&f).await, 8);
+        f.write_all_at(vec![1; 5000], 0).await.0.unwrap();
+        assert_eq!(blocks(&f).await, 16);
+        f.write_all_at(b"x".to_vec(), 1 << 20).await.0.unwrap();
+        assert_eq!(blocks(&f).await, 24);
+        f.set_len(4 << 20).await.unwrap();
+        assert_eq!(blocks(&f).await, 24, "a hole takes no block");
+        f.set_len(10).await.unwrap();
+        assert_eq!(blocks(&f).await, 8);
+        fs::symlink("f", dir.join("l")).await.unwrap();
+        assert_eq!(fs::symlink_metadata(dir.join("l")).await.unwrap().blocks(), 0);
+    }
+
     /// Pins: write_at overwrites in place without changing the length when within the file.
     async fn write_at_overwrites() {
         let dir = Scratch::new();

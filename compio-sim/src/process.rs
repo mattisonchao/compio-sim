@@ -123,6 +123,8 @@ impl Process {
     /// [`start_core`](Self::start_core) or the next boot of the process. The
     /// stop is recorded in the trace as [`Event::CoreStop`](crate::Event).
     /// Does nothing if the process is down or the core already stopped.
+    /// A workload's quiescence restarts processes that are down, not stopped
+    /// cores: a fault that stops a core starts it again itself.
     ///
     /// # Panics
     ///

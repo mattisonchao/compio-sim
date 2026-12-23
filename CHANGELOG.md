@@ -156,6 +156,12 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   0.4.14's change for #245, read as a clean end of the stream instead of
   the reset. Seeds that close a reset connection can replay differently:
   the peer sees no FIN after the reset.
+- A keep-alive probe across a link that `net::hold` keeps goes
+  unanswered, as across a partition, so keep-alive gives up on a peer
+  behind a hold after its retries (`ETIMEDOUT`), established or in
+  CLOSE_WAIT (#250); it was answered at once. A hold released before the
+  last retry leaves the connection alive. Seeds that hold a link longer
+  than a connection's keep-alive can replay differently.
 
 ### Tests
 

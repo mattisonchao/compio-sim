@@ -159,6 +159,29 @@ impl Fs {
         };
         let mut waiting: Vec<u64> = dir_op.slots().iter().map(|s| s.0).collect();
         waiting.dedup();
+        // As Linux: the directories changed take a new mtime and ctime, and
+        // an inode that gains or loses a name, or moves, a new ctime.
+        let touched: Vec<u64> = match &op {
+            ChangeOp::Add { ino, .. } => vec![*ino],
+            ChangeOp::Remove { path } => self.entries.get(path).copied().into_iter().collect(),
+            ChangeOp::Rename { from, to } => [self.entries.get(from), self.entries.get(to)]
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect(),
+        };
+        let now = self.now;
+        for ino in &waiting {
+            if let Some(dir) = self.inodes.get_mut(ino) {
+                dir.mtime = now;
+                dir.ctime = now;
+            }
+        }
+        for ino in touched {
+            if let Some(inode) = self.inodes.get_mut(&ino) {
+                inode.ctime = now;
+            }
+        }
         apply_live(&mut self.entries, &op);
         let adds = matches!(dir_op, DirOp::Add { .. });
         self.pending.push(Change {

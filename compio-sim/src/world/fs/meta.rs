@@ -87,8 +87,10 @@ impl Fs {
     }
 
     pub(crate) fn set_mode(&mut self, ino: u64, mode: u32) {
+        let now = self.now;
         if let Some(inode) = self.inodes.get_mut(&ino) {
             inode.mode = mode & 0o7777;
+            inode.ctime = now;
         }
     }
 }

@@ -274,6 +274,8 @@ pub(crate) struct Fs {
     next_ino: u64,
     sector: usize,
     rename_ordering: RenameOrdering,
+    // The time of the op being run, for the times it leaves on inodes.
+    now: Duration,
 }
 
 impl Fs {
@@ -286,6 +288,7 @@ impl Fs {
             next_ino: 1,
             sector: 512,
             rename_ordering: RenameOrdering::Strict,
+            now: Duration::ZERO,
         };
         let mut image = DiskImage::default();
         image
@@ -309,6 +312,11 @@ impl Fs {
         }
         fs.boot(&image);
         fs
+    }
+
+    /// Set the time the next op leaves on the inodes it changes.
+    pub(crate) fn set_now(&mut self, now: Duration) {
+        self.now = now;
     }
 
     fn new_inode(&mut self, kind: Kind, mode: u32, now: Duration) -> u64 {

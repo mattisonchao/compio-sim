@@ -79,7 +79,10 @@ impl State {
     }
 
     pub(crate) fn fs(&mut self) -> &mut Fs {
-        &mut self.disk_mut().fs
+        let now = self.now;
+        let fs = &mut self.disk_mut().fs;
+        fs.set_now(now);
+        fs
     }
 
     /// Lose power on the disk: unsynced state is lost or torn, from the seed.

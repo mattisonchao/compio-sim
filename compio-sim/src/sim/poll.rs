@@ -24,10 +24,20 @@ impl Sim {
         };
         #[cfg(compio_sim)]
         if runtimes.len() > 1 {
+            // Every runtime reads this clock, so one reading serves the
+            // runtimes asked until the next poll. A poll can move it: a
+            // blocking closure it runs may spin on the clock. So the clock
+            // is read again after each poll, as whether an event is due is
+            // asked again.
+            let read = || compio::runtime::time::Clock::now(&*self.shared.clock);
+            let mut now = read();
             let mut due = None;
             for runtime in runtimes {
-                if runtime.1.needs_poll() || *due.get_or_insert_with(|| self.world.event_due()) {
+                if runtime.1.needs_poll_at(now)
+                    || *due.get_or_insert_with(|| self.world.event_due())
+                {
                     poll(runtime);
+                    now = read();
                     due = None;
                 }
             }

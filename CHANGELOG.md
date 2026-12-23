@@ -29,6 +29,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - `IP_PKTINFO`, `IP_RECVTOS`, `IPV6_RECVPKTINFO`, `IPV6_RECVTCLASS`,
   `IPV6_MULTICAST_IF` and `UDP_CORK` read 0 before they are set, as on
   Linux, instead of failing with `ENOPROTOOPT` (#215).
+- `st_blocks` counts the whole 4096-byte blocks a file takes, in 512-byte
+  units, as on ext4, and a short symlink takes none, instead of the size
+  in 512-byte units (#219).
 
 ### Changed
 
@@ -40,6 +43,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   differently than in 0.4.12: the calls fail as on Linux (#212, #213),
   a TCP socket reads its TOS and traffic class without the ECN bits
   (#214), and options never set read their defaults (#215).
+- Seeds whose code reads `st_blocks` can replay differently than in
+  0.4.12: it counts whole blocks (#219).
 
 ## 0.4.12 (2026-12-23)
 

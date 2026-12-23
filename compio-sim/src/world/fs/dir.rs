@@ -8,7 +8,7 @@ use std::time::Duration;
 use compio::driver::op::Mode;
 use compio::driver::sim::SimDirEntry;
 
-use super::path::{Dot, cpath, last_is_dot, parent};
+use super::path::{Dot, PATH_MAX, cpath, last_is_dot, parent};
 use super::{ChangeOp, Fs, Kind, RenameOrdering, UMASK};
 use crate::world::errno;
 
@@ -186,6 +186,10 @@ impl Fs {
         link: &CStr,
         now: Duration,
     ) -> io::Result<()> {
+        // As Linux, the target is taken first, and must fit in PATH_MAX.
+        if target.to_bytes().len() >= PATH_MAX {
+            return Err(errno(libc::ENAMETOOLONG));
+        }
         let link = self.resolve_path(base, link, false)?;
         if self.lookup(&link).is_some() {
             return Err(errno(libc::EEXIST));

@@ -16,6 +16,7 @@ mod dns;
 mod dup;
 mod fs;
 mod fs_links;
+mod fs_names;
 mod fs_open;
 mod fs_paths;
 mod fs_times;

@@ -8,6 +8,11 @@ use std::path::{Component, Path, PathBuf};
 use super::{Fs, Kind, MAX_SYMLINKS};
 use crate::world::errno;
 
+/// The longest name Linux takes in a path (`NAME_MAX`).
+const NAME_MAX: usize = 255;
+/// The size of the longest path Linux takes, its NUL counted (`PATH_MAX`).
+pub(super) const PATH_MAX: usize = 4096;
+
 pub(super) fn cpath(path: &CStr) -> &Path {
     Path::new(OsStr::from_bytes(path.to_bytes()))
 }
@@ -95,6 +100,11 @@ impl Fs {
                     }
                     continue;
                 }
+                // As Linux, a name longer than NAME_MAX fails as it is walked,
+                // before it is looked up.
+                if c.as_os_str().len() > NAME_MAX {
+                    return Err(errno(libc::ENAMETOOLONG));
+                }
                 cur.push(c);
                 let Some(ino) = self.entries.get(&cur) else {
                     if last {
@@ -130,13 +140,17 @@ impl Fs {
     /// [`resolve`](Self::resolve). A last `.` names the directory before
     /// it, its symlink followed: that must be a directory (`ENOTDIR`) that
     /// exists (`ENOENT`), as on Linux. [`Path`] drops a last `.`, so it is
-    /// read from the bytes.
+    /// read from the bytes. A path of PATH_MAX bytes or more, or with a name
+    /// longer than NAME_MAX, fails with `ENAMETOOLONG`.
     pub(super) fn resolve_path(
         &self,
         base: &Path,
         path: &CStr,
         follow: bool,
     ) -> io::Result<PathBuf> {
+        if path.to_bytes().len() >= PATH_MAX {
+            return Err(errno(libc::ENAMETOOLONG));
+        }
         let dot = last_is_dot(path) == Some(Dot::Current);
         let resolved = self.resolve(&joined(base, cpath(path)), follow || dot)?;
         if dot {

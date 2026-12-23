@@ -1,0 +1,71 @@
+//! What a path may be: how long its names and itself may be.
+
+use std::path::PathBuf;
+
+use compio::fs::{self, OpenOptions};
+use compio_sim_conformance::{Scratch, conformance};
+
+fn errno<T>(r: std::io::Result<T>) -> Option<i32> {
+    r.err().and_then(|e| e.raw_os_error())
+}
+
+/// A path under `dir` that is `len` bytes long, through directories that do
+/// not exist.
+fn path_of_len(dir: &Scratch, len: usize) -> PathBuf {
+    let mut s = dir.join("").to_string_lossy().into_owned();
+    while s.len() + 201 < len {
+        s.push_str(&"p".repeat(200));
+        s.push('/');
+    }
+    s.push_str(&"q".repeat(len - s.len()));
+    PathBuf::from(s)
+}
+
+async fn create(p: PathBuf) -> std::io::Result<fs::File> {
+    OpenOptions::new().write(true).create(true).open(p).await
+}
+
+conformance! {
+    /// Pins: a name of 256 bytes fails with ENAMETOOLONG wherever a path
+    /// takes it, as a last name or a missing middle one; 255 bytes is a name.
+    async fn a_name_longer_than_name_max_is_too_long() {
+        let dir = Scratch::new();
+        let (ok, long) = ("n".repeat(255), "n".repeat(256));
+        create(dir.join(&ok)).await.unwrap();
+        assert_eq!(errno(create(dir.join(&long)).await), Some(libc::ENAMETOOLONG));
+        assert_eq!(errno(fs::create_dir(dir.join(&long)).await), Some(libc::ENAMETOOLONG));
+        assert_eq!(errno(fs::metadata(dir.join(&long)).await), Some(libc::ENAMETOOLONG));
+        assert_eq!(errno(fs::metadata(dir.join(&long).join("f")).await), Some(libc::ENAMETOOLONG));
+        assert_eq!(errno(fs::symlink("t", dir.join(&long)).await), Some(libc::ENAMETOOLONG));
+        assert_eq!(errno(fs::rename(dir.join(&ok), dir.join(&long)).await), Some(libc::ENAMETOOLONG));
+        assert_eq!(errno(fs::hard_link(dir.join(&ok), dir.join(&long)).await), Some(libc::ENAMETOOLONG));
+        // A missing name before the long one is found first.
+        assert_eq!(errno(fs::metadata(dir.join("missing").join(&long)).await), Some(libc::ENOENT));
+        fs::metadata(dir.join(&ok)).await.unwrap();
+    }
+
+    /// Pins: a path of 4096 bytes or more (PATH_MAX with its NUL) fails with
+    /// ENAMETOOLONG before it is looked up; 4095 bytes is looked up.
+    async fn a_path_of_path_max_is_too_long() {
+        let dir = Scratch::new();
+        assert_eq!(errno(fs::metadata(path_of_len(&dir, 4095)).await), Some(libc::ENOENT));
+        for len in [4096, 5000] {
+            let p = path_of_len(&dir, len);
+            assert_eq!(p.as_os_str().len(), len);
+            assert_eq!(errno(fs::metadata(&p).await), Some(libc::ENAMETOOLONG));
+            assert_eq!(errno(create(p).await), Some(libc::ENAMETOOLONG));
+        }
+    }
+
+    /// Pins: a symlink's target of 4096 bytes or more fails with
+    /// ENAMETOOLONG and makes no link; 4095 bytes is a target, its length the
+    /// link's size.
+    async fn a_symlink_target_of_path_max_is_too_long() {
+        let dir = Scratch::new();
+        fs::symlink("t".repeat(4095), dir.join("ok")).await.unwrap();
+        assert_eq!(fs::symlink_metadata(dir.join("ok")).await.unwrap().len(), 4095);
+        let r = fs::symlink("t".repeat(4096), dir.join("long")).await;
+        assert_eq!(errno(r), Some(libc::ENAMETOOLONG));
+        assert_eq!(errno(fs::symlink_metadata(dir.join("long")).await), Some(libc::ENOENT));
+    }
+}

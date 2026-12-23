@@ -43,14 +43,14 @@ impl Fs {
         self.collect();
     }
 
-    /// Give `len` bytes of `file` from `offset` a latent error: reads that
-    /// touch them fail with `EIO` until they are written again.
     /// As [`mark_bad`](Self::mark_bad), on the file a live handle names.
     pub(crate) fn mark_bad_of(&mut self, file: &OpenFile, offset: u64, len: u64) {
         let ino = self.live_ino(file);
         self.mark_bad(ino, offset, len);
     }
 
+    /// Give `len` bytes of `file` from `offset` a latent error: reads that
+    /// touch them fail with `EIO` until they are written again.
     pub(crate) fn mark_bad(&mut self, ino: u64, offset: u64, len: u64) {
         if let Some(inode) = self.inodes.get_mut(&ino)
             && len > 0

@@ -176,9 +176,6 @@ impl Fs {
         }
     }
 
-    /// Check a read of `len` bytes at `offset` as a whole, before any of
-    /// its buffers is read: as Linux's rw_verify_area, a range that ends
-    /// past the largest offset is invalid.
     /// As Linux, `O_DIRECT` I/O must be aligned to the disk's logical block
     /// (512 bytes): an unaligned offset or length fails with `EINVAL`.
     fn check_direct(&self, file: &OpenFile, offset: u64, len: usize) -> io::Result<()> {
@@ -188,6 +185,9 @@ impl Fs {
         Ok(())
     }
 
+    /// Check a read of `len` bytes at `offset` as a whole, before any of
+    /// its buffers is read: as Linux's rw_verify_area, a range that ends
+    /// past the largest offset is invalid.
     pub(crate) fn read_range(&self, file: &OpenFile, offset: u64, len: usize) -> io::Result<()> {
         let inode = self.inode_of(file).ok_or_else(|| errno(libc::EBADF))?;
         if inode.kind == Kind::Dir {

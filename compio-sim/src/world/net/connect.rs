@@ -57,6 +57,21 @@ pub(crate) fn accept(
     cx: &mut OpCx<'_>,
     h: SimHandle,
 ) -> Poll<io::Result<(SimHandle, SockAddr)>> {
+    // Every result ends the wait, an error after a wait too.
+    let poll = poll_accept(st, cx, h);
+    if poll.is_ready() {
+        waiters::done(st, h, cx.id());
+    } else {
+        waiters::note(st, h, cx.id());
+    }
+    poll
+}
+
+fn poll_accept(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+) -> Poll<io::Result<(SimHandle, SockAddr)>> {
     let socket = st.socket_mut(h)?;
     // A Unix listener shut down for reading, before or while it listened,
     // refuses connections. Not being listed under its name isn't enough:

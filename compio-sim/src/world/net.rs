@@ -12,8 +12,9 @@
 //! random connection failures, and
 //! datagram loss, duplication and reordering.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
+use std::hash::BuildHasherDefault;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::ffi::OsStrExt;
@@ -25,7 +26,7 @@ use compio::driver::sim::{OpId, SimHandle};
 use socket2::SockAddr;
 
 use super::tcp_info::{Counters, TcpState};
-use super::{Host, bpf, errno};
+use super::{HandleHasher, Host, bpf, errno};
 
 mod arrive;
 mod bind;
@@ -355,6 +356,11 @@ pub(crate) struct Net {
     // The multicast groups each datagram socket joined.
     groups: BTreeMap<SimHandle, BTreeSet<IpAddr>>,
     pub(crate) faults: Faults,
+    // The socket each waiting op waits on, and in `waiting_more` any other
+    // (an op names one socket, so it stays empty): at least every socket
+    // whose waiter lists hold the op, so that a cancel visits only those.
+    waiting: HashMap<OpId, SimHandle, BuildHasherDefault<HandleHasher>>,
+    waiting_more: Vec<(OpId, SimHandle)>,
     // The readable message log, off unless asked for.
     log: log::Log,
 }

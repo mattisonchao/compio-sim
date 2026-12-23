@@ -8,6 +8,7 @@
 //! the cancel of an op that was woken but not yet polled again still finds
 //! the socket it waited on.
 
+use std::collections::hash_map::Entry;
 use std::task::Waker;
 
 use compio::driver::sim::{OpCx, OpId, SimHandle};
@@ -59,8 +60,30 @@ impl SocketState {
     }
 }
 
+/// `op` returned pending on socket `h`, so it may wait in one of its lists.
+pub(super) fn note(st: &mut State, h: SimHandle, op: OpId) {
+    let net = &mut st.net;
+    match net.waiting.entry(op) {
+        Entry::Vacant(slot) => {
+            slot.insert(h);
+        }
+        Entry::Occupied(first) if *first.get() != h && !net.waiting_more.contains(&(op, h)) => {
+            net.waiting_more.push((op, h));
+        }
+        Entry::Occupied(_) => {}
+    }
+}
+
 /// `op` on socket `h` completed: it waits no more.
 pub(super) fn done(st: &mut State, h: SimHandle, op: OpId) {
+    if let Some(first) = st.net.waiting.remove(&op)
+        && first != h
+    {
+        st.net.waiting.insert(op, first);
+    }
+    if !st.net.waiting_more.is_empty() {
+        st.net.waiting_more.retain(|w| *w != (op, h));
+    }
     if let Some(Object::Socket(socket)) = st.objects.find_mut(&h) {
         for waiters in socket.state.waiters_mut() {
             waiters.remove(op);
@@ -70,18 +93,36 @@ pub(super) fn done(st: &mut State, h: SimHandle, op: OpId) {
 
 /// `op` was cancelled: it leaves every socket it waited on. Returns the
 /// listener it waited to accept on, if any.
+///
+/// Only the sockets [`note`] recorded for `op` can hold it, so only they
+/// are visited, in handle order as a walk over every object would.
 pub(super) fn cancelled(st: &mut State, op: OpId) -> Option<SimHandle> {
+    let mut handles: Vec<SimHandle> = st.net.waiting.remove(&op).into_iter().collect();
+    if !st.net.waiting_more.is_empty() {
+        handles.extend(
+            st.net
+                .waiting_more
+                .iter()
+                .filter(|w| w.0 == op)
+                .map(|w| w.1),
+        );
+        st.net.waiting_more.retain(|w| w.0 != op);
+        handles.sort_unstable();
+    }
     let mut listener = None;
-    for (h, object) in st.objects.iter_mut() {
-        let Object::Socket(Socket { state, .. }) = object else {
+    for h in handles {
+        let Some(Object::Socket(Socket { state, .. })) = st.objects.find_mut(&h) else {
             continue;
         };
         let accepting = matches!(state, SocketState::Listening { .. });
         for waiters in state.waiters_mut() {
             if waiters.remove(op) && accepting {
-                listener = Some(*h);
+                listener = Some(h);
             }
         }
     }
     listener
 }
+
+#[cfg(test)]
+mod tests;

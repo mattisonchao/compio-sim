@@ -8,6 +8,7 @@
 
 mod address_checks;
 mod blocked_ops;
+mod blocking;
 mod close_releases;
 mod connect_names;
 mod dir_lock;

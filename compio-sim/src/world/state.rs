@@ -219,6 +219,7 @@ impl State {
     pub(crate) fn power_off(&mut self, host: Host) {
         self.net.down.insert(host);
         self.net.forget_time_wait(host);
+        crate::world::net::drop_held_from(self, host);
         let owned: Vec<_> = self
             .owners
             .iter()

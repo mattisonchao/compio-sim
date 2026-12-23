@@ -119,11 +119,13 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
         stream.fin_first = !stream.eof;
         if let Some(peer) = stream.peer {
             let to_host = peer_host(st, h);
+            let from_host = st.socket(h).map_or(st.host, |s| s.host);
             transmit(
                 st,
                 h,
                 Packet::Fin {
                     to: peer,
+                    from_host,
                     to_host,
                     closed: false,
                 },
@@ -413,10 +415,15 @@ fn close_stream(
     let to_host = stream.peer_host.expect(PEER_HOST);
     // Closing with unread data resets the connection, as Linux does.
     let packet = if force_reset || !stream.inbox.is_empty() {
-        Packet::Rst { to: peer, to_host }
+        Packet::Rst {
+            to: peer,
+            from_host: src,
+            to_host,
+        }
     } else {
         Packet::Fin {
             to: peer,
+            from_host: src,
             to_host,
             closed: true,
         }

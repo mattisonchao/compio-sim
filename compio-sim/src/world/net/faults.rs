@@ -206,3 +206,13 @@ fn nat_address(net: &mut Net, v4: bool) -> IpAddr {
         IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0xffff, 0, hi, lo))
     }
 }
+
+/// `host` lost power: the stream packets held from it are gone, those a
+/// partition held and those waiting for a machine with no power to boot.
+/// They stood for the retransmissions its sockets would make, and nothing
+/// retransmits on a machine without power. What was already on its way
+/// still arrives.
+pub(crate) fn drop_held_from(st: &mut State, host: Host) {
+    st.net.faults.held.retain(|((src, _), _)| *src != host);
+    st.net.unpowered.retain(|(_, src, _)| *src != host);
+}

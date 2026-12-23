@@ -49,7 +49,7 @@ pub(crate) use self::connect::{
     reset_aborted,
 };
 pub(crate) use self::faults::{
-    add_latency, clog, heal, heal_all, partition, rebind_nat, reset, set_udp_faults,
+    add_latency, clog, drop_held_from, heal, heal_all, partition, rebind_nat, reset, set_udp_faults,
 };
 pub(crate) use self::options::{attach_program, keepalive_due, set_option};
 pub(crate) use self::packet::power_back;
@@ -357,9 +357,10 @@ pub(crate) struct Net {
     closed_in_flight: Vec<(SimHandle, Host, Duration)>,
     // The machines that are powered off: they answer nothing.
     pub(crate) down: BTreeSet<Host>,
-    // Stream packets that reached a machine with no power, in order: TCP
-    // retransmits them until it boots (see `packet::power_back`).
-    unpowered: Vec<(Host, Packet)>,
+    // Stream packets that reached a machine with no power, in order, with
+    // that machine and the sender's: TCP retransmits them until it boots
+    // (see `packet::power_back`), unless the sender loses power too.
+    unpowered: Vec<(Host, Host, Packet)>,
     // A running hash of every datagram sent on the network, in order.
     datagram_digest: u64,
     pub(crate) faults: Faults,
@@ -426,11 +427,15 @@ pub(crate) enum Packet {
     },
     Fin {
         to: SimHandle,
+        // The sender's machine, which a held FIN dies with when it loses power.
+        from_host: Host,
         to_host: Host,
         closed: bool,
     },
     Rst {
         to: SimHandle,
+        // As for `Fin`.
+        from_host: Host,
         to_host: Host,
     },
     Datagram {

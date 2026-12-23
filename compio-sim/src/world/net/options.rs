@@ -314,7 +314,18 @@ pub(crate) fn keepalive_due(st: &mut State, h: SimHandle) {
         Probe::Answered => heard(st, h),
         Probe::Reset => {
             let to_host = st.socket(h).map_or(st.host, |s| s.host);
-            arrive(st, Packet::Rst { to: h, to_host });
+            // From the peer's machine, which answered the probe.
+            let from_host = stream_mut(st, h)
+                .and_then(|s| s.peer_host)
+                .unwrap_or(to_host);
+            arrive(
+                st,
+                Packet::Rst {
+                    to: h,
+                    from_host,
+                    to_host,
+                },
+            );
             return;
         }
         Probe::Lost => {

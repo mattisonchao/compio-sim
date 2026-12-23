@@ -59,6 +59,19 @@ pub(super) fn dest_host(packet: &Packet) -> Host {
     }
 }
 
+/// The machine a stream packet comes from; a datagram has none here.
+pub(super) fn src_host(packet: &Packet) -> Option<Host> {
+    match packet {
+        Packet::Syn { from_host, .. }
+        | Packet::Data { from_host, .. }
+        | Packet::Fin { from_host, .. }
+        | Packet::Rst { from_host, .. } => Some(*from_host),
+        // A SYN-ACK comes from the server's machine.
+        Packet::SynAck { server_host, .. } => Some(*server_host),
+        Packet::Datagram { .. } => None,
+    }
+}
+
 /// The machine of the peer of `h`, a connected stream socket, which its
 /// packets go to whether or not the peer's socket still exists.
 pub(super) fn peer_host(st: &State, h: SimHandle) -> Host {
@@ -165,7 +178,7 @@ pub(super) fn release(st: &mut State, link: Option<(Host, Host)>) {
         // A machine with no power takes it behind what it already waits
         // for: see `power_back`.
         if st.net.down.contains(&l.1) {
-            st.net.unpowered.push((l.1, packet));
+            st.net.unpowered.push((l.1, l.0, packet));
             continue;
         }
         let faults = &mut st.net.faults;
@@ -182,11 +195,11 @@ pub(super) fn release(st: &mut State, link: Option<(Host, Host)>) {
 /// would.
 pub(crate) fn power_back(st: &mut State, host: Host) {
     let (now, mut keep) = (st.now, Vec::new());
-    for (h, packet) in std::mem::take(&mut st.net.unpowered) {
+    for (h, src, packet) in std::mem::take(&mut st.net.unpowered) {
         if h == host {
             st.schedule(now, Event::Net(packet));
         } else {
-            keep.push((h, packet));
+            keep.push((h, src, packet));
         }
     }
     st.net.unpowered = keep;

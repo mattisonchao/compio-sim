@@ -12,7 +12,7 @@ use super::close::{Late, abort_after_close, connection_over, peer_fin_after_clos
 use super::connect::clear_connect_timeout;
 use super::crossing::{Crossing, crossing};
 use super::options::{arm_keepalive, clear_keepalive, heard};
-use super::packet::{PEER_HOST, dest_host, flow_hash, is_unix, transmit_from};
+use super::packet::{PEER_HOST, dest_host, flow_hash, is_unix, src_host, transmit_from};
 use super::unix::listener_for;
 use super::{Addr, Kind, Packet, Received, Socket, SocketState, Stream};
 use crate::Stream as RandomStream;
@@ -65,8 +65,9 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
     // to boot, as TCP retransmits it; a datagram is lost.
     let dst = dest_host(&packet);
     if st.net.down.contains(&dst) {
-        if !matches!(packet, Packet::Datagram { .. }) {
-            st.net.unpowered.push((dst, packet));
+        // Only a stream packet has a sending machine here (`src_host`).
+        if let Some(src) = src_host(&packet) {
+            st.net.unpowered.push((dst, src, packet));
         }
         return;
     }
@@ -247,6 +248,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     let after = st.net.closed_route(client, st.now).1;
                     let rst = Packet::Rst {
                         to: server,
+                        from_host: client_host,
                         to_host: server_host,
                     };
                     transmit_from(st, client_host, unix, after, rst);
@@ -309,6 +311,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     let unix = is_unix(st, from);
                     let rst = Packet::Rst {
                         to: from,
+                        from_host: to_host,
                         to_host: from_host,
                     };
                     transmit_from(st, to_host, unix, after, rst);
@@ -319,6 +322,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             to,
             to_host,
             closed,
+            ..
         } => {
             let unix = is_unix(st, to);
             // A FIN again on close changes nothing; a reset TCP socket is closed.
@@ -468,6 +472,7 @@ fn answer_from_reset(st: &mut State, to: SimHandle, to_host: Host) {
             after,
             Packet::Rst {
                 to: peer,
+                from_host: to_host,
                 to_host: back,
             },
         );

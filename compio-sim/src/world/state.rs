@@ -19,8 +19,8 @@ mod disk_ops;
 mod handles;
 
 pub(super) use self::disk_ops::OpDesc;
-pub(crate) use self::handles::HandleHasher;
 use self::handles::HandleMap;
+pub(crate) use self::handles::IdHasher;
 
 /// Latency ranges of the world.
 #[derive(Debug, Clone)]

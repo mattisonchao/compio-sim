@@ -21,6 +21,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   has no TCP level and a TCP socket no UDP level (`ENOPROTOOPT`, or
   `EOPNOTSUPP` to get one on an IPv4 socket), instead of keeping such
   options (#212).
+- A TCP socket refuses the multicast TTL and interface with `EINVAL`, and
+  the IPv6 multicast hop limit and interface with `ENOPROTOOPT`, as on
+  Linux, instead of keeping them (#213).
 
 ### Changed
 
@@ -29,7 +32,7 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   0.4.12: a cancelled write that lands where it has no room now fails, and
   an op cut by a power loss no longer runs after the restart (#200, #202).
 - Seeds whose code sets options on a socket that Linux refuses can replay
-  differently than in 0.4.12: the calls fail as on Linux (#212).
+  differently than in 0.4.12: the calls fail as on Linux (#212, #213).
 
 ## 0.4.12 (2026-12-23)
 

@@ -72,4 +72,22 @@ conformance! {
             assert_eq!(set(&s, level, name, 1), Err(libc::ENOPROTOOPT), "{domain:?} {ty:?}");
         }
     }
+
+    /// Pins: a TCP socket refuses the multicast TTL and interface with EINVAL (IPv4 and IPv6 sockets) and the IPv6 multicast hop limit and interface with ENOPROTOOPT, and keeps their defaults; the multicast loop it takes.
+    async fn a_tcp_socket_refuses_multicast_options() {
+        for domain in [Domain::IPV4, Domain::IPV6] {
+            let s = socket(domain, Type::STREAM);
+            for name in [libc::IP_MULTICAST_TTL, libc::IP_MULTICAST_IF] {
+                assert_eq!(set(&s, libc::IPPROTO_IP, name, 3), Err(libc::EINVAL), "{domain:?} {name}");
+            }
+            assert_eq!(get(&s, libc::IPPROTO_IP, libc::IP_MULTICAST_TTL), Ok(1));
+            assert_eq!(set(&s, libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP, 0), Ok(()));
+        }
+        let s = socket(Domain::IPV6, Type::STREAM);
+        for name in [libc::IPV6_MULTICAST_HOPS, libc::IPV6_MULTICAST_IF] {
+            assert_eq!(set(&s, libc::IPPROTO_IPV6, name, 3), Err(libc::ENOPROTOOPT), "{name}");
+        }
+        assert_eq!(get(&s, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS), Ok(1));
+        assert_eq!(set(&s, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP, 0), Ok(()));
+    }
 }

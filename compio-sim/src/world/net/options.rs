@@ -70,6 +70,7 @@ pub(crate) fn set_option(
         }
         _ => {}
     }
+    refuse_on_tcp(st.socket(h)?, level, name)?;
     st.socket_mut(h)?.setsockopt(level, name, value)?;
     if matches!(
         (level, name),
@@ -82,6 +83,25 @@ pub(crate) fn set_option(
         arm_keepalive(st, h);
     }
     Ok(())
+}
+
+/// The multicast options a TCP socket refuses, as Linux does: the IPv4
+/// multicast TTL and interface with `EINVAL`, the IPv6 hop limit and
+/// interface with `ENOPROTOOPT`. A level the socket lacks fails first.
+fn refuse_on_tcp(socket: &Socket, level: i32, name: i32) -> io::Result<()> {
+    socket.check_level(level, false)?;
+    if socket.kind != Kind::Stream || socket.is_unix() {
+        return Ok(());
+    }
+    match (level, name) {
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL | libc::IP_MULTICAST_IF) => {
+            Err(errno(libc::EINVAL))
+        }
+        (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS | libc::IPV6_MULTICAST_IF) => {
+            Err(errno(libc::ENOPROTOOPT))
+        }
+        _ => Ok(()),
+    }
 }
 
 impl Socket {

@@ -121,6 +121,9 @@ pub(crate) struct State {
     pub(crate) net: net::Net,
     // The disk of each host, made at its first use.
     pub(crate) disks: BTreeMap<Host, Disk>,
+    // The file mode creation mask a process set with `umask`, while it lives;
+    // `None` is the code outside any process. Unset, Linux's 022.
+    pub(crate) umasks: BTreeMap<Option<crate::process::Process>, u32>,
 }
 
 impl State {
@@ -139,6 +142,7 @@ impl State {
             owners: BTreeMap::new(),
             net: net::Net::default(),
             disks: BTreeMap::new(),
+            umasks: BTreeMap::new(),
         }
     }
 
@@ -169,6 +173,8 @@ impl State {
 
     /// A process died: close everything it opened, as its OS would.
     pub(crate) fn close_owned_by(&mut self, process: crate::process::Process) {
+        // A new incarnation starts with the default mask, as a new process does.
+        self.umasks.remove(&Some(process));
         let owned: Vec<_> = self
             .owners
             .iter()

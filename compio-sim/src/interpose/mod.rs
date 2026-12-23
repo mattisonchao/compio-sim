@@ -12,7 +12,8 @@
 //! - [`entropy`]: `getrandom`, `getentropy` and `syscall(SYS_getrandom, ..)`
 //!   hand out bytes from the simulation's entropy stream.
 //! - [`ids`]: `getuid`, `geteuid`, `getgid` and `getegid` name the user and
-//!   group that own the simulated files.
+//!   group that own the simulated files, and `umask` is each simulated
+//!   process's own.
 //! - [`host`]: `gethostname` and `uname`'s node name are the calling process's
 //!   machine's name.
 //! - [`passwd`]: `getpwuid`, `getpwnam` and their `_r` forms answer from a

@@ -43,7 +43,8 @@ pub use self::image::{DiskImage, ImageEntry};
 /// are enforced.
 pub(crate) const UID: u32 = 1000;
 pub(crate) const GID: u32 = 1000;
-const UMASK: u32 = 0o022;
+/// The file mode creation mask a process starts with, as on Linux.
+pub(crate) const DEFAULT_UMASK: u32 = 0o022;
 const MAX_SYMLINKS: usize = 40;
 /// The largest offset Linux takes: `loff_t` is signed.
 const MAX_OFFSET: u64 = i64::MAX.unsigned_abs();
@@ -301,6 +302,8 @@ pub(crate) struct Fs {
     rename_ordering: RenameOrdering,
     // The time of the op being run, for the times it leaves on inodes.
     now: Duration,
+    // The file mode creation mask of the process the op runs for.
+    umask: u32,
 }
 
 impl Fs {
@@ -317,6 +320,7 @@ impl Fs {
             sector: 512,
             rename_ordering: RenameOrdering::Strict,
             now,
+            umask: DEFAULT_UMASK,
         };
         let mut image = DiskImage::default();
         image
@@ -345,6 +349,11 @@ impl Fs {
     /// Set the time the next op leaves on the inodes it changes.
     pub(crate) fn set_now(&mut self, now: Duration) {
         self.now = now;
+    }
+
+    /// Set the mask the next op clears from the modes of what it creates.
+    pub(crate) fn set_umask(&mut self, umask: u32) {
+        self.umask = umask;
     }
 
     fn new_inode(&mut self, kind: Kind, mode: u32, now: Duration) -> u64 {

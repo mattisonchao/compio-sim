@@ -158,6 +158,18 @@ impl World {
         self.with_state(|st| net::release_on_close(st, h));
     }
 
+    /// `umask` for the calling process: sets its file mode creation mask,
+    /// which the simulated disks apply to what it creates, and returns the
+    /// previous one.
+    pub(crate) fn set_umask(&self, mask: u32) -> u32 {
+        self.with_state(|st| {
+            let old = st.umask();
+            let process = st.process;
+            st.umasks.insert(process, mask & 0o777);
+            old
+        })
+    }
+
     /// Whether `h` is a socket (and not a file or directory).
     pub(crate) fn is_socket(&self, h: SimHandle) -> bool {
         self.state.borrow().socket(h).is_ok()

@@ -115,10 +115,20 @@ impl State {
         self.disks.get_mut(&self.host).expect("made above")
     }
 
+    /// The file mode creation mask of the calling process.
+    pub(crate) fn umask(&self) -> u32 {
+        self.umasks
+            .get(&self.process)
+            .copied()
+            .unwrap_or(fs::DEFAULT_UMASK)
+    }
+
     pub(crate) fn fs(&mut self) -> &mut Fs {
         let now = self.file_time();
+        let umask = self.umask();
         let fs = &mut self.disk_mut().fs;
         fs.set_now(now);
+        fs.set_umask(umask);
         fs
     }
 

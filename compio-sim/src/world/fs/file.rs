@@ -9,7 +9,7 @@ use compio::driver::op::{Mode, OFlags};
 use compio::driver::sim::SimHandle;
 
 use super::path::{c_path, parent, trailing_slash};
-use super::{ChangeOp, Dirty, Fs, KEPT_FLAGS, Kind, MAX_OFFSET, OpenFile, UMASK, WriteSync};
+use super::{ChangeOp, Dirty, Fs, KEPT_FLAGS, Kind, MAX_OFFSET, OpenFile, WriteSync};
 use crate::world::errno;
 
 impl Fs {
@@ -28,7 +28,7 @@ impl Fs {
         }
         self.check_parent(&path)?;
         self.check_writable(&parent(&path))?;
-        let ino = self.new_inode(Kind::Socket, 0o755 & !UMASK, now);
+        let ino = self.new_inode(Kind::Socket, 0o755 & !self.umask, now);
         self.change(ChangeOp::Add { path, ino });
         Ok(ino)
     }
@@ -64,7 +64,7 @@ impl Fs {
                 None => return Err(errno(libc::ENOENT)),
             }
             self.check_writable(&dir)?;
-            let ino = self.new_inode(Kind::File, mode.as_raw_mode() & 0o7777 & !UMASK, now);
+            let ino = self.new_inode(Kind::File, mode.as_raw_mode() & 0o7777 & !self.umask, now);
             let path = dir.join(format!("#{ino}"));
             return Ok(self.opened(ino, path, read, write, flags));
         }
@@ -121,7 +121,8 @@ impl Fs {
                 }
                 self.check_parent(&resolved)?;
                 self.check_writable(&parent(&resolved))?;
-                let ino = self.new_inode(Kind::File, mode.as_raw_mode() & 0o7777 & !UMASK, now);
+                let ino =
+                    self.new_inode(Kind::File, mode.as_raw_mode() & 0o7777 & !self.umask, now);
                 self.change(ChangeOp::Add {
                     path: resolved.clone(),
                     ino,

@@ -9,7 +9,7 @@ use compio::driver::op::Mode;
 use compio::driver::sim::SimDirEntry;
 
 use super::path::{Dot, PATH_MAX, cpath, last_is_dot, parent, trailing_slash};
-use super::{ChangeOp, Fs, Kind, RenameOrdering, UMASK};
+use super::{ChangeOp, Fs, Kind, RenameOrdering};
 use crate::world::errno;
 
 impl Fs {
@@ -26,7 +26,7 @@ impl Fs {
         }
         self.check_parent(&path)?;
         self.check_writable(&parent(&path))?;
-        let ino = self.new_inode(Kind::Dir, mode.as_raw_mode() & 0o7777 & !UMASK, now);
+        let ino = self.new_inode(Kind::Dir, mode.as_raw_mode() & 0o7777 & !self.umask, now);
         self.change(ChangeOp::Add { path, ino });
         Ok(())
     }

@@ -25,6 +25,9 @@
 //! - [`dup`]: `dup`, `dup2`, `dup3` and `fcntl(F_DUPFD)` of a simulated
 //!   socket's fd make another fd of the same socket.
 //! - `posix_fadvise` on a simulated file is recorded in its disk's trace.
+//! - [`close`]: `fclose`, `freopen`, `close_range`, `closefrom` and
+//!   `syscall(SYS_close)` close fds as `close` does, so the driver hears of
+//!   each close of a simulated socket.
 //!
 //! The functions must never panic or unwind: they are called through C
 //! signatures.
@@ -32,6 +35,7 @@
 #![allow(unsafe_code)]
 
 pub(crate) mod clock;
+mod close;
 mod dup;
 mod elf;
 pub(crate) mod entropy;
@@ -42,4 +46,7 @@ mod socket_io;
 mod support;
 mod syscall;
 
-pub(crate) use self::support::{internal, is_internal, lookup, real, self_test, set_errno};
+pub(crate) use self::support::{
+    errno, internal, is_internal, lookup, lookup_optional, real, real_optional, self_test,
+    set_errno,
+};

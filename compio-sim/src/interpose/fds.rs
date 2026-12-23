@@ -113,16 +113,14 @@ fn identity(fd: c_int) -> Option<Identity> {
     Some((stat.st_dev, stat.st_ino))
 }
 
-/// `close(2)`.
+/// Readies `fd` for a close that is about to happen, as every close does
+/// first; returns whether `fd` may be a placeholder, whose close the driver
+/// must hear of once it happened.
 ///
-/// # Safety
-///
-/// As for libc's function.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn close(fd: c_int) -> c_int {
-    // A simulated socket's address goes before close returns, as Linux's
-    // does, unless another fd still refers to the socket; the driver reports
-    // the rest of the close when it next runs.
+/// A simulated socket's address goes before the close returns, as Linux's
+/// does, unless another fd still refers to the socket; the driver reports
+/// the rest of the close when it next runs.
+pub(super) fn closing(fd: c_int) -> bool {
     let placeholder = may_be_placeholder(fd);
     if placeholder {
         let _ = simulated_socket(fd, |world, h| {
@@ -132,6 +130,28 @@ pub unsafe extern "C" fn close(fd: c_int) -> c_int {
             Ok(())
         });
     }
+    placeholder
+}
+
+/// Forgets every fd from `first` to `last` that was made inside a
+/// simulation, as [`forget`] does one.
+pub(super) fn forget_range(first: c_int, last: c_int) {
+    if COUNT.load(Ordering::Acquire) == 0 || first > last {
+        return;
+    }
+    let mut fds = recorded();
+    fds.retain(|fd, _| !(first..=last).contains(fd));
+    COUNT.store(fds.len(), Ordering::Release);
+}
+
+/// `close(2)`.
+///
+/// # Safety
+///
+/// As for libc's function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn close(fd: c_int) -> c_int {
+    let placeholder = closing(fd);
     forget(fd);
     let real = real!(c"close" as unsafe extern "C" fn(c_int) -> c_int);
     // SAFETY: forwarded unchanged.

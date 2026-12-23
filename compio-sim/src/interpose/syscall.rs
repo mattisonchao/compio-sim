@@ -10,13 +10,15 @@
 //!   when that escape is let through is recorded like any real fd made
 //!   inside, and `SYS_io_uring_enter` and `SYS_io_uring_register` on it are
 //!   escapes of their own (`io_uring_enter`, `io_uring_register`).
+//! - `SYS_close` and `SYS_close_range` close fds as `close` and
+//!   `close_range` do (see [`close`]).
 //!
 //! Every other call goes straight to libc.
 
 use libc::{c_int, c_long, c_void};
 
 use crate::interpose::escape::{Verdict, check, deny};
-use crate::interpose::{entropy, fds, real};
+use crate::interpose::{close, entropy, fds, real};
 
 /// What happens to a call by number before it reaches libc.
 enum Route {
@@ -70,14 +72,18 @@ pub unsafe extern "C" fn syscall(
     a5: c_long,
     a6: c_long,
 ) -> c_long {
+    let real = real!(c"syscall" as unsafe extern "C" fn(c_long, ...) -> c_long);
+    // SAFETY: forwarded unchanged; the kernel reads only the arguments the
+    // call has.
+    let forward = || unsafe { real(number, a1, a2, a3, a4, a5, a6) };
+    if close::is_close(number) {
+        return close::by_number(number, [a1, a2, a3], forward);
+    }
     let verdict = match route(number, a1, a2) {
         Route::Done(result) => return result,
         Route::Forward(verdict) => verdict,
     };
-    let real = real!(c"syscall" as unsafe extern "C" fn(c_long, ...) -> c_long);
-    // SAFETY: forwarded unchanged; the kernel reads only the arguments the
-    // call has.
-    let result = unsafe { real(number, a1, a2, a3, a4, a5, a6) };
+    let result = forward();
     if let Some(verdict) = verdict
         && let Ok(fd) = c_int::try_from(result)
     {

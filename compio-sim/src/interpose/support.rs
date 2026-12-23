@@ -44,6 +44,40 @@ macro_rules! real {
 }
 pub(crate) use real;
 
+// Marks a function libc lacks in a lookup slot: any address that is no
+// function.
+const MISSING: *mut c_void = std::ptr::dangling_mut::<u8>().cast();
+
+/// Finds the real libc function `name` once and caches it in `slot`, as
+/// [`lookup`] does; `None` if libc has none, as older glibc and musl lack
+/// some.
+pub(crate) fn lookup_optional(slot: &AtomicPtr<c_void>, name: &CStr) -> Option<*mut c_void> {
+    let mut found = slot.load(Ordering::Acquire);
+    if found.is_null() {
+        // SAFETY: as in `lookup`.
+        found = unsafe { libc::dlsym(libc::RTLD_NEXT, name.as_ptr()) };
+        if found.is_null() {
+            found = MISSING;
+        }
+        slot.store(found, Ordering::Release);
+    }
+    (found != MISSING).then_some(found)
+}
+
+/// Looks up the real libc function `$name` with the C signature `$ty`, as
+/// [`real!`] does; `None` if libc has none.
+macro_rules! real_optional {
+    ($name:literal as $ty:ty) => {{
+        static SLOT: ::std::sync::atomic::AtomicPtr<::std::ffi::c_void> =
+            ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+        $crate::interpose::lookup_optional(&SLOT, $name).map(|found| {
+            // SAFETY: `$ty` is the C signature of the libc function `$name`.
+            unsafe { ::std::mem::transmute::<*mut ::std::ffi::c_void, $ty>(found) }
+        })
+    }};
+}
+pub(crate) use real_optional;
+
 thread_local! {
     // Set while compio-sim itself calls interposed functions on purpose, so
     // that they forward to libc and are never reported as escapes.
@@ -65,6 +99,12 @@ pub(crate) fn internal<T>(f: impl FnOnce() -> T) -> T {
     }
     let _reset = Reset(INTERNAL.with(|internal| internal.replace(true)));
     f()
+}
+
+/// The calling thread's `errno`.
+pub(crate) fn errno() -> libc::c_int {
+    // SAFETY: `__errno_location` returns this thread's errno.
+    unsafe { *libc::__errno_location() }
 }
 
 /// Sets `errno` for the calling thread.

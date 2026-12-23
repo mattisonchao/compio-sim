@@ -10,7 +10,7 @@ use super::arrive::{stream_mut, wake_writer};
 use super::bind::{forget_route, release_port};
 use super::connect::clear_connect_timeout;
 use super::options::clear_keepalive;
-use super::packet::{transmit, transmit_from};
+use super::packet::{PEER_HOST, peer_host, transmit, transmit_from};
 use super::{Addr, FIN_WAIT_TIMEOUT, Kind, Packet, Socket, SocketState, TimeWait};
 use crate::world::{Host, Object, State, errno};
 
@@ -118,11 +118,13 @@ pub(crate) fn shutdown(st: &mut State, h: SimHandle, how: Shutdown) -> io::Resul
         wake_writer(stream);
         stream.fin_first = !stream.eof;
         if let Some(peer) = stream.peer {
+            let to_host = peer_host(st, h);
             transmit(
                 st,
                 h,
                 Packet::Fin {
                     to: peer,
+                    to_host,
                     closed: false,
                 },
             );
@@ -408,19 +410,16 @@ fn close_stream(
     if stream.reset && !unix {
         return Duration::ZERO;
     }
+    let to_host = stream.peer_host.expect(PEER_HOST);
     // Closing with unread data resets the connection, as Linux does.
-    if force_reset || !stream.inbox.is_empty() {
-        transmit_from(st, src, unix, stream.last_arrival, Packet::Rst { to: peer })
+    let packet = if force_reset || !stream.inbox.is_empty() {
+        Packet::Rst { to: peer, to_host }
     } else {
-        transmit_from(
-            st,
-            src,
-            unix,
-            stream.last_arrival,
-            Packet::Fin {
-                to: peer,
-                closed: true,
-            },
-        )
-    }
+        Packet::Fin {
+            to: peer,
+            to_host,
+            closed: true,
+        }
+    };
+    transmit_from(st, src, unix, stream.last_arrival, packet)
 }

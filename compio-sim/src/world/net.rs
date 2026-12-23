@@ -29,6 +29,7 @@ mod arrive;
 mod bind;
 mod close;
 mod connect;
+mod crossing;
 mod faults;
 mod options;
 mod packet;
@@ -191,6 +192,8 @@ enum SocketState {
 #[derive(Default)]
 struct Stream {
     peer: Option<SimHandle>,
+    // The peer's machine, which packets to it go to, its socket gone or not.
+    peer_host: Option<Host>,
     inbox: VecDeque<u8>,
     readers: Waiters,
     // The peer sent FIN: reads return 0 once the inbox is empty.
@@ -402,20 +405,29 @@ pub(crate) enum Packet {
         client: SimHandle,
         // The client's machine, even once its socket is gone.
         client_host: Host,
+        // The server's machine.
+        server_host: Host,
         attempt: u64,
         result: io::Result<SimHandle>,
     },
+    // `to_host`: the receiver's machine, its socket gone or not.
     Data {
         from: SimHandle,
+        // The sender's machine, which an RST in answer goes back to, its
+        // socket gone or not.
+        from_host: Host,
         to: SimHandle,
+        to_host: Host,
         data: Vec<u8>,
     },
     Fin {
         to: SimHandle,
+        to_host: Host,
         closed: bool,
     },
     Rst {
         to: SimHandle,
+        to_host: Host,
     },
     Datagram {
         sender: SimHandle,

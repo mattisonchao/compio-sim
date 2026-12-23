@@ -45,19 +45,32 @@ pub(super) fn is_unix(st: &State, h: SimHandle) -> bool {
     st.socket(h).is_ok_and(Socket::is_unix)
 }
 
-/// The host a packet is for, if its socket still exists.
-fn dest_host(st: &State, packet: &Packet) -> Option<Host> {
+/// The host a packet is for: each carries it, so that the link applies
+/// whether or not the receiving socket still exists.
+fn dest_host(packet: &Packet) -> Host {
     match packet {
-        Packet::Syn { to_host, .. } | Packet::Datagram { to_host, .. } => Some(*to_host),
+        Packet::Syn { to_host, .. }
+        | Packet::Datagram { to_host, .. }
+        | Packet::Data { to_host, .. }
+        | Packet::Fin { to_host, .. }
+        | Packet::Rst { to_host, .. } => *to_host,
         // A SYN-ACK goes back to the client's machine, its socket gone or not.
-        Packet::SynAck { client_host, .. } => Some(*client_host),
-        Packet::Data { to, .. } | Packet::Fin { to, .. } | Packet::Rst { to } => st
-            .socket(*to)
-            .ok()
-            .map(|s| s.host)
-            .or_else(|| st.net.closing_host(*to)),
+        Packet::SynAck { client_host, .. } => *client_host,
     }
 }
+
+/// The machine of the peer of `h`, a connected stream socket, which its
+/// packets go to whether or not the peer's socket still exists.
+pub(super) fn peer_host(st: &State, h: SimHandle) -> Host {
+    match st.socket(h).map(|s| &s.state) {
+        Ok(SocketState::Stream(s)) => s.peer_host.expect(PEER_HOST),
+        _ => panic!("compio-sim: a packet to the peer of {h:?}, not a connected stream"),
+    }
+}
+
+/// Every simulated stream with a peer learns its machine in its handshake
+/// (`socketpair` makes kernel sockets, not simulated ones).
+pub(super) const PEER_HOST: &str = "compio-sim: a connected stream knows its peer's machine";
 
 /// Send a packet from host `src` that arrives no earlier than `after`, and
 /// return when it arrives (`after` if it does not). A Unix socket packet is
@@ -82,7 +95,7 @@ pub(super) fn transmit_from(
     if let Packet::Datagram { data, .. } = &packet {
         st.net.digest_datagram(data);
     }
-    let dst = dest_host(st, &packet).unwrap_or(src);
+    let dst = dest_host(&packet);
     let link = (src, dst);
     let datagram = matches!(packet, Packet::Datagram { .. });
     if src != dst && st.net.faults.blocked.contains(&link) {

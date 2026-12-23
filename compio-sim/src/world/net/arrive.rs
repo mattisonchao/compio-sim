@@ -8,17 +8,16 @@ use compio::driver::sim::{OpId, SimHandle};
 use socket2::SockAddr;
 
 use super::bind::{forget_route, release_port};
-use super::close::{
-    Late, abort_after_close, connection_over, hold_in_time_wait, peer_fin_after_close,
-};
+use super::close::{Late, abort_after_close, connection_over, peer_fin_after_close};
 use super::connect::clear_connect_timeout;
+use super::crossing::{Crossing, crossing};
 use super::options::{arm_keepalive, clear_keepalive, heard};
 use super::packet::{flow_hash, is_unix, transmit_from};
 use super::unix::listener_for;
 use super::{Addr, Kind, Packet, Received, Socket, SocketState, Stream};
 use crate::Stream as RandomStream;
 use crate::world::tcp_info::Counters;
-use crate::world::{Host, Object, State, errno};
+use crate::world::{Object, State, errno};
 
 /// The receiver of `sender`'s bytes read (or dropped) `n` of them: they
 /// leave the sender's buffers, and a write waiting for room may go on.
@@ -125,6 +124,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         options: st.socket(l).map(|s| s.options.clone()).unwrap_or_default(),
                         state: SocketState::Stream(Stream {
                             peer: Some(client),
+                            peer_host: Some(from_host),
                             last_arrival: st.now,
                             last_heard: st.now,
                             counters: Counters::new(st.now),
@@ -144,7 +144,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     }
                     Ok(conn)
                 }
-                None => match crossing(st, client, attempt, &from, to_host, &to) {
+                None => match crossing(st, client, attempt, &from, from_host, to_host, &to) {
                     Crossing::Open(peer) => Ok(peer),
                     Crossing::Crossed => return,
                     Crossing::Aborted => Err(errno(libc::ECONNABORTED)),
@@ -161,6 +161,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 Packet::SynAck {
                     client,
                     client_host: from_host,
+                    server_host: to_host,
                     attempt,
                     result,
                 },
@@ -175,6 +176,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
         Packet::SynAck {
             client,
             client_host,
+            server_host,
             attempt,
             result,
         } => match st.socket_mut(client) {
@@ -201,6 +203,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                         let (read_shut, write_shut) = socket.idle_shut;
                         socket.state = SocketState::Stream(Stream {
                             peer: Some(server),
+                            peer_host: Some(server_host),
                             connect_pending: true,
                             read_shut,
                             write_shut,
@@ -233,11 +236,21 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 if let Ok(server) = result {
                     let unix = is_unix(st, server);
                     let after = st.net.closed_route(client, st.now).1;
-                    transmit_from(st, client_host, unix, after, Packet::Rst { to: server });
+                    let rst = Packet::Rst {
+                        to: server,
+                        to_host: server_host,
+                    };
+                    transmit_from(st, client_host, unix, after, rst);
                 }
             }
         },
-        Packet::Data { from, to, data } => {
+        Packet::Data {
+            from,
+            from_host,
+            to,
+            to_host,
+            data,
+        } => {
             match st.objects.get_mut(&to) {
                 Some(Object::Socket(Socket {
                     state: SocketState::Stream(s),
@@ -269,16 +282,19 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                 _ => {
                     // The receiver is gone: answer with a RST, from its
                     // machine and behind what it sent before it closed.
-                    let (closed_host, after) = st.net.closed_route(to, st.now);
+                    let after = st.net.closed_route(to, st.now).1;
                     abort_after_close(st, to, Late::Data);
+                    // Back to the sender's machine, its socket gone or not.
                     let unix = is_unix(st, from);
-                    let host =
-                        closed_host.unwrap_or_else(|| st.socket(from).map_or(st.host, |s| s.host));
-                    transmit_from(st, host, unix, after, Packet::Rst { to: from });
+                    let rst = Packet::Rst {
+                        to: from,
+                        to_host: from_host,
+                    };
+                    transmit_from(st, to_host, unix, after, rst);
                 }
             }
         }
-        Packet::Fin { to, closed } => {
+        Packet::Fin { to, closed, .. } => {
             let unix = is_unix(st, to);
             // A FIN again on close changes nothing; a reset TCP socket is closed.
             if let Some(s) = stream_mut(st, to).filter(|s| unix || !s.reset) {
@@ -295,7 +311,7 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             heard(st, to);
             // Keep-alive probes in CLOSE_WAIT until closed both ways (`Socket::probing`).
         }
-        Packet::Rst { to } => {
+        Packet::Rst { to, .. } => {
             if !break_connection(st, to) {
                 abort_after_close(st, to, Late::Reset);
             }
@@ -395,97 +411,6 @@ fn port_unreachable(st: &mut State, sender: SimHandle, to: &Addr) {
         d.error = Some(libc::ECONNREFUSED);
         d.readers.wake_all();
     }
-}
-
-/// What a SYN that no listener takes finds at its destination.
-enum Crossing {
-    /// A socket whose own connect is under way to the SYN's source: the two
-    /// open the connection together (a socket that connects to its own
-    /// address meets itself).
-    Open(SimHandle),
-    /// The other SYN of a simultaneous open that already paired the two.
-    Crossed,
-    /// A socket that meets itself, shut down for writing: the connect is
-    /// aborted.
-    Aborted,
-    /// Nothing that takes it: the connect is refused.
-    None,
-}
-
-/// A SYN from `client`, sent from `from`, reached `to` on `to_host`, where
-/// nothing listens. As on Linux, a TCP socket there in SYN-SENT towards
-/// `from` answers it as a simultaneous open: it is connected at once, and
-/// the SYN-ACK connects the client. A socket that connects to its own
-/// address does this with itself.
-fn crossing(
-    st: &mut State,
-    client: SimHandle,
-    attempt: u64,
-    from: &Addr,
-    to_host: Host,
-    to: &Addr,
-) -> Crossing {
-    let Addr::Inet(_) = to else {
-        return Crossing::None;
-    };
-    // The SYN of an attempt that was given up opens nothing.
-    if st
-        .socket(client)
-        .is_ok_and(|c| c.connect_attempt != attempt)
-    {
-        return Crossing::None;
-    }
-    let Some(target) = st.net.lookup(Kind::Stream, to_host, to) else {
-        return Crossing::None;
-    };
-    if matches!(
-        st.socket(client),
-        Ok(Socket {
-            state: SocketState::Stream(Stream { peer: Some(p), .. }),
-            ..
-        }) if *p == target
-    ) {
-        return Crossing::Crossed;
-    }
-    let Ok(socket) = st.socket_mut(target) else {
-        return Crossing::None;
-    };
-    if !matches!(socket.state, SocketState::Connecting { result: None, .. })
-        || socket.peer.as_ref() != Some(from)
-    {
-        return Crossing::None;
-    }
-    let (read_shut, write_shut) = socket.idle_shut;
-    // As on Linux, a socket shut down for writing before it connected
-    // can't open with itself: the connection ends at once in TIME_WAIT,
-    // which holds the address.
-    if target == client && write_shut {
-        hold_in_time_wait(st, client);
-        return Crossing::Aborted;
-    }
-    if target != client {
-        let SocketState::Connecting { waker, .. } = std::mem::replace(
-            &mut socket.state,
-            SocketState::Stream(Stream {
-                peer: Some(client),
-                connect_pending: true,
-                read_shut,
-                write_shut,
-                ..Default::default()
-            }),
-        ) else {
-            unreachable!()
-        };
-        waker.wake();
-        clear_connect_timeout(st, target);
-        heard(st, target);
-        let now = st.now;
-        if let Some(s) = stream_mut(st, target) {
-            s.counters = Counters::new(now);
-        }
-        arm_keepalive(st, target);
-    }
-    Crossing::Open(target)
 }
 
 /// `addr` as a socket of `family` names it: an IPv6 socket names an IPv4

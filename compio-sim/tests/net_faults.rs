@@ -580,3 +580,118 @@ fn a_fin_in_flight_when_a_reset_hits_is_dropped() {
         })
         .unwrap();
 }
+
+/// Data sent to a socket that is gone and holds no TIME_WAIT (it aborted
+/// with `SO_LINGER` zero) still crosses the link: a partition holds it,
+/// and the RST it draws, so the client learns of the reset only once the
+/// partition heals, as on Linux.
+#[test]
+fn data_to_a_gone_socket_crosses_the_link() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            process::spawn_on(m, "server", || async {
+                let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                let (conn, _) = listener.accept().await.unwrap();
+                sleep(Duration::from_millis(20)).await;
+                // An abortive close: an RST, and no TIME_WAIT.
+                socket2::SockRef::from(&conn)
+                    .set_linger(Some(Duration::ZERO))
+                    .unwrap();
+                drop(conn);
+                std::future::pending::<()>().await;
+            });
+            sleep(Duration::from_millis(1)).await;
+            let mut conn = TcpStream::connect("server:80").await.unwrap();
+            sleep(Duration::from_millis(10)).await;
+            // Cut before the server aborts: its RST is held.
+            net::partition(m, Group::outside());
+            sleep(Duration::from_millis(50)).await;
+            // Held by the partition too: the client hears nothing.
+            conn.write_all(b"more").await.unwrap();
+            let heard = timeout(Duration::from_secs(1), conn.read(Vec::with_capacity(8))).await;
+            assert!(
+                heard.is_err(),
+                "the reset reached the client through the partition"
+            );
+            net::heal_all();
+            let BufResult(r, _) = timeout(Duration::from_secs(5), conn.read(Vec::with_capacity(8)))
+                .await
+                .unwrap();
+            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+        })
+        .unwrap();
+}
+
+/// Both ends gone: the server aborted while a one-way partition held its
+/// RST, and the client wrote, then closed first, holding its port. The
+/// RST the client's data draws from the gone server goes to the client's
+/// machine, over the link, where the partition holds it: the client's
+/// port stays held until the partition heals.
+#[test]
+fn a_reset_to_a_gone_sender_crosses_the_link() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let s = machine::add("server", dc);
+            let c = machine::add("client", dc);
+            let server_ip = s.ip();
+            process::spawn_on(s, "server", || async {
+                let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                let (conn, _) = listener.accept().await.unwrap();
+                sleep(Duration::from_millis(20)).await;
+                socket2::SockRef::from(&conn)
+                    .set_linger(Some(Duration::ZERO))
+                    .unwrap();
+                drop(conn);
+                std::future::pending::<()>().await;
+            });
+            sleep(Duration::from_millis(1)).await;
+            let held = Rc::new(Cell::new(None));
+            let freed = Rc::new(Cell::new(None));
+            let (h, f) = (held.clone(), freed.clone());
+            process::spawn_on(c, "client", move || {
+                let (h, f) = (h.clone(), f.clone());
+                async move {
+                    let port = SocketAddr::from(([0, 0, 0, 0], 40000));
+                    let sock = compio::net::TcpSocket::new_v4().await.unwrap();
+                    sock.bind(port).await.unwrap();
+                    let mut conn = sock.connect(SocketAddr::new(server_ip, 80)).await.unwrap();
+                    sleep(Duration::from_millis(50)).await;
+                    // The server is gone by now; its RST is held.
+                    conn.write_all(b"more").await.unwrap();
+                    drop(conn);
+                    sleep(Duration::from_millis(200)).await;
+                    let try_bind = || {
+                        let s = socket2::Socket::new(
+                            socket2::Domain::IPV4,
+                            socket2::Type::STREAM,
+                            None,
+                        )
+                        .unwrap();
+                        s.bind(&port.into())
+                    };
+                    h.set(Some(try_bind().is_err()));
+                    sleep(Duration::from_secs(2)).await;
+                    f.set(Some(try_bind().is_ok()));
+                }
+            });
+            sleep(Duration::from_millis(10)).await;
+            net::partition_oneway(s, c);
+            sleep(Duration::from_millis(500)).await;
+            assert_eq!(
+                held.get(),
+                Some(true),
+                "the client's port is freed during the partition"
+            );
+            net::heal_all();
+            sleep(Duration::from_secs(3)).await;
+            assert_eq!(
+                freed.get(),
+                Some(true),
+                "the client's port is freed once the RST arrives"
+            );
+        })
+        .unwrap();
+}

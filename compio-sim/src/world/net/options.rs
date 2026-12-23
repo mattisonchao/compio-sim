@@ -304,7 +304,8 @@ pub(crate) fn keepalive_due(st: &mut State, h: SimHandle) {
     match probe(st, h) {
         Probe::Answered => heard(st, h),
         Probe::Reset => {
-            arrive(st, Packet::Rst { to: h });
+            let to_host = st.socket(h).map_or(st.host, |s| s.host);
+            arrive(st, Packet::Rst { to: h, to_host });
             return;
         }
         Probe::Lost => {

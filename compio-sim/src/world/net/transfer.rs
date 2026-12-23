@@ -12,7 +12,7 @@ use socket2::SockAddr;
 use super::arrive::{named_by, read_by_peer, stream_mut};
 use super::bind::{autobind, source_ip};
 use super::connect::this_host;
-use super::packet::transmit;
+use super::packet::{peer_host, transmit};
 use super::socket::recv_control;
 use super::unix::unix_receiver;
 use super::waiters;
@@ -234,12 +234,15 @@ fn send_now(
             };
             // TCP accepts the first write after the peer closed; the closed
             // peer answers it with a RST, which fails the writes after.
+            let (from_host, to_host) = (st.socket(h)?.host, peer_host(st, h));
             transmit(
                 st,
                 h,
                 Packet::Data {
                     from: h,
+                    from_host,
                     to: peer,
+                    to_host,
                     data,
                 },
             );

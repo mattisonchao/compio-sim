@@ -277,7 +277,8 @@ pub(super) fn deliver(
         {
             continue;
         }
-        receivers.extend(st.net.group(*primary));
+        receivers.push(*primary);
+        receivers.extend_from_slice(st.net.members(*primary));
     }
     let mut delivered = false;
     for h in receivers {

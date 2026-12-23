@@ -303,6 +303,11 @@ impl Net {
         self.reuse.values().any(|members| members.contains(&h))
     }
 
+    /// The sockets other than `primary` that share its address.
+    pub(super) fn members(&self, primary: SimHandle) -> &[SimHandle] {
+        self.reuse.get(&primary).map_or(&[], Vec::as_slice)
+    }
+
     /// `primary` and the sockets that share its address.
     pub(super) fn group(&self, primary: SimHandle) -> Vec<SimHandle> {
         let mut group = vec![primary];

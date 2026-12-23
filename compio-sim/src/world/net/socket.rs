@@ -328,17 +328,19 @@ impl Socket {
 
 /// The buffer size Linux keeps for a `SO_SNDBUF` or `SO_RCVBUF` request: the
 /// request capped at the system maximum, doubled for bookkeeping overhead,
-/// and no smaller than the minimum. `getsockopt` reports it.
+/// and no smaller than the minimum. `getsockopt` reports it. As Linux
+/// (`min_t(u32, ..)`), the request is unsigned: -1 is a huge one.
 fn buffer_size(name: i32, value: &[u8]) -> io::Result<i32> {
     // The defaults of `net.core.wmem_max`/`rmem_max` and the kernel's
     // minimums.
-    const MAX: i32 = 212_992;
+    const MAX: u32 = 212_992;
     let min = if name == libc::SO_SNDBUF { 4608 } else { 2304 };
     let requested = match value.len() {
-        4.. => i32::from_ne_bytes(value[..4].try_into().expect("four bytes")),
+        4.. => u32::from_ne_bytes(value[..4].try_into().expect("four bytes")),
         _ => return Err(errno(libc::EINVAL)),
     };
-    Ok((requested.clamp(0, MAX) * 2).max(min))
+    let kept = i32::try_from(requested.min(MAX)).expect("the maximum fits");
+    Ok((kept * 2).max(min))
 }
 
 /// Whether the option `key` is a switch, which Linux keeps as 0 or 1.

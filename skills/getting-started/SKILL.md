@@ -173,7 +173,9 @@ impl<F: Future + 'static> hyper::rt::Executor<F> for Local {
     }
 }
 
-async fn h2_client(stream: TcpStream) -> Result<h2::client::SendRequest<compio::bytes::Bytes>, h2::Error> {
+async fn h2_client(
+    stream: TcpStream,
+) -> Result<h2::client::SendRequest<compio::bytes::Bytes>, h2::Error> {
     let (send, connection) = h2::client::handshake(tokio_io(stream)).await?;
     compio::runtime::spawn(async move {
         let _ = connection.await;
@@ -184,7 +186,9 @@ async fn h2_client(stream: TcpStream) -> Result<h2::client::SendRequest<compio::
 
 async fn hyper_client(
     stream: TcpStream,
-) -> hyper::Result<hyper::client::conn::http2::SendRequest<http_body_util::Full<compio::bytes::Bytes>>> {
+) -> hyper::Result<
+    hyper::client::conn::http2::SendRequest<http_body_util::Full<compio::bytes::Bytes>>,
+> {
     let io = hyper_util::rt::TokioIo::new(tokio_io(stream));
     let (send, connection) = hyper::client::conn::http2::handshake(Local, io).await?;
     compio::runtime::spawn(async move {
@@ -195,10 +199,10 @@ async fn hyper_client(
 }
 ```
 
-h2 0.4.21, hyper 1.13.1 (HTTP/2, with hyper-util 0.1.22 and tokio-util 0.7.20) and tracing-subscriber 0.3.24 were checked this way under network faults: their runs, and their TRACE logs with timestamps, replay from the seed.
+This code is built and run by `tests/http.rs` in this skill's crate: a request over h2 and one over hyper between two simulated machines, with the same trace for two runs of a seed. h2 0.4.21, hyper 1.13.1 (HTTP/2, with hyper-util 0.1.22 and tokio-util 0.7.20) and tracing-subscriber 0.3.24 were checked this way under network faults: their runs, and their TRACE logs with timestamps, replay from the seed.
 
-## Limits of 0.1
+## What the simulation controls
 
-The simulation controls only time and randomness. Sockets, files, `spawn_blocking` and other threads still use the kernel and real time. The simulation waits up to `Builder::io_grace` (100 ms) of real time for them before it reports a deadlock. Tests that use them run, but are not guaranteed to replay from their seed.
+Without `--cfg compio_sim`, the simulation controls only time and randomness: sockets, files, `spawn_blocking` and other threads still use the kernel and real time. The simulation waits up to `Builder::io_grace` (100 ms) of real time for them before it reports a deadlock. Tests that use them run, but are not guaranteed to replay from their seed.
 
 With `--cfg compio_sim`, a `spawn_blocking` closure runs on the simulation thread instead, after the runtime's driver poll and outside of the driver, so it replays. It may submit operations, such as another `spawn_blocking`, and spawn tasks; they run once it returns. It must not wait on anything the simulation produces (a channel, a socket's peer, a timer), since no other task runs and virtual time stands still until it returns, and it must not cancel its own `spawn_blocking` task.

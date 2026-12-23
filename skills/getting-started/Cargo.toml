@@ -10,7 +10,16 @@ publish = false
 compio = { workspace = true, features = ["runtime", "time"] }
 
 [dev-dependencies]
+compio = { workspace = true, features = ["io-compat", "net", "bytes"] }
 compio-sim.workspace = true
+# For the section on futures- and tokio-style crates (tests/http.rs).
+h2 = "0.4.21"
+http.workspace = true
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["client", "server", "http2"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+tokio = { version = "1", default-features = false }
+tokio-util = { version = "0.7.20", features = ["compat"] }
 
 [lints]
 workspace = true

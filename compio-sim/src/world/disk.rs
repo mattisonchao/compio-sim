@@ -95,6 +95,8 @@ pub enum CrashPoint {
     /// The operation does not happen; it fails with `EIO`.
     Before,
     /// The operation happens and returns its result, then power is lost.
+    /// An operation cancelled before it completes ends there: power is lost
+    /// then, whether a write of it landed or not.
     After,
 }
 

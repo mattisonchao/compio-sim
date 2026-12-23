@@ -359,3 +359,30 @@ fn an_op_in_flight_when_power_is_lost_fails_after_the_restart() {
         assert_eq!(renames, [Some(Err(libc::EIO))]);
     });
 }
+
+/// A write that `crash_at(.., After)` chose and that is cancelled before it
+/// completes still ends, so power is lost then: after its bytes, when it
+/// lands, or with nothing written, when it does not.
+#[test]
+fn a_crash_after_a_cancelled_write_still_loses_power() {
+    use compio_sim::fs::{CrashPoint, DiskOp, OpFilter};
+
+    for land in [true, false] {
+        run(0, async |disk| {
+            let mut file = durable_file(disk).await;
+            let writes = OpFilter::any().under("/data/f").kinds([DiskOp::Write]);
+            if land {
+                disk.land_cancelled_at(1, writes.clone());
+            }
+            disk.crash_at(1, CrashPoint::After, writes);
+            let write = file.write_all_at(b"new".to_vec(), 0);
+            let res = compio::time::timeout(Duration::from_nanos(1), write).await;
+            assert!(res.is_err(), "the write finished first");
+            compio::time::sleep(Duration::from_millis(1)).await;
+            assert!(disk.is_crashed(), "land {land}: no power loss");
+            let last = disk.trace("/data/f").last().map(|e| e.result);
+            let expected = if land { Ok(3) } else { Err(libc::ECANCELED) };
+            assert_eq!(last, Some(Some(expected)));
+        });
+    }
+}

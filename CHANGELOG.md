@@ -49,6 +49,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   when both were ready depended on the seeds run before (#231). The docs
   and the determinism skill say to use `select_biased!` in place of
   `select!` under simulation.
+- A disk op that `Disk::crash_at(.., CrashPoint::After, ..)` chose, and
+  that is cancelled before it completes, loses power when it ends, whether
+  its write landed or not, instead of never (#234).
 
 ### Changed
 
@@ -70,6 +73,8 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - Seeds whose code uses `compio::time::timeout` can replay differently than
   in 0.4.12: when the result and the deadline are ready in the same poll,
   `timeout` now always returns the result (#231).
+- Seeds that cancel a disk op chosen by a `crash_at` after it can replay
+  differently than in 0.4.12: power is lost then (#234).
 - compio-sim depends on compio-dst 0.19.2-dst.5.1 (was 0.19.2-dst.5), whose
   `timeout` polls its future before its deadline (#231). Code built with
   compio-sim takes the same version.

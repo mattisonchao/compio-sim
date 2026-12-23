@@ -18,7 +18,8 @@ impl State {
     /// A disk op was cancelled before it completed. A write may still land,
     /// as the kernel may already have taken it: for sure when
     /// `land_cancelled_at` chose it, else with the disk's probability. A
-    /// write still in flight when a crash cut the power never lands.
+    /// write still in flight when a crash cut the power never lands. The op
+    /// ends here: a `crash_at` after it loses power now, landed or not.
     pub(in crate::world) fn cancel_disk_op(&mut self, gate: Gate) {
         if gate.lost {
             return;
@@ -35,6 +36,9 @@ impl State {
             _ => Err(libc::ECANCELED),
         };
         self.disk_mut().finish(gate.entry, result);
+        if gate.crash_after {
+            self.crash();
+        }
     }
 
     /// Write `data` to `file` at `offset`, as a write op that runs, or one

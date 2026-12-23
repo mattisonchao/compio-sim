@@ -15,7 +15,7 @@
 use libc::c_int;
 
 use crate::interpose::fds::{forget, may_be_placeholder, release_on_close, simulated_socket};
-use crate::interpose::real;
+use crate::interpose::{in_forked_child, real};
 
 /// Records `new`, which libc just made as a duplicate of `fd`, as another
 /// fd of the same simulated socket when `fd` is one of the caller's.
@@ -44,6 +44,9 @@ pub unsafe extern "C" fn dup(fd: c_int) -> c_int {
 /// numbered `new`. A simulated socket that `new` named is closed first, as
 /// the interposed `close` closes it.
 fn dup_onto(fd: c_int, new: c_int, call: impl FnOnce() -> c_int) -> c_int {
+    if in_forked_child() {
+        return call();
+    }
     // Decided before the call: afterwards `new` names `fd`'s pipe, and the
     // driver no longer takes it for the socket it replaced.
     let replaced = new != fd && may_be_placeholder(new);

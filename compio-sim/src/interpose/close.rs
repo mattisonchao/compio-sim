@@ -17,7 +17,9 @@ use libc::{FILE, c_char, c_int, c_long, c_uint};
 
 use crate::interpose::fds::{closing, forget, forget_range, may_be_placeholder};
 use crate::interpose::fds::{release_on_close, simulated_socket};
-use crate::interpose::{errno, internal, is_internal, real, real_optional, set_errno};
+use crate::interpose::{
+    errno, in_forked_child, internal, is_internal, real, real_optional, set_errno,
+};
 
 /// Runs `f`, then puts errno back as it was.
 fn keeping_errno<T>(f: impl FnOnce() -> T) -> T {
@@ -35,6 +37,9 @@ fn report() {
 /// Closes the fd behind `stream` by `call`, which closes it whether or not
 /// it succeeds, as `fclose` and `freopen` do.
 fn stream_close<T>(stream: *mut FILE, release: bool, call: impl FnOnce() -> T) -> T {
+    if in_forked_child() {
+        return call();
+    }
     let fd = keeping_errno(|| {
         if stream.is_null() {
             return -1;
@@ -161,7 +166,7 @@ fn close_fds<T>(
     closed: impl FnOnce(&T) -> bool,
 ) -> T {
     // Sets close-on-exec instead of closing.
-    if flags & libc::CLOSE_RANGE_CLOEXEC as c_int != 0 || first > last {
+    if in_forked_child() || flags & libc::CLOSE_RANGE_CLOEXEC as c_int != 0 || first > last {
         return call();
     }
     let first = RawFd::try_from(first).unwrap_or(RawFd::MAX);
@@ -272,6 +277,9 @@ pub(super) fn by_number(
     [a1, a2, a3]: [c_long; 3],
     call: impl FnOnce() -> c_long,
 ) -> c_long {
+    if in_forked_child() {
+        return call();
+    }
     // The kernel takes each fd as an `unsigned int`.
     let fd = |arg: c_long| arg as c_uint;
     match number {

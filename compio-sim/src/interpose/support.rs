@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_void};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use super::{clock, elf, entropy};
 
@@ -127,7 +127,13 @@ pub(crate) fn self_test() {
     use std::sync::OnceLock;
 
     static RESULT: OnceLock<Result<(), String>> = OnceLock::new();
-    let result = RESULT.get_or_init(|| internal(probe));
+    // A simulation built in a forked child is the child's own: the hooks
+    // work there again.
+    FORKED.store(false, Ordering::Relaxed);
+    let result = RESULT.get_or_init(|| {
+        watch_forks();
+        internal(probe)
+    });
     if let Err(message) = result {
         panic!("compio-sim: {message}");
     }
@@ -209,4 +215,29 @@ fn probe_interposition() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+// Set in a child that this process forks once a simulation was built.
+static FORKED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn mark_forked() {
+    FORKED.store(true, Ordering::Relaxed);
+}
+
+/// Has every child this process forks from now on mark itself, for
+/// [`in_forked_child`].
+fn watch_forks() {
+    // SAFETY: registers a child handler that only stores to an atomic.
+    unsafe { libc::pthread_atfork(None, None, Some(mark_forked)) };
+}
+
+/// Whether this process is a child forked from one that ran a simulation.
+///
+/// Such a child runs only until it execs or exits, often only to close fds
+/// first, and only the thread that forked lives on in it: a lock another
+/// thread held at the fork stays held there for good. The hooks take no lock
+/// and allocate nothing there, and only forward to libc, until the child
+/// builds a simulation of its own.
+pub(crate) fn in_forked_child() -> bool {
+    FORKED.load(Ordering::Relaxed)
 }

@@ -47,6 +47,6 @@ mod support;
 mod syscall;
 
 pub(crate) use self::support::{
-    errno, internal, is_internal, lookup, lookup_optional, real, real_optional, self_test,
-    set_errno,
+    errno, in_forked_child, internal, is_internal, lookup, lookup_optional, real, real_optional,
+    self_test, set_errno,
 };

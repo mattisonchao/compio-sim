@@ -351,6 +351,8 @@ pub(crate) struct Net {
     // At most the earliest end of a TIME_WAIT entry, so that expiring them
     // walks the list only when one may have ended.
     time_wait_earliest: Duration,
+    // How many TIME_WAIT entries hold each (host, port).
+    time_wait_ports: BTreeMap<(Host, u16), usize>,
     // The machines that are powered off: they answer nothing.
     pub(crate) down: BTreeSet<Host>,
     // A running hash of every datagram sent on the network, in order.

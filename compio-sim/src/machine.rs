@@ -185,7 +185,9 @@ pub fn current() -> Option<Machine> {
 ///
 /// With `--cfg compio_sim`, its sockets vanish without a FIN or RST, so
 /// peers keep half-open connections until their own timeouts, and its disk
-/// loses what was not synced, as `fs::Disk::power_loss` does.
+/// loses what was not synced, as `fs::Disk::power_loss` does. Its disk ops
+/// still in flight are cut: they fail with `EIO`, and a write of them never
+/// lands.
 pub fn kill(machine: Machine) {
     let Some(processes) = context::with(|shared| {
         let mut cluster = shared.cluster.borrow_mut();

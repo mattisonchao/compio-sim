@@ -18,7 +18,8 @@ impl State {
     /// A disk op was cancelled before it completed. A write may still land,
     /// as the kernel may already have taken it: for sure when
     /// `land_cancelled_at` chose it, else with the disk's probability. A
-    /// write still in flight when a crash cut the power never lands.
+    /// write still in flight when a crash cut the power never lands. The op
+    /// ends here: a `crash_at` after it loses power now, landed or not.
     pub(in crate::world) fn cancel_disk_op(&mut self, gate: Gate) {
         if gate.lost {
             return;
@@ -35,6 +36,9 @@ impl State {
             _ => Err(libc::ECANCELED),
         };
         self.disk_mut().finish(gate.entry, result);
+        if gate.crash_after {
+            self.crash();
+        }
     }
 
     /// Write `data` to `file` at `offset`, as a write op that runs, or one
@@ -107,8 +111,19 @@ impl State {
         }
         // An op in flight was cut by the power loss, or targets a disk that
         // is gone: it fails, and never runs on the restarted disk.
+        self.lose_in_flight();
         let disk = self.disk_mut();
         disk.crashed = false;
+        if let Some(image) = image {
+            disk.fs.boot(image);
+        }
+    }
+
+    /// The power of the disk was cut: every op in flight on it fails with
+    /// `EIO`, traced so, when next polled, and a write of them that is
+    /// cancelled never lands.
+    pub(in crate::world) fn lose_in_flight(&mut self) {
+        let disk = self.disk_mut();
         let mut lost: Vec<usize> = Vec::new();
         for gate in disk.gates.values_mut().filter(|g| !g.lost) {
             gate.lost = true;
@@ -116,9 +131,6 @@ impl State {
         }
         for entry in lost {
             disk.finish(entry, Err(libc::EIO));
-        }
-        if let Some(image) = image {
-            disk.fs.boot(image);
         }
     }
 
@@ -156,8 +168,14 @@ impl State {
                     now,
                 );
                 match admit {
-                    Admit::Fail(e) => {
+                    Admit::Fail {
+                        errno: e,
+                        crash_after,
+                    } => {
                         self.disk_mut().finish(entry, Err(e));
+                        if crash_after {
+                            self.crash();
+                        }
                         return Poll::Ready(Err(errno(e)));
                     }
                     Admit::CrashBefore => {
@@ -237,7 +255,10 @@ impl State {
             now,
         );
         let (res, crash_after) = match admit {
-            Admit::Fail(e) => (Err(errno(e)), false),
+            Admit::Fail {
+                errno: e,
+                crash_after,
+            } => (Err(errno(e)), crash_after),
             Admit::CrashBefore => {
                 self.crash();
                 (Err(errno(libc::EIO)), false)

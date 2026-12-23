@@ -380,3 +380,66 @@ fn a_reset_from_a_closed_socket_does_not_overtake_its_fin() {
         })
         .unwrap();
 }
+
+/// A server that replies and closes while it cannot reach the client: the
+/// partition, one way, holds its reply and FIN, the client's data still
+/// reaches the closed socket, and the RST that answers waits behind them.
+/// `fault` cuts the link from the server to the client; `heal` restores it.
+fn reply_and_close_through(fault: fn(Machine), heal: fn(Machine)) {
+    sim(0)
+        .block_on(async move {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            let replied = Rc::new(Cell::new(false));
+            let r = replied.clone();
+            process::spawn_on(m, "server", move || {
+                let r = r.clone();
+                async move {
+                    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                    let (mut conn, _) = listener.accept().await.unwrap();
+                    let BufResult(res, _) = conn.read_exact(vec![0u8; 5]).await;
+                    res.unwrap();
+                    fault(machine::current().unwrap());
+                    conn.write_all(b"reply").await.unwrap();
+                    drop(conn);
+                    r.set(true);
+                }
+            });
+            sleep(Duration::from_millis(1)).await;
+            let mut conn = TcpStream::connect("server:80").await.unwrap();
+            conn.write_all(b"hello").await.unwrap();
+            while !replied.get() {
+                sleep(Duration::from_millis(1)).await;
+            }
+            sleep(Duration::from_millis(10)).await;
+            // Reaches the closed socket, which answers with a RST.
+            conn.write_all(b"more").await.unwrap();
+            sleep(Duration::from_millis(100)).await;
+            heal(m);
+            let start = time::elapsed();
+            let read = timeout(Duration::from_secs(5), conn.read_to_end(Vec::new())).await;
+            let BufResult(res, buf) =
+                read.expect("the reply and the end arrive soon after the heal");
+            assert_eq!(res.unwrap(), 5, "the reply, then the end");
+            assert_eq!(buf, b"reply");
+            assert!(time::elapsed() - start < Duration::from_secs(1));
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_reset_from_a_closed_socket_waits_behind_a_partitioned_fin() {
+    reply_and_close_through(
+        |m| net::partition_oneway(m, Group::outside()),
+        |_| net::heal_all(),
+    );
+}
+
+#[test]
+fn a_reset_from_a_closed_socket_waits_behind_a_clogged_fin() {
+    // The clog holds both ways for 300 ms; it ends on its own.
+    reply_and_close_through(
+        |m| net::clog(m, Group::outside(), Duration::from_millis(300)),
+        |_| {},
+    );
+}

@@ -34,6 +34,13 @@
 //! `rand`, `getrandom`, TLS libraries) is seeded from the simulation. Calls
 //! that go around compio to the real machine are reported; see [`escape`].
 //!
+//! A simulated socket closes when libc closes its last fd: `close`, `dup2`,
+//! `dup3`, `fclose`, `freopen`, `close_range`, `closefrom`, or `syscall`
+//! with `SYS_close` or `SYS_close_range`. A close made by a raw system call
+//! without libc (rustix's `linux_raw` backend, its default on Linux, or
+//! inline assembly) is not seen when it happens: the socket stays open,
+//! holding its address, until the next close the simulation sees.
+//!
 //! With `--cfg compio_sim`, a closure given to
 //! `compio::runtime::spawn_blocking` runs inline on the simulation thread,
 //! not on a pool of threads. No other task runs and virtual time does not

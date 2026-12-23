@@ -3,6 +3,17 @@
 Each release that adds a feature is the next minor version; patch versions
 only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
+## 0.4.14 (unreleased)
+
+### Fixed
+
+- A simulated socket's fd closed by `fclose`, `freopen`, `close_range`,
+  `closefrom`, or `syscall` with `SYS_close` or `SYS_close_range` closes
+  the socket at once, as `close` does: the peer sees the close and the
+  address is free, instead of the socket staying open until another close
+  (#247). A close by a raw system call without libc is still seen only at
+  the next close; the escapes skill describes it.
+
 ## 0.4.13 (unreleased)
 
 ### Fixed

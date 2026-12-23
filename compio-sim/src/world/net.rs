@@ -48,6 +48,7 @@ mod settings;
 mod socket;
 mod stream;
 mod table;
+mod time_wait;
 mod transfer;
 mod unix;
 mod waiters;
@@ -330,12 +331,7 @@ pub(crate) struct Net {
     keepalives: BTreeMap<SimHandle, (Duration, u64)>,
     // TCP connections closed by the side that closed first, which hold
     // their address until they leave TIME_WAIT.
-    time_wait: Vec<TimeWait>,
-    // At most the earliest end of a TIME_WAIT entry, so that expiring them
-    // walks the list only when one may have ended.
-    time_wait_earliest: Duration,
-    // How many TIME_WAIT entries hold each (host, port).
-    time_wait_ports: BTreeMap<(Host, u16), usize>,
+    time_wait: time_wait::TimeWaits,
     // Sockets closed lately, the host they were on, and when the last
     // packet they sent arrives: a RST they answer with arrives no earlier.
     closed_in_flight: Vec<(SimHandle, Host, Duration)>,

@@ -160,7 +160,7 @@ pub(super) fn hold_in_time_wait(st: &mut State, h: SimHandle) {
     };
     if let Some(duration) = st.config.time_wait
         && let Some(Addr::Inet(addr)) = socket.local
-        && !st.net.time_wait.iter().any(|t| t.conn == h)
+        && st.net.time_wait.get(h).is_none()
     {
         let entry = TimeWait {
             host: socket.host,
@@ -356,17 +356,9 @@ fn enter_time_wait(st: &mut State, h: SimHandle, socket: &Socket) {
 /// The peer's FIN reached `conn`, a socket that closed first: its
 /// connection leaves FIN_WAIT for TIME_WAIT, which starts now.
 pub(super) fn peer_fin_after_close(st: &mut State, conn: SimHandle) {
-    let (now, duration) = (st.now, st.config.time_wait);
-    if let Some(t) = st
-        .net
-        .time_wait
-        .iter_mut()
-        .find(|t| t.conn == conn && !t.fin_received && t.until > now)
-        && let Some(duration) = duration
-    {
-        t.fin_received = true;
-        t.until = now + duration;
-        st.net.time_wait_earliest = st.net.time_wait_earliest.min(t.until);
+    if let Some(duration) = st.config.time_wait {
+        let now = st.now;
+        st.net.time_wait.fin_received(conn, now, now + duration);
     }
 }
 
@@ -382,8 +374,14 @@ pub(super) enum Late {
 /// by default), and data ends it in FIN_WAIT, where nothing more can be
 /// read: its address is free.
 pub(super) fn abort_after_close(st: &mut State, conn: SimHandle, late: Late) {
-    st.net
-        .retain_time_wait(|t| t.conn != conn || (t.fin_received && late == Late::Data));
+    let ends = st
+        .net
+        .time_wait
+        .get(conn)
+        .is_some_and(|t| !(t.fin_received && late == Late::Data));
+    if ends {
+        st.net.time_wait.remove(conn);
+    }
 }
 
 /// Returns when the last packet it sends arrives, zero if it sends none.

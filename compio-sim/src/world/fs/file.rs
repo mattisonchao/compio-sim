@@ -8,16 +8,23 @@ use std::time::Duration;
 use compio::driver::op::{Mode, OFlags};
 use compio::driver::sim::SimHandle;
 
-use super::path::{joined, parent, trailing_slash};
+use super::path::{c_path, parent, trailing_slash};
 use super::{ChangeOp, Dirty, Fs, KEPT_FLAGS, Kind, MAX_OFFSET, OpenFile, UMASK, WriteSync};
 use crate::world::errno;
 
 impl Fs {
-    /// Makes the file of a Unix socket bound to `path`, and returns its inode.
+    /// Makes the file of a Unix socket bound to `path`, and returns its
+    /// inode. As Linux, the path is looked up as a new name: a name that is
+    /// there is in use, and a new one with a trailing slash is missing.
     pub(crate) fn make_socket_node(&mut self, path: &Path, now: Duration) -> io::Result<u64> {
-        let path = self.resolve(&joined(Path::new("/"), path), false)?;
+        let path = c_path(path)?;
+        let slash = trailing_slash(&path);
+        let path = self.resolve_path(Path::new("/"), &path, false)?;
         if self.lookup(&path).is_some() {
             return Err(errno(libc::EADDRINUSE));
+        }
+        if slash {
+            return Err(errno(libc::ENOENT));
         }
         self.check_parent(&path)?;
         self.check_writable(&parent(&path))?;

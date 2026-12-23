@@ -1,6 +1,6 @@
 //! Paths: making them absolute and resolving their symlinks.
 
-use std::ffi::{CStr, OsStr};
+use std::ffi::{CStr, CString, OsStr};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -15,6 +15,11 @@ pub(super) const PATH_MAX: usize = 4096;
 
 pub(super) fn cpath(path: &CStr) -> &Path {
     Path::new(OsStr::from_bytes(path.to_bytes()))
+}
+
+/// `path` as the C string an op takes, as a Unix socket's name gives it.
+pub(super) fn c_path(path: &Path) -> io::Result<CString> {
+    CString::new(path.as_os_str().as_bytes()).map_err(|_| errno(libc::EINVAL))
 }
 
 /// Join `path` to `base` and resolve `.` and `..` lexically: the path an op
@@ -229,10 +234,13 @@ impl Fs {
         absolute(base, cpath(path))
     }
 
-    /// The inode at `path`, symlinks followed, and whether it is a socket's.
-    pub(crate) fn node(&self, path: &Path) -> Option<(u64, bool)> {
-        let path = self.resolve(&joined(Path::new("/"), path), true).ok()?;
-        let ino = self.lookup(&path)?;
-        Some((ino, self.inodes[&ino].kind == Kind::Socket))
+    /// The inode a Unix socket's `path` names, and whether it is a
+    /// socket's, looked up as Linux's `unix_find_bsd` does: symlinks
+    /// followed, a trailing slash asking for a directory, and the lookup's
+    /// own error (`ENOENT`, `ENOTDIR`, `EACCES`, ...) returned as it is.
+    pub(crate) fn socket_node(&self, path: &Path) -> io::Result<(u64, bool)> {
+        let path = self.resolve_path(Path::new("/"), &c_path(path)?, true)?;
+        let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
+        Ok((ino, self.inodes[&ino].kind == Kind::Socket))
     }
 }

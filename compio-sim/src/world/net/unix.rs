@@ -13,10 +13,11 @@ use crate::world::{Host, Object, State, errno};
 /// `unix_find_bsd`, a path finds the socket through its file, whatever
 /// the socket bound it as: a file renamed, linked, or reached through a
 /// symlink. Another live socket may have bound that name since, so the
-/// socket is the one found, and the name only names it as a peer. A
-/// missing path fails with `ENOENT`, and a file that is not a socket's, or
-/// whose socket is closed, with `ECONNREFUSED`. Other names are their own,
-/// with no socket found here.
+/// socket is the one found, and the name only names it as a peer. The
+/// path is looked up as any path, and fails with the lookup's error
+/// (`ENOENT`, `ENOTDIR`, `EACCES`, ...); a file that is not a socket's,
+/// or whose socket is closed, fails with `ECONNREFUSED`. Other names are
+/// their own, with no socket found here.
 pub(super) fn unix_target(
     st: &mut State,
     host: Host,
@@ -25,7 +26,7 @@ pub(super) fn unix_target(
     let Addr::Unix(Some(path)) = dest else {
         return Ok((dest.clone(), None));
     };
-    let (ino, socket) = st.fs().node(path).ok_or_else(|| errno(libc::ENOENT))?;
+    let (ino, socket) = st.fs().socket_node(path)?;
     let h = *st
         .net
         .unix_nodes

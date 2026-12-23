@@ -151,11 +151,6 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 
 ### Fixed
 
-- A TCP socket that a failure or an RST reset sends nothing when the
-  program closes it, as on Linux, instead of a FIN that its peer, after
-  0.4.14's change for #245, read as a clean end of the stream instead of
-  the reset. Seeds that close a reset connection can replay differently:
-  the peer sees no FIN after the reset.
 - A keep-alive probe across a link that `net::hold` keeps goes
   unanswered, as across a partition, so keep-alive gives up on a peer
   behind a hold after its retries (`ETIMEDOUT`), established or in
@@ -205,6 +200,18 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   from that socket's machine, behind the data and FIN it sent before it
   closed, instead of arriving first from the sender's own machine: the
   peer reads the reply and the end, then the reset, as on Linux (#268).
+- A SYN-ACK that reaches a client which gave up its connect, and the RST
+  that answers it, cross the link between the two machines, with its
+  latency, clogs and partitions, instead of staying on the server's
+  machine: the server's connection is reset after the round trip (#269).
+- A TCP socket whose connection was reset, or that keep-alive gave up on,
+  sends nothing when it is closed or its process is killed, as on Linux,
+  instead of a FIN that its peer read as a clean end of the stream in
+  place of its own reset (#271).
+- A FIN that reaches a TCP socket after its connection was reset is
+  dropped, as on Linux, instead of turning the reset's error into a clean
+  end of the stream: a FIN in flight when `net::reset` hits, or held by a
+  partition past a keep-alive timeout, no longer reads as `Ok(0)` (#272).
 
 ### Changed
 
@@ -230,6 +237,14 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - Seeds where data reaches a TCP socket after it closed can replay
   differently than in 0.4.13: the RST that answers arrives later, after
   the closed socket's FIN, and crosses the link's faults (#268).
+- Seeds where a client gives up a connect whose SYN reaches a listener
+  can replay differently than in 0.4.13: the server's side is reset
+  later (#269).
+- Seeds that close a TCP socket after its connection was reset can
+  replay differently than in 0.4.13: no FIN goes out (#271).
+- Seeds where a FIN reaches a TCP socket after its connection was reset
+  can replay differently than in 0.4.13: the read reports the reset
+  (#272).
 
 ## 0.4.13 (2026-12-24)
 

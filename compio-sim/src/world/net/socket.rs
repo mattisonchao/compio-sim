@@ -366,7 +366,6 @@ fn buffer_size(name: i32, value: &[u8]) -> io::Result<i32> {
     Ok((kept * 2).max(min))
 }
 
-/// Whether the option `key` is a switch, which Linux keeps as 0 or 1.
 /// The int value of an option set at `level`: Linux needs a whole int,
 /// except at the IPv4 level, which takes a single byte too.
 fn option_int(level: i32, value: &[u8]) -> io::Result<i32> {

@@ -23,7 +23,26 @@ impl Fs {
             Kind::Symlink => inode.target.as_os_str().len() as u64,
             Kind::Socket => 0,
         };
-        let nlink = self.entries.values().filter(|i| **i == ino).count();
+        let nlink = match inode.kind {
+            // As Linux: a directory's `.` and its parent's entry, and each
+            // subdirectory's `..`; none once it is removed.
+            Kind::Dir => self
+                .entries
+                .iter()
+                .find(|(_, i)| **i == ino)
+                .map_or(0, |(dir, _)| {
+                    2 + self
+                        .entries
+                        .iter()
+                        .filter(|(p, i)| {
+                            p.parent() == Some(dir.as_path())
+                                && *p != dir
+                                && self.inodes[*i].kind == Kind::Dir
+                        })
+                        .count()
+                }),
+            _ => self.entries.values().filter(|i| **i == ino).count(),
+        };
         let mut stat = zeroed_stat();
         stat.st_dev = 1;
         stat.st_ino = ino as _;

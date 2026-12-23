@@ -110,7 +110,14 @@ pub(crate) fn arrive(shared: &Shared, name: &str) -> Option<compio_sim_buggify::
             waker.wake();
         }
     }
+    // A task that stops waiting (its process killed, its future dropped)
+    // before the test takes it is no longer paused at the barrier.
+    let gone = Gone {
+        gate,
+        slot: slot.clone(),
+    };
     Some(Box::pin(async move {
+        let _gone = gone;
         let resume = poll_fn(|cx| {
             let mut slot = slot.borrow_mut();
             match slot.resume.take() {
@@ -131,6 +138,21 @@ pub(crate) fn arrive(shared: &Shared, name: &str) -> Option<compio_sim_buggify::
             }
         }
     }))
+}
+
+/// Takes a paused task off its barrier when it stops waiting there, so
+/// that [`Barrier::wait`] never hands it out.
+struct Gone {
+    gate: Rc<RefCell<Gate>>,
+    slot: Rc<RefCell<Slot>>,
+}
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        if let Ok(mut gate) = self.gate.try_borrow_mut() {
+            gate.arrived.retain(|s| !Rc::ptr_eq(s, &self.slot));
+        }
+    }
 }
 
 /// A barrier registered by a test: tasks that reach

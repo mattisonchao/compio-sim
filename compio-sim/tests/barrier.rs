@@ -202,3 +202,44 @@ fn an_unregistered_barrier_leaves_the_run_unchanged() {
         assert_eq!(without.digest(), with.digest(), "seed {seed}");
     }
 }
+
+/// A task that stops waiting at the barrier, because its process was killed
+/// or its future dropped, is no longer paused there: the test is handed
+/// only tasks that still wait.
+#[compio_sim::test]
+async fn a_task_gone_from_the_barrier_is_not_handed_out() {
+    let log = Rc::new(Log::default());
+    let barrier = Barrier::new("after-append");
+    let dc = machine::add_datacenter();
+    let m = machine::add("writer", dc);
+    let writer = process::spawn_on(m, "writer", {
+        let log = log.clone();
+        move || {
+            let log = log.clone();
+            async move { write(&log, 1).await }
+        }
+    });
+    // One more gives up on the barrier after a while.
+    compio::runtime::spawn(async {
+        timeout(
+            Duration::from_millis(5),
+            compio_sim_buggify::barrier("after-append"),
+        )
+        .await
+    })
+    .detach();
+    sleep(Duration::from_millis(10)).await;
+    assert_eq!(barrier.reached(), 2);
+    process::kill(writer);
+    sleep(Duration::from_millis(1)).await;
+    let log2 = log.clone();
+    compio::runtime::spawn(async move { write(&log2, 3).await }).detach();
+    let paused = timeout(Duration::from_secs(1), barrier.wait())
+        .await
+        .unwrap();
+    assert_eq!(paused.process(), None);
+    assert_eq!(barrier.reached(), 3);
+    paused.resume();
+    sleep(Duration::from_millis(1)).await;
+    assert_eq!(*log.acked.borrow(), [3]);
+}

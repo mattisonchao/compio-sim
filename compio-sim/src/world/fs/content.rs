@@ -3,15 +3,20 @@
 
 use std::collections::BTreeMap;
 
+use self::bytes::Bytes;
+
+mod bytes;
+
 /// The content of a file: its length, and the bytes written, as extents
 /// that neither overlap nor touch. Everything else below the length is a
 /// hole and reads as zeros, so a write at a large offset holds only the
-/// bytes it wrote.
+/// bytes it wrote. A clone shares the bytes, which each copy copies, a
+/// chunk at a time, only where it writes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Content {
     len: usize,
     // Extents by their first offset.
-    extents: BTreeMap<usize, Vec<u8>>,
+    extents: BTreeMap<usize, Bytes>,
 }
 
 impl Content {
@@ -20,7 +25,7 @@ impl Content {
         let len = data.len();
         let mut extents = BTreeMap::new();
         if len > 0 {
-            extents.insert(0, data);
+            extents.insert(0, Bytes::from_vec(data));
         }
         Self { len, extents }
     }
@@ -32,7 +37,7 @@ impl Content {
 
     /// The bytes held for the file: its length less its holes.
     pub(super) fn stored(&self) -> usize {
-        self.extents.values().map(Vec::len).sum()
+        self.extents.values().map(Bytes::len).sum()
     }
 
     /// How many blocks of `block` bytes hold data: those an extent reaches
@@ -73,7 +78,7 @@ impl Content {
         for (s, data) in self.overlapping(offset, end) {
             let from = s.max(offset);
             let to = (s + data.len()).min(end);
-            buf[from - offset..to - offset].copy_from_slice(&data[from - s..to - s]);
+            data.copy_to(from - s, &mut buf[from - offset..to - offset]);
         }
         n
     }
@@ -90,7 +95,7 @@ impl Content {
         if let Some((&s, extent)) = self.extents.range_mut(..=offset).next_back()
             && s + extent.len() >= end
         {
-            extent[offset - s..end - s].copy_from_slice(data);
+            extent.write_at(offset - s, data);
             return;
         }
         // The extents the write overlaps or touches become one.
@@ -102,7 +107,7 @@ impl Content {
             .map(|(s, _)| *s)
             .collect();
         let mut start = offset;
-        let mut merged = Vec::new();
+        let mut merged = Bytes::default();
         // The first of them is extended in place when it starts first.
         if let Some(&first) = touched.last()
             && first <= offset
@@ -116,13 +121,13 @@ impl Content {
             .chain([end, start + merged.len()])
             .max()
             .expect("the write's own end");
-        merged.resize(merged_end - start, 0);
+        merged.grow(merged_end - start);
         for s in touched {
             if let Some(extent) = self.extents.remove(&s) {
-                merged[s - start..s - start + extent.len()].copy_from_slice(&extent);
+                merged.write_bytes_at(s - start, &extent);
             }
         }
-        merged[offset - start..end - start].copy_from_slice(data);
+        merged.write_at(offset - start, data);
         self.extents.insert(start, merged);
     }
 
@@ -143,13 +148,13 @@ impl Content {
     pub(super) fn to_vec(&self) -> Vec<u8> {
         let mut data = vec![0; self.len];
         for (s, extent) in &self.extents {
-            data[*s..s + extent.len()].copy_from_slice(extent);
+            extent.copy_to(0, &mut data[*s..s + extent.len()]);
         }
         data
     }
 
     /// The extents that overlap `start..end`, in order.
-    fn overlapping(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &Vec<u8>)> {
+    fn overlapping(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &Bytes)> {
         // The extent that starts before `start` may reach into the range.
         let before = self
             .extents

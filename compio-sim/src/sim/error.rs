@@ -15,7 +15,8 @@ pub enum Error {
     /// real I/O finished within the grace period.
     #[error(
         "deadlock at virtual time {elapsed:?}: the future is pending, no task can run and no \
-         timer is pending"
+         timer is pending\nlook for a wait that nothing ends: a channel no task sends on, a net::hold or \
+         partition never released, a barrier never resumed"
     )]
     Deadlock {
         /// Virtual time elapsed when the deadlock was found.
@@ -34,7 +35,7 @@ pub enum Error {
     },
     /// The run made no progress: tasks kept waking each other without
     /// virtual time moving, or code busy-waited on the clock; see `cause`.
-    #[error("livelock at virtual time {elapsed:?}: {steps} {cause}")]
+    #[error("livelock at virtual time {elapsed:?}: {steps} {cause}\n{}", .cause.next_step())]
     Livelock {
         /// The limit that was reached: scheduler steps without time moving
         /// ([`Builder::livelock_limit`]), or clock reads in one step
@@ -52,7 +53,8 @@ pub enum Error {
     /// A `buggify!` failpoint was forced but no site reached it by the end
     /// of the run; see [`buggify`](mod@crate::buggify).
     #[error(
-        "forced site {} never reached; force only failpoints the run reaches, or allow it with \
+        "forced site {} never reached\nforce only failpoints the run reaches (a site built against \
+         another compio-sim-buggify version is never seen), or allow it with \
          compio_sim::buggify::allow_unreached",
         quoted(names)
     )]
@@ -94,4 +96,17 @@ pub enum LivelockCause {
     /// on the clock that never yields. See [`Builder::clock_spin`].
     #[error("clock reads in one scheduler step: code busy-waits on the clock")]
     ClockSpin,
+}
+
+impl LivelockCause {
+    /// What to do about it, for the error's message.
+    fn next_step(self) -> &'static str {
+        match self {
+            Self::Steps => {
+                "tasks keep waking each other without waiting on time or I/O: find the loop, or \
+                 raise Builder::livelock_limit"
+            }
+            Self::ClockSpin => "make the loop wait or yield, or tune Builder::clock_spin",
+        }
+    }
 }

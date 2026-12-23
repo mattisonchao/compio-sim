@@ -30,6 +30,7 @@ By default, the first escape fails the run. The call returns `EPERM` (a sleep re
 
 ```text
 compio-sim: `open` ("/etc/hosts") reached the real machine from inside the simulation
+use compio's API instead, or let it through with Escapes::fail().allow("open"); see compio_sim::escape
    ...
   12: my_crate::config::load
              at ./src/config.rs:40:5

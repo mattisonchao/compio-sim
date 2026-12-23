@@ -264,11 +264,14 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
                     read_by_peer(st, Some(from), data.len());
                 }
                 _ => {
-                    // The receiver is gone: answer with a RST.
+                    // The receiver is gone: answer with a RST, from its
+                    // machine and behind what it sent before it closed.
+                    let (closed_host, after) = st.net.closed_route(to, st.now);
                     abort_after_close(st, to, Late::Data);
                     let unix = is_unix(st, from);
-                    let host = st.socket(from).map_or(st.host, |s| s.host);
-                    transmit_from(st, host, unix, Duration::ZERO, Packet::Rst { to: from });
+                    let host =
+                        closed_host.unwrap_or_else(|| st.socket(from).map_or(st.host, |s| s.host));
+                    transmit_from(st, host, unix, after, Packet::Rst { to: from });
                 }
             }
         }

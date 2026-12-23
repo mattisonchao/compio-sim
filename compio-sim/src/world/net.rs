@@ -348,6 +348,9 @@ pub(crate) struct Net {
     // TCP connections closed by the side that closed first, which hold
     // their address until they leave TIME_WAIT.
     time_wait: Vec<TimeWait>,
+    // Sockets closed lately, the host they were on, and when the last
+    // packet they sent arrives: a RST they answer with arrives no earlier.
+    closed_in_flight: Vec<(SimHandle, Host, Duration)>,
     // The machines that are powered off: they answer nothing.
     pub(crate) down: BTreeSet<Host>,
     // A running hash of every datagram sent on the network, in order.

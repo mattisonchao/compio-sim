@@ -52,6 +52,7 @@ pub(crate) use self::faults::{
     add_latency, clog, heal, heal_all, partition, rebind_nat, reset, set_udp_faults,
 };
 pub(crate) use self::options::{attach_program, keepalive_due, set_option};
+pub(crate) use self::packet::power_back;
 pub(crate) use self::transfer::{recv, send};
 
 const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 32768..=60999;
@@ -356,6 +357,9 @@ pub(crate) struct Net {
     closed_in_flight: Vec<(SimHandle, Host, Duration)>,
     // The machines that are powered off: they answer nothing.
     pub(crate) down: BTreeSet<Host>,
+    // Stream packets that reached a machine with no power, in order: TCP
+    // retransmits them until it boots (see `packet::power_back`).
+    unpowered: Vec<(Host, Packet)>,
     // A running hash of every datagram sent on the network, in order.
     datagram_digest: u64,
     pub(crate) faults: Faults,

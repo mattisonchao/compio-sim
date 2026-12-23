@@ -47,7 +47,7 @@ pub(super) fn is_unix(st: &State, h: SimHandle) -> bool {
 
 /// The host a packet is for: each carries it, so that the link applies
 /// whether or not the receiving socket still exists.
-fn dest_host(packet: &Packet) -> Host {
+pub(super) fn dest_host(packet: &Packet) -> Host {
     match packet {
         Packet::Syn { to_host, .. }
         | Packet::Datagram { to_host, .. }
@@ -162,6 +162,12 @@ pub(super) fn release(st: &mut State, link: Option<(Host, Host)>) {
             keep.push((l, packet));
             continue;
         }
+        // A machine with no power takes it behind what it already waits
+        // for: see `power_back`.
+        if st.net.down.contains(&l.1) {
+            st.net.unpowered.push((l.1, packet));
+            continue;
+        }
         let faults = &mut st.net.faults;
         let at = faults.last.get(&l).copied().unwrap_or_default().max(now);
         faults.floor.insert(l, at);
@@ -169,4 +175,19 @@ pub(super) fn release(st: &mut State, link: Option<(Host, Host)>) {
         st.schedule(at, Event::Net(packet));
     }
     st.net.faults.held.extend(keep);
+}
+
+/// `host` booted: the stream packets that reached it while it had no power
+/// arrive now, in the order they came, as the senders' retransmissions
+/// would.
+pub(crate) fn power_back(st: &mut State, host: Host) {
+    let (now, mut keep) = (st.now, Vec::new());
+    for (h, packet) in std::mem::take(&mut st.net.unpowered) {
+        if h == host {
+            st.schedule(now, Event::Net(packet));
+        } else {
+            keep.push((h, packet));
+        }
+    }
+    st.net.unpowered = keep;
 }

@@ -12,7 +12,7 @@ use super::close::{Late, abort_after_close, connection_over, peer_fin_after_clos
 use super::connect::clear_connect_timeout;
 use super::crossing::{Crossing, crossing};
 use super::options::{arm_keepalive, clear_keepalive, heard};
-use super::packet::{PEER_HOST, flow_hash, is_unix, transmit_from};
+use super::packet::{PEER_HOST, dest_host, flow_hash, is_unix, transmit_from};
 use super::unix::listener_for;
 use super::{Addr, Kind, Packet, Received, Socket, SocketState, Stream};
 use crate::Stream as RandomStream;
@@ -61,6 +61,15 @@ pub(super) fn stream_mut(st: &mut State, h: SimHandle) -> Option<&mut Stream> {
 
 /// A packet reaches its destination.
 pub(crate) fn arrive(st: &mut State, packet: Packet) {
+    // A machine with no power answers nothing: a stream packet waits for it
+    // to boot, as TCP retransmits it; a datagram is lost.
+    let dst = dest_host(&packet);
+    if st.net.down.contains(&dst) {
+        if !matches!(packet, Packet::Datagram { .. }) {
+            st.net.unpowered.push((dst, packet));
+        }
+        return;
+    }
     match packet {
         Packet::Syn {
             client,

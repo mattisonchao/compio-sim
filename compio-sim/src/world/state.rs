@@ -256,6 +256,7 @@ impl State {
         let caller = std::mem::replace(&mut self.host, host);
         self.restart(None);
         self.host = caller;
+        crate::world::net::power_back(self, host);
     }
 
     /// Forget an object without closing it.

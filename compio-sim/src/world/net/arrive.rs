@@ -254,9 +254,20 @@ pub(crate) fn arrive(st: &mut State, packet: Packet) {
             match st.objects.get_mut(&to) {
                 Some(Object::Socket(Socket {
                     state: SocketState::Stream(s),
+                    family,
                     ..
                 })) => {
                     if s.reset {
+                        answer_from_reset(st, to, to_host);
+                        return;
+                    }
+                    // Data for a TCP socket that sent its FIN and is shut for
+                    // reading aborts the connection, as RFC 1122 asks and
+                    // Linux does (TCPABORTONDATA): the data is dropped, the
+                    // socket is reset, and the sender gets an RST.
+                    if *family != libc::AF_UNIX && s.read_shut && s.fin_first && !data.is_empty() {
+                        read_by_peer(st, Some(from), data.len());
+                        break_connection(st, to);
                         answer_from_reset(st, to, to_host);
                         return;
                     }

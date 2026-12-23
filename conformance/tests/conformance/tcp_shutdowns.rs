@@ -307,4 +307,39 @@ conformance! {
         assert_eq!(errno(l.shutdown(Shutdown::Read)), Some(libc::ENOTCONN));
         assert_eq!(l.recv(&mut buf).unwrap(), 0);
     }
+
+    /// Pins: data reaching a TCP socket shut down both ways (its FIN sent, and shut for reading) aborts the connection, as RFC 1122 asks and Linux does (TCPABORTONDATA): the socket reads ECONNRESET, and its peer, which had its FIN, gets an RST that leaves EPIPE as its error and reads the end. Shut down for writing only, the socket takes the data.
+    async fn data_to_a_socket_shut_both_ways_aborts_it() {
+        for read_shut in [true, false] {
+            let l = listener();
+            let c = tcp();
+            c.connect(&l.local_addr().unwrap()).unwrap();
+            let (s, _) = l.accept().unwrap();
+            s.shutdown(Shutdown::Write).unwrap();
+            if read_shut {
+                s.shutdown(Shutdown::Read).unwrap();
+            }
+            settle().await;
+            c.send(b"late").unwrap();
+            settle().await;
+            s.set_nonblocking(true).unwrap();
+            c.set_nonblocking(true).unwrap();
+            let mut buf = [MaybeUninit::uninit(); 8];
+            if read_shut {
+                assert_eq!(errno(s.recv(&mut buf)), Some(libc::ECONNRESET));
+                assert_eq!(errno(s.shutdown(Shutdown::Both)), Some(libc::ENOTCONN));
+                assert_eq!(c.take_error().unwrap().and_then(|e| e.raw_os_error()), Some(libc::EPIPE));
+                assert_eq!(c.recv(&mut buf).unwrap(), 0);
+                assert_eq!(errno(c.send(b"x")), Some(libc::EPIPE));
+            } else {
+                let mut got = 0;
+                while let Ok(n @ 1..) = s.recv(&mut buf) {
+                    got += n;
+                }
+                assert_eq!(got, 4);
+                assert!(c.take_error().unwrap().is_none());
+                assert_eq!(c.send(b"x").unwrap(), 1);
+            }
+        }
+    }
 }

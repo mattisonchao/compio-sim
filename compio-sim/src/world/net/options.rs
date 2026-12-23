@@ -339,13 +339,15 @@ pub(super) fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
             Some(vec![0; size_of::<libc::timeval>()])
         }
         (libc::SOL_SOCKET, libc::SO_RCVLOWAT | libc::SO_SNDLOWAT) => int(1),
+        // Linux reports quick ACKs on until a connection turns interactive.
+        (libc::IPPROTO_TCP, libc::TCP_QUICKACK) => int(1),
         (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS) => int(64),
         (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS) => int(1),
         (
             libc::SOL_SOCKET,
             libc::SO_REUSEADDR | libc::SO_REUSEPORT | libc::SO_KEEPALIVE | libc::SO_BROADCAST,
         )
-        | (libc::IPPROTO_TCP, libc::TCP_NODELAY | libc::TCP_QUICKACK)
+        | (libc::IPPROTO_TCP, libc::TCP_NODELAY)
         | (libc::SOL_SOCKET, libc::SO_OOBINLINE | libc::SO_PRIORITY)
         | (libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT | libc::TCP_CORK)
         | (
@@ -367,6 +369,30 @@ pub(super) fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
         | (libc::SOL_UDP, libc::UDP_CORK) => int(0),
         _ => None,
     }
+}
+
+/// Whether Linux keeps option `key` as a switch, 0 or 1, whatever value it
+/// is given.
+pub(super) fn is_switch(key: (i32, i32)) -> bool {
+    matches!(
+        key,
+        (
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR
+                | libc::SO_REUSEPORT
+                | libc::SO_KEEPALIVE
+                | libc::SO_BROADCAST
+                | libc::SO_OOBINLINE
+        ) | (libc::IPPROTO_TCP, libc::TCP_NODELAY | libc::TCP_QUICKACK)
+            | (
+                libc::IPPROTO_IP,
+                libc::IP_PKTINFO | libc::IP_RECVTOS | libc::IP_MULTICAST_LOOP
+            )
+            | (
+                libc::IPPROTO_IPV6,
+                libc::IPV6_V6ONLY | libc::IPV6_RECVPKTINFO | libc::IPV6_RECVTCLASS
+            )
+    )
 }
 
 /// The error Linux gives `setsockopt` of an option it refuses whatever the
@@ -392,5 +418,21 @@ pub(super) fn refused(unix: bool, level: i32, name: i32, value: &[u8]) -> Option
             Some(libc::EOPNOTSUPP)
         }
         _ => None,
+    }
+}
+
+/// The value Linux keeps for an option set to `value`, for options it
+/// adjusts: `SO_RCVLOWAT` 0 is 1, and a negative one is the largest, which
+/// TCP caps at half its largest receive buffer (`tcp_rmem[2]`, 6 MiB by
+/// default). Others are kept as given.
+pub(super) fn normalized(tcp: bool, level: i32, name: i32, value: &[u8]) -> Vec<u8> {
+    match ((level, name), value.get(..4)) {
+        ((libc::SOL_SOCKET, libc::SO_RCVLOWAT), Some(v)) => {
+            let v = i32::from_ne_bytes(v.try_into().expect("four bytes"));
+            let v = if v < 0 { i32::MAX } else { v };
+            let v = if tcp { v.min(6 * 1024 * 1024 / 2) } else { v };
+            v.max(1).to_ne_bytes().to_vec()
+        }
+        _ => value.to_vec(),
     }
 }

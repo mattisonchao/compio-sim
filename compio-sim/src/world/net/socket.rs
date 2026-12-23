@@ -8,7 +8,7 @@ use std::time::Duration;
 use socket2::SockAddr;
 
 use super::arrive::named_by;
-use super::options::{default_option, refused};
+use super::options::{default_option, is_switch, normalized, refused};
 use super::{Addr, Dgram, Kind, Received, Socket, SocketState};
 use crate::world::tcp_info::{self, TcpState};
 use crate::world::{Host, cmsg, errno};
@@ -326,7 +326,12 @@ impl Socket {
                 ttl @ 1..=255 => ttl.to_ne_bytes().to_vec(),
                 _ => return Err(errno(libc::EINVAL)),
             },
-            _ => value.to_vec(),
+            _ => normalized(
+                self.kind == Kind::Stream && !self.is_unix(),
+                level,
+                name,
+                value,
+            ),
         };
         self.options.insert((level, name), value);
         Ok(())
@@ -362,24 +367,6 @@ fn buffer_size(name: i32, value: &[u8]) -> io::Result<i32> {
 }
 
 /// Whether the option `key` is a switch, which Linux keeps as 0 or 1.
-fn is_switch(key: (i32, i32)) -> bool {
-    matches!(
-        key,
-        (
-            libc::SOL_SOCKET,
-            libc::SO_REUSEADDR | libc::SO_REUSEPORT | libc::SO_KEEPALIVE | libc::SO_BROADCAST
-        ) | (libc::IPPROTO_TCP, libc::TCP_NODELAY)
-            | (
-                libc::IPPROTO_IP,
-                libc::IP_PKTINFO | libc::IP_RECVTOS | libc::IP_MULTICAST_LOOP
-            )
-            | (
-                libc::IPPROTO_IPV6,
-                libc::IPV6_V6ONLY | libc::IPV6_RECVPKTINFO | libc::IPV6_RECVTCLASS
-            )
-    )
-}
-
 /// The int value of an option set at `level`: Linux needs a whole int,
 /// except at the IPv4 level, which takes a single byte too.
 fn option_int(level: i32, value: &[u8]) -> io::Result<i32> {

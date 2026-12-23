@@ -206,6 +206,11 @@ impl Fate {
             size = live_len;
         }
         data.resize(size, 0);
+        // With none of the later changes on disk, the modified time on disk is
+        // the one from the last sync, as ext4 commits it with the size.
+        if data == inode.durable {
+            inode.mtime = inode.durable_mtime;
+        }
         inode.data = data.clone();
         inode.durable = data;
     }

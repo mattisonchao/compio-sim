@@ -305,6 +305,7 @@ impl Fs {
         // back needs it; only the mode and times wait for fsync.
         inode.durable = inode.data.clone();
         inode.dirty.clear();
+        inode.durable_mtime = inode.mtime;
         if !datasync {
             inode.durable_mode = inode.mode;
         }

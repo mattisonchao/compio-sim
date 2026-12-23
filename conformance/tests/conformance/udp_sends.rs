@@ -146,4 +146,22 @@ conformance! {
         assert_eq!(sender.take_error().unwrap().and_then(|e| e.raw_os_error()), Some(libc::ECONNREFUSED));
         assert!(s.recv_from(&mut [std::mem::MaybeUninit::new(0); 4]).is_err());
     }
+
+    /// Pins: a connected UDP socket still sends to an explicit other address with sendto; and connecting it to a new peer keeps what the old peer already queued: the next read returns it, from the old peer, so a client that reuses a socket must check where a reply came from.
+    async fn udp_reconnect_keeps_what_was_queued() {
+        let lo = || std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (a, b, c) = (lo(), lo(), lo());
+        a.connect(b.local_addr().unwrap()).unwrap();
+        assert_eq!(a.send_to(b"to-c", c.local_addr().unwrap()).unwrap(), 4);
+        sleep(Duration::from_millis(10)).await;
+        c.set_nonblocking(true).unwrap();
+        let mut buf = [0u8; 16];
+        assert_eq!(c.recv_from(&mut buf).unwrap().0, 4);
+        b.send_to(b"from-b", a.local_addr().unwrap()).unwrap();
+        sleep(Duration::from_millis(10)).await;
+        a.connect(c.local_addr().unwrap()).unwrap();
+        a.set_nonblocking(true).unwrap();
+        let (n, from) = a.recv_from(&mut buf).unwrap();
+        assert_eq!((&buf[..n], from), (&b"from-b"[..], b.local_addr().unwrap()));
+    }
 }

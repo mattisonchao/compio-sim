@@ -127,3 +127,71 @@ fn the_disk_owner_s_clock_stamps_every_change() {
         })
         .unwrap();
 }
+
+/// A file synced at one time and appended to (unsynced) ten seconds later,
+/// then a power loss: its size and modified time after it, and the times of
+/// the sync and of the append.
+fn after_power_loss(seed: u64) -> (u64, SystemTime, SystemTime, SystemTime) {
+    use compio::io::AsyncWriteAtExt;
+    let mut out = None;
+    Builder::new()
+        .seed(seed)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut f = compio::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .open("/out")
+                .await
+                .unwrap();
+            f.write_all_at(b"v1".to_vec(), 0).await.0.unwrap();
+            f.sync_all().await.unwrap();
+            compio::fs::File::open("/")
+                .await
+                .unwrap()
+                .sync_all()
+                .await
+                .unwrap();
+            let synced = compio::fs::metadata("/out")
+                .await
+                .unwrap()
+                .modified()
+                .unwrap();
+            compio::time::sleep(Duration::from_secs(10)).await;
+            f.write_all_at(b"-v2".to_vec(), 2).await.0.unwrap();
+            let appended = compio::fs::metadata("/out")
+                .await
+                .unwrap()
+                .modified()
+                .unwrap();
+            drop(f);
+            compio_sim::fs::Disk::current().power_loss();
+            compio_sim::fs::Disk::current().restart();
+            let m = compio::fs::metadata("/out").await.unwrap();
+            out = Some((m.len(), m.modified().unwrap(), synced, appended));
+        })
+        .unwrap();
+    out.unwrap()
+}
+
+#[test]
+fn a_power_loss_that_keeps_no_change_keeps_the_synced_time() {
+    let (mut lost, mut kept) = (0, 0);
+    for seed in 0..40 {
+        let (len, modified, synced, appended) = after_power_loss(seed);
+        match len {
+            // The append is gone: so is its time.
+            2 => {
+                assert_eq!(modified, synced, "seed {seed}");
+                lost += 1;
+            }
+            // Some of it reached the disk, its time with it.
+            _ => {
+                assert_eq!(modified, appended, "seed {seed}");
+                kept += 1;
+            }
+        }
+    }
+    assert!(lost > 0 && kept > 0, "lost {lost}, kept {kept}");
+}

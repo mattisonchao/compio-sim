@@ -108,6 +108,9 @@ struct Inode {
     dirty_seq: u64,
     target: PathBuf,
     mtime: Duration,
+    // The modified time as of the last sync of the data: what a power loss
+    // that keeps none of the later changes leaves.
+    durable_mtime: Duration,
     // The creation time, given as `st_ctime`: compio reads it as such
     // (`Metadata::created`), the birth time its statx gives on Linux.
     ctime: Duration,
@@ -134,6 +137,7 @@ impl Inode {
             dirty_seq: 0,
             target: PathBuf::new(),
             mtime: now,
+            durable_mtime: now,
             ctime: now,
             locks: Vec::new(),
             lock_waiters: Vec::new(),

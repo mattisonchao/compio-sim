@@ -16,7 +16,8 @@ use compio::quic::{
     ClientBuilder, ClientConfig, ConnectionError, Endpoint, EndpointConfig, ServerBuilder,
     ServerConfig, TimeSource, TransportConfig, VarInt,
 };
-use compio_sim::net::{self, Group, Protocol};
+use compio_sim::net::{self, Group, Protocol, Rebinding};
+use compio_sim::rand::below;
 use compio_sim::runner::{Config, Test};
 use compio_sim::{Builder, Sim, machine, process};
 
@@ -454,4 +455,123 @@ async fn a_held_link_delays_a_stream() {
     conn.close(VarInt::from_u32(0), b"");
     drop((send, recv, conn));
     client.shutdown().await.unwrap();
+}
+
+/// An echo server for the mixed-faults test: every bidirectional stream of
+/// every connection comes back as it was sent.
+async fn echo_server(config: ServerConfig) {
+    let server = endpoint("0.0.0.0:4433", Some(config)).await;
+    while let Some(incoming) = server.wait_incoming().await {
+        compio::runtime::spawn(async move {
+            let Ok(conn) = incoming.await else { return };
+            while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                compio::runtime::spawn(async move {
+                    if let compio::BufResult(Ok(_), data) = recv.read_to_end(Vec::new()).await {
+                        let _ = send.write_all(data).await;
+                        let _ = send.finish();
+                    }
+                })
+                .detach();
+            }
+        })
+        .detach();
+    }
+}
+
+/// Connects and echoes `streams` streams at once, each of up to `max`
+/// bytes. Returns how many came back, each checked byte for byte, or an
+/// error when the faults cut the connection.
+async fn echo_session(
+    client: &Endpoint,
+    to: SocketAddr,
+    config: ClientConfig,
+    streams: usize,
+    max: u64,
+) -> Result<usize, String> {
+    let connecting = client
+        .connect(to, "localhost", Some(config))
+        .map_err(|e| e.to_string())?;
+    let conn = compio::time::timeout(Duration::from_secs(3), connecting)
+        .await
+        .map_err(|_| "connect timed out".to_string())?
+        .map_err(|e| e.to_string())?;
+    let tasks: Vec<_> = (0..streams)
+        .map(|_| {
+            let (conn, data) = (conn.clone(), random_bytes(1 + below(max) as usize));
+            compio::runtime::spawn(async move {
+                let (mut send, mut recv) = conn.open_bi().map_err(|e| e.to_string())?;
+                send.write_all(data.clone())
+                    .await
+                    .0
+                    .map_err(|e| e.to_string())?;
+                send.finish().map_err(|e| e.to_string())?;
+                let compio::BufResult(read, echoed) = recv.read_to_end(Vec::new()).await;
+                read.map_err(|e| e.to_string())?;
+                assert!(echoed == data, "an echo came back different");
+                Ok::<_, String>(())
+            })
+        })
+        .collect();
+    let mut echoed = 0;
+    for task in tasks {
+        echoed += usize::from(matches!(task.await, Ok(Ok(()))));
+    }
+    conn.close(VarInt::from_u32(0), b"done");
+    Ok(echoed)
+}
+
+/// Streams echo byte for byte while datagrams are lost, duplicated and
+/// reordered, the link is cut, clogged and slowed, the client's NAT moves
+/// it to a new port or address mid-connection, and the server restarts.
+/// Sessions the faults cut fail cleanly, and once the network heals a new
+/// session works.
+#[compio_sim::test]
+async fn echo_under_mixed_faults_and_nat_rebinding() {
+    let mut transport = TransportConfig::default();
+    transport.max_idle_timeout(Some(Duration::from_secs(5).try_into().unwrap()));
+    let (server_config, client_config) = configs(Some(transport), &[]);
+    let dc = machine::add_datacenter();
+    let s = machine::add("server", dc);
+    let server = process::spawn_on(s, "echo", move || echo_server(server_config.clone()));
+    compio::time::sleep(Duration::from_millis(5)).await;
+    let to = SocketAddr::new(s.ip(), 4433);
+    let client = endpoint("0.0.0.0:0", None).await;
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let chaos = compio::runtime::spawn({
+        let done = done.clone();
+        async move {
+            while !done.get() {
+                compio::time::sleep(Duration::from_millis(below(800))).await;
+                let p = || below(30) as f64 / 100.0;
+                match below(11) {
+                    0 => net::set_udp_loss(p()),
+                    1 => net::set_udp_duplication(p()),
+                    2 => net::set_udp_reordering(p()),
+                    3 => net::partition(Group::outside(), s),
+                    4 => net::heal_all(),
+                    5 => net::clog(Group::outside(), s, Duration::from_millis(below(2000))),
+                    6 => net::add_latency(Group::outside(), s, Duration::from_millis(below(200))),
+                    7 => net::rebind_nat(Group::outside(), Rebinding::Port),
+                    8 => net::rebind_nat(Group::outside(), Rebinding::Address),
+                    9 => process::restart(server),
+                    _ => process::kill(server),
+                }
+            }
+        }
+    });
+    for _ in 0..8 {
+        compio::time::sleep(Duration::from_millis(below(1500))).await;
+        let streams = 1 + below(3) as usize;
+        let _ = echo_session(&client, to, client_config.clone(), streams, 20_000).await;
+    }
+    done.set(true);
+    chaos.await.unwrap();
+    net::heal_all();
+    if !process::is_alive(server) {
+        process::restart(server);
+    }
+    // Long enough for the connections the faults cut to time out.
+    compio::time::sleep(Duration::from_secs(6)).await;
+    let last = echo_session(&client, to, client_config, 2, 20_000).await;
+    assert_eq!(last, Ok(2), "once healed, a new session echoes");
 }

@@ -40,6 +40,16 @@ debug-assertions = true
 overflow-checks = true
 incremental = false
 
+# quinn-proto 0.11.19 fails its own `debug_assert!(!self.peer_completed_address_validation())`
+# in `Connection::pto_time_and_space` after a server-side migration (a client's NAT
+# rebinding), which tests/quic.rs reaches. Every other crate, ours included, keeps
+# its assertions. Turn these back on with a fixed quinn-proto (#261).
+[profile.dev.package.quinn-proto]
+debug-assertions = false
+
+[profile.sim.package.quinn-proto]
+debug-assertions = false
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }

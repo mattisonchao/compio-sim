@@ -292,6 +292,15 @@ pub(crate) fn keepalive_due(st: &mut State, h: SimHandle) {
         arm_keepalive(st, h);
         return;
     }
+    // As Linux's `tcp_keepalive_timer`, no probe while sent data waits for
+    // its ACK: retransmission watches the connection then (the network holds
+    // such data until the link heals or the machine boots). Look again an
+    // idle time later.
+    if s.counters.unacked() {
+        let key = st.schedule(now + idle, Event::KeepAlive(h));
+        st.net.keepalives.insert(h, key);
+        return;
+    }
     if s.probes >= count {
         s.reset = true;
         s.timed_out = true;

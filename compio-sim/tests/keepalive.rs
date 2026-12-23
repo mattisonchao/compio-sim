@@ -369,3 +369,32 @@ fn data_to_a_connection_keepalive_gave_up_on_is_answered_with_a_reset() {
         })
         .unwrap();
 }
+
+/// As Linux's `tcp_keepalive_timer`, keep-alive does not probe while data
+/// sent waits for its ACK: a partition longer than idle + interval × count
+/// holds the data, and the connection lives on once it heals. With nothing
+/// unacked, keep-alive gives up on the next partition as before.
+#[test]
+fn keepalive_waits_while_sent_data_waits_for_its_ack() {
+    for seed in 0..4 {
+        sim(seed)
+            .block_on(async {
+                let m = quiet_machine().await;
+                let (mut conn, _) = connect_with_keepalive().await;
+                net::partition(Group::outside(), m);
+                let BufResult(res, _) = conn.write(b"held".to_vec()).await;
+                assert_eq!(res.unwrap(), 4);
+                let waited = timeout(IDLE * 6, read(&mut conn)).await;
+                assert!(waited.is_err(), "the read ended: {waited:?}");
+                net::heal(Group::outside(), m);
+                let BufResult(res, _) = conn.write(b"after".to_vec()).await;
+                assert_eq!(res.unwrap(), 5);
+                // Everything is acked now: keep-alive watches the link again.
+                compio::time::sleep(Duration::from_secs(1)).await;
+                net::partition(Group::outside(), m);
+                let err = read(&mut conn).await.unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+            })
+            .unwrap();
+    }
+}

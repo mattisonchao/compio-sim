@@ -99,6 +99,11 @@ impl Counters {
         self.segs_in = self.segs_in.wrapping_add(1);
     }
 
+    /// Whether bytes this end sent still wait for their ACK.
+    pub(crate) fn unacked(&self) -> bool {
+        self.bytes_acked < self.bytes_sent
+    }
+
     /// Folds a round-trip sample into the smoothed estimate, as RFC 6298
     /// does.
     fn sample(&mut self, rtt: Duration) {

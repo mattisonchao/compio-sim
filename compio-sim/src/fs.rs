@@ -24,9 +24,15 @@
 //!   option, also a default, detects the replace-via-rename pattern; see
 //!   <https://docs.kernel.org/admin-guide/ext4.html>).
 //! - An offset or size past `i64::MAX` fails with `EINVAL`, as on Linux.
-//!   File data, holes included, is held in memory: a write or `set_len` that
-//!   grows a file past what the host can allocate fails with `ENOSPC`, and
-//!   so does one past the disk's [capacity](Disk::set_capacity).
+//!   File data, holes included, is held in memory, as zeros: a write or
+//!   `set_len` at offset `n` takes `n` bytes of the host's memory. Where the
+//!   host refuses the allocation it fails with `ENOSPC`. Where the host
+//!   overcommits (`vm.overcommit_memory = 1`, common in containers) the
+//!   allocation succeeds and filling it can exhaust memory and kill the test
+//!   process. A [capacity](Disk::set_capacity), checked first, makes a write
+//!   that would grow the files past it fail with `ENOSPC`, so set one for
+//!   code that may write at large offsets; `set_len` is not checked against
+//!   it, so keep its sizes small. 0.5.0 stores files sparsely.
 //!
 //! [`Disk`] also counts operations and can fail, crash or pause the n-th one
 //! of those an [`OpFilter`] selects, keeps a per-path op trace, and takes and

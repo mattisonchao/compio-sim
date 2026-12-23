@@ -20,6 +20,7 @@ mod fs_names;
 mod fs_open;
 mod fs_paths;
 mod fs_times;
+mod host_name;
 mod ipv6_scopes;
 mod libc_msg;
 mod libc_sockets;

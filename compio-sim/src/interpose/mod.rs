@@ -13,6 +13,8 @@
 //!   hand out bytes from the simulation's entropy stream.
 //! - [`ids`]: `getuid`, `geteuid`, `getgid` and `getegid` name the user and
 //!   group that own the simulated files.
+//! - [`host`]: `gethostname` and `uname`'s node name are the calling process's
+//!   machine's name.
 //! - [`syscall`]: calls by number; `SYS_getrandom` goes to [`entropy`], and
 //!   real io_uring (`SYS_io_uring_setup`, and enter and register on a ring
 //!   made inside) is reported as an escape.
@@ -39,6 +41,7 @@ mod elf;
 pub(crate) mod entropy;
 pub(crate) mod escape;
 mod fds;
+mod host;
 mod ids;
 mod socket;
 mod socket_io;

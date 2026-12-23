@@ -10,6 +10,10 @@ use crate::process::Process;
 use crate::trace::Actor;
 use crate::{Event, Stream, context};
 
+mod ready;
+
+use ready::Readiness;
+
 /// How a simulation picks the next task to poll among the runnable ones.
 ///
 /// Set it with [`Builder::scheduling`](crate::Builder::scheduling).
@@ -336,6 +340,8 @@ pub(crate) struct RuntimePicker {
     last: usize,
     // The runtimes with tasks queued, kept between picks for its capacity.
     ready: Vec<usize>,
+    // Which runtimes of the run loop's list may have tasks queued.
+    readiness: Readiness,
 }
 
 impl RuntimePicker {
@@ -344,11 +350,27 @@ impl RuntimePicker {
             scheduling,
             last: 0,
             ready: Vec::new(),
+            readiness: Readiness::default(),
             pct: match scheduling {
                 Scheduling::Pct { depth, steps } => Some(Pct::new(depth, steps)),
                 _ => None,
             },
         }
+    }
+
+    /// The run loop goes through `runtimes` from now on.
+    pub(crate) fn set_runtimes(&mut self, runtimes: &[(Active, Runtime)]) {
+        self.readiness.reset(runtimes);
+    }
+
+    /// Whether any of `runtimes` has tasks queued.
+    pub(crate) fn any_ready(&mut self, runtimes: &[(Active, Runtime)]) -> bool {
+        // Only the root runtime: asking it is cheaper than its flag.
+        if let [(_, root)] = runtimes {
+            return root.has_scheduled_tasks();
+        }
+        let readiness = &mut self.readiness;
+        (runtimes.iter().enumerate()).any(|(i, (_, rt))| readiness.has_tasks(i, rt))
     }
 
     /// Of `runtimes`, in run-loop order, picks the index of the one to tick
@@ -369,7 +391,7 @@ impl RuntimePicker {
             runtimes
                 .iter()
                 .enumerate()
-                .filter(|(_, (_, rt))| rt.has_scheduled_tasks())
+                .filter(|(i, (_, rt))| self.readiness.has_tasks(*i, rt))
                 .map(|(i, _)| i),
         );
         let index = (!ready.is_empty()).then(|| self.pick(&ready, runtimes));

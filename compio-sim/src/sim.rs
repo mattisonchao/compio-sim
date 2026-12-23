@@ -305,13 +305,13 @@ impl Sim {
                 self.shared
                     .as_active(*process, || rt.poll_with(Some(Duration::ZERO)));
             }
-            if Self::any_scheduled(&runtimes) || root.is_woken() {
+            if self.picker.borrow_mut().any_ready(&runtimes) || root.is_woken() {
                 continue;
             }
             for (process, rt) in runtimes.iter() {
                 self.tick(*process, rt);
             }
-            if Self::any_scheduled(&runtimes) || root.is_woken() {
+            if self.picker.borrow_mut().any_ready(&runtimes) || root.is_woken() {
                 continue;
             }
 
@@ -348,7 +348,7 @@ impl Sim {
                                 self.shared.as_active(*process, || rt.poll_with(None));
                             }
                             if self.world.driver_was_busy()
-                                || Self::any_scheduled(&runtimes)
+                                || self.picker.borrow_mut().any_ready(&runtimes)
                                 || root.is_woken()
                             {
                                 continue;
@@ -422,12 +422,9 @@ impl Sim {
                     .map(|(process, rt)| (Some(process), rt)),
             )
             .collect();
+        self.picker.borrow_mut().set_runtimes(&runtimes);
         *cache = Some((version, runtimes.clone()));
         runtimes
-    }
-
-    fn any_scheduled(runtimes: &[(Active, Runtime)]) -> bool {
-        runtimes.iter().any(|(_, rt)| rt.has_scheduled_tasks())
     }
 
     /// Runs one tick of a runtime that has tasks queued, and returns whether

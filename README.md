@@ -86,13 +86,15 @@ compio = { version = "0.19.2", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
 compio = { package = "compio-dst", version = "=0.19.2-dst.5", features = ["time"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
 compio-sim = "0.4.12"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }
 ```
 
-Run the simulated tests with `RUSTFLAGS="--cfg compio_sim" RUSTDOCFLAGS="--cfg compio_sim" cargo test`. In a workspace, declare both `compio` and `compio-dst` in `[workspace.dependencies]`, and give each member `compio-dst = { workspace = true }` under `cfg(compio_sim)`: the dependency is still called `compio` in the code. A crate must not see both: a second compio would not see the simulated clock.
+Run the simulated tests with `RUSTFLAGS="--cfg compio_sim" RUSTDOCFLAGS="--cfg compio_sim" cargo test`. Start each test file that uses compio-sim with `#![cfg(compio_sim)]`, so that a plain `cargo test` still builds; library code that calls compio-sim itself takes it under `dependencies` instead. A library's `buggify!` sites need `compio-sim-buggify` at the version compio-sim uses: a site built against another version belongs to a crate the simulation does not know, so it never fires. In a workspace, declare both `compio` and `compio-dst` in `[workspace.dependencies]`, and give each member `compio-dst = { workspace = true }` under `cfg(compio_sim)`: the dependency is still called `compio` in the code. A crate must not see both: a second compio would not see the simulated clock.
 
 Next, [getting started](skills/getting-started/SKILL.md) walks through a first test, replaying a seed and the determinism check.
 

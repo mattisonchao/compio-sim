@@ -103,6 +103,22 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   can replay differently from 0.4.x: the simulated driver no longer makes
   maps from the thread's hash-map keys, so the maps the program makes get
   other keys. Such seeds still replay from their seed.
+- `compio_sim_buggify::hook::Hook` has a new required method, `barrier`,
+  for the barriers above: a simulator of its own that implements the
+  trait must add it (returning `None` lets every task go on at once).
+  compio-sim's own hook implements it.
+- A library's `buggify!` sites need `compio-sim-buggify` 0.5 when its
+  tests run on compio-sim 0.5: a site built against 0.4 belongs to
+  another crate, which the simulation never hooks, so it never fires,
+  and a test that forces it fails with `Error::ForcedUnreached`. Move
+  both to 0.5 together.
+- Faster simulations, with every trace unchanged, so seeds replay as
+  before: the simulated network, disk and scheduler find sockets, ports,
+  ops and file bytes through indexes instead of scans. A seed the runner
+  does not check for determinism keeps only the newest events of its
+  trace (and the digest of all of them), so a long run under
+  `#[compio_sim::test]` holds a few megabytes instead of hundreds; a
+  checked seed, and a `Sim` built by hand, keep the whole trace (#244).
 - A write or `set_len` at a huge offset no longer fails with `ENOSPC`
   for want of host memory, or against a disk's capacity for its hole:
   only the bytes written count, as on Linux (#85).

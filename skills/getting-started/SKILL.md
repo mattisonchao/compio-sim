@@ -17,10 +17,14 @@ compio = { version = "0.19.2", features = ["time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
 compio = { package = "compio-dst", version = "=0.19.2-dst.5", features = ["time"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
 compio-sim = "0.4.12"
 ```
 
-Then run the tests with `RUSTFLAGS="--cfg compio_sim" RUSTDOCFLAGS="--cfg compio_sim"`. To use compio-sim without the cfg too (virtual time and seeded randomness only, real I/O), depend on `compio-dst` and compio-sim unconditionally instead.
+Then run the tests with `RUSTFLAGS="--cfg compio_sim" RUSTDOCFLAGS="--cfg compio_sim"`. Start each test file that uses compio-sim with `#![cfg(compio_sim)]`, so that a plain `cargo test` still builds; library code that calls compio-sim itself takes it under `dependencies` instead. To use compio-sim without the cfg too (virtual time and seeded randomness only, real I/O), depend on `compio-dst` and compio-sim unconditionally instead, as this folder's example does: its tests then need no gate.
+
+If a test panics with `not in a compio runtime`, the code it runs uses a second copy of compio (the upstream release beside `compio-dst`, often through another dependency): `cargo tree -i compio` shows which crate pulls it in.
 
 The `macros` feature (on by default) provides `#[compio_sim::test]`. By default compio-sim uses compio's io_uring driver; for the polling driver, set `default-features = false, features = ["macros", "polling"]`.
 
@@ -78,6 +82,9 @@ Every time jump and every random draw is recorded in the run's trace.
 | `COMPIO_SIM_CHECK_DETERMINISM_SEEDS=<n>` | With the check on, check only the first `n` seeds and run the rest once (a single `SEED` is always checked) |
 | `COMPIO_SIM_JOBS=<n>` | Run up to `n` seeds of a test at once, `0` for one per CPU (default 1) |
 | `COMPIO_SIM_REPORT=<dir>` | Append each passing sweep's seeds and coverage as a JSON line to `<dir>/<test binary>.jsonl` |
+| `COMPIO_SIM_COVERAGE=1` | Print the coverage of `sometimes!`, `always!` and `buggify!` after the seeds, and fail if a `sometimes!` was reached but never true |
+| `COMPIO_SIM_WARM_UP=1` | Run the first seed once more before the others, its result ignored, so that state a library makes once per process exists before the compared runs (see [determinism](../determinism/SKILL.md)) |
+| `COMPIO_SIM_NET_LOG=1` | With `--cfg compio_sim`, print every message of the simulated network to stderr (see [determinism](../determinism/SKILL.md)) |
 
 By default a test runs its seeds one after another, so on a machine with few CPUs a long sweep ends with one long test running alone. `COMPIO_SIM_JOBS=0` runs a test's seeds on several threads at once instead; seeds still replay exactly, and a failing sweep still reports the lowest seed that failed. The seeds of all the tests running at once share the limit. Seeds then run in any order and at the same time, so a test that reaches real files or ports by a fixed name (see [escapes](../escapes/SKILL.md)) must name them per seed first. With `--cfg compio_sim` each simulated socket holds a real placeholder fd (a pipe), so many seeds at once of a test with many connections can pass a soft limit of 1024 open files and fail with `EMFILE`; raise it with `ulimit -Sn "$(ulimit -Hn)"`, as `just sim-test` does.
 
@@ -94,7 +101,9 @@ A project with its own variable names reads them with `Config::from_env_with_pre
 use compio_sim::runner::Config;
 
 // Reads MYAPP_SIM_SEED, MYAPP_SIM_SEEDS, MYAPP_SIM_FIRST_SEED,
-// MYAPP_SIM_CHECK_DETERMINISM and MYAPP_SIM_COVERAGE, and prints
+// MYAPP_SIM_CHECK_DETERMINISM, MYAPP_SIM_CHECK_DETERMINISM_SEEDS,
+// MYAPP_SIM_COVERAGE, MYAPP_SIM_JOBS, MYAPP_SIM_REPORT and
+// MYAPP_SIM_WARM_UP, and prints
 // `replay with MYAPP_SIM_SEED=7 cargo test <name>` when seed 7 fails.
 let config = Config::from_env_with_prefix("MYAPP_SIM");
 

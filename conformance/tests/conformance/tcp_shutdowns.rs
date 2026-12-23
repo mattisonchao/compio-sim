@@ -342,4 +342,21 @@ conformance! {
             }
         }
     }
+
+    /// Pins: a TCP write of nothing sends nothing: after the peer closed, a zero-length send returns 0 and draws no RST, so the connection stays half-closed (no pending error, shutdown succeeds). A write of data then draws the RST, as before.
+    async fn a_write_of_nothing_to_a_closed_peer_draws_no_reset() {
+        let l = listener();
+        let c = tcp();
+        c.connect(&l.local_addr().unwrap()).unwrap();
+        let (s, _) = l.accept().unwrap();
+        drop(s);
+        settle().await;
+        assert_eq!(c.send(b"").unwrap(), 0);
+        settle().await;
+        assert!(c.take_error().unwrap().is_none());
+        c.shutdown(Shutdown::Read).unwrap();
+        assert_eq!(c.send(b"x").unwrap(), 1);
+        settle().await;
+        assert_eq!(c.take_error().unwrap().and_then(|e| e.raw_os_error()), Some(libc::EPIPE));
+    }
 }

@@ -228,6 +228,11 @@ fn send_now(
             {
                 return Err(errno(libc::EPIPE));
             }
+            // As on Linux, a write of nothing sends nothing: a closed peer
+            // has no segment to answer with a RST.
+            if data.is_empty() {
+                return Ok(0);
+            }
             let len = data.len();
             let before = match stream_mut(st, h) {
                 Some(s) => {

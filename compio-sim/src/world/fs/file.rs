@@ -120,7 +120,7 @@ impl Fs {
             inode.locks.retain(|(o, _)| *o != h);
             inode.wake_lock_waiters();
         }
-        if inode.opens == 0 {
+        if inode.opens == 0 && self.may_free(file.ino) {
             self.collect();
         }
     }

@@ -169,6 +169,16 @@ impl Fs {
         };
         let mut waiting: Vec<u64> = dir_op.slots().iter().map(|s| s.0).collect();
         waiting.dedup();
+        // The inodes whose live names the change removes: only they can lose
+        // their last reference to it.
+        let lost = match &op {
+            ChangeOp::Add { .. } => Vec::new(),
+            ChangeOp::Remove { path } | ChangeOp::Rename { to: path, .. } => {
+                let mut lost: Vec<u64> = self.entries.get(path).copied().into_iter().collect();
+                lost.extend(under(&self.entries, path).iter().map(|p| self.entries[p]));
+                lost
+            }
+        };
         apply_live(&mut self.entries, &op);
         let adds = matches!(dir_op, DirOp::Add { .. });
         self.pending.push(Change {
@@ -178,7 +188,7 @@ impl Fs {
         });
         // An unlink or a rename over another entry may drop an inode's last
         // name.
-        if !adds {
+        if !adds && lost.iter().any(|&ino| self.may_free(ino)) {
             self.collect();
         }
     }
@@ -213,6 +223,30 @@ impl Fs {
         }
         self.pending = rest;
         self.collect();
+    }
+
+    /// Whether inode `ino` is closed and nothing refers to it: the next
+    /// [`collect`](Self::collect) frees it.
+    ///
+    /// Every change that can drop a reference collects, so an inode nothing
+    /// refers to never outlives it. A change can then free only an inode it
+    /// dropped a reference to: when none of those may be freed, a collect
+    /// would find nothing, and the caller skips it.
+    pub(super) fn may_free(&self, ino: u64) -> bool {
+        self.inodes.get(&ino).is_some_and(|inode| inode.opens == 0) && !self.referenced(ino)
+    }
+
+    /// Whether a live name, durable entry or pending change refers to `ino`,
+    /// as [`collect`](Self::collect) counts it.
+    fn referenced(&self, ino: u64) -> bool {
+        self.entries.values().any(|&i| i == ino)
+            || self
+                .durable
+                .values()
+                .any(|children| children.values().any(|&i| i == ino))
+            || self.pending.iter().any(|change| {
+                matches!(&change.op, DirOp::Add { ino: i, .. } | DirOp::Rename { ino: i, .. } if *i == ino)
+            })
     }
 
     /// Free every inode that no live name, durable entry, pending change or

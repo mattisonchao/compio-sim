@@ -9,7 +9,7 @@ use compio::driver::op::{Mode, OFlags};
 use compio::driver::sim::SimHandle;
 
 use super::path::{joined, parent};
-use super::{ChangeOp, Dirty, Fs, Kind, MAX_OFFSET, OpenFile, UMASK, WriteSync};
+use super::{ChangeOp, Dirty, Fs, KEPT_FLAGS, Kind, MAX_OFFSET, OpenFile, UMASK, WriteSync};
 use crate::world::errno;
 
 impl Fs {
@@ -101,6 +101,7 @@ impl Fs {
             write,
             append: flags.contains(OFlags::APPEND),
             sync: write_sync(flags),
+            status: flags.bits().cast_signed() & KEPT_FLAGS,
         })
     }
 

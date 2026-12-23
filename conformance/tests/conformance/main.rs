@@ -28,6 +28,7 @@ mod socket_buffers;
 mod socket_defaults;
 mod socket_edges;
 mod socket_errors;
+mod socket_fd_calls;
 mod socket_flags;
 mod socket_waiters;
 mod tcp;

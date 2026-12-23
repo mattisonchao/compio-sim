@@ -9,10 +9,14 @@ use socket2::SockAddr;
 
 use super::arrive::named_by;
 use super::multicast::{IPV6_MULTICAST_ALL, is_multicast_option, multicast_option};
-use super::options::default_option;
+use super::options::{TCP_RCVBUF, TCP_SNDBUF, default_option};
 use super::{Addr, Dgram, Kind, Socket, SocketState};
 use crate::world::tcp_info::{self, TcpState};
 use crate::world::{Host, errno};
+
+/// The default send and receive buffer of every socket but TCP's: Linux's
+/// `net.core.wmem_default` and `rmem_default`.
+const CORE_BUFFER: i32 = 212_992;
 
 impl Socket {
     pub(crate) fn new(host: Host, domain: i32, ty: i32, protocol: i32) -> io::Result<Self> {
@@ -319,14 +323,33 @@ impl Socket {
     }
 
     /// The size of the send (`SO_SNDBUF`) or receive (`SO_RCVBUF`) buffer.
+    /// A stream send asks it of both ends, so it reads the size in place,
+    /// as [`default_option`](Self::default_option) would give it, without
+    /// copying the option's bytes.
     pub(super) fn buffer(&self, name: i32) -> usize {
         let key = (libc::SOL_SOCKET, name);
-        self.options
-            .get(&key)
-            .cloned()
-            .or_else(|| self.default_option(key))
-            .and_then(|v| v.try_into().ok())
-            .map_or(0, |v| i32::from_ne_bytes(v).max(0) as usize)
+        let size = match self.options.get(&key) {
+            Some(bytes) => <[u8; 4]>::try_from(bytes.as_slice())
+                .ok()
+                .map(i32::from_ne_bytes),
+            None => self.default_buffer(name),
+        };
+        size.map_or(0, |v| v.max(0) as usize)
+    }
+
+    /// The default of buffer option `name`, as an int: the value
+    /// [`default_option`](Self::default_option) gives in bytes.
+    fn default_buffer(&self, name: i32) -> Option<i32> {
+        let tcp = self.kind == Kind::Stream && !self.is_unix();
+        match name {
+            libc::SO_SNDBUF | libc::SO_RCVBUF if !tcp => Some(CORE_BUFFER),
+            libc::SO_SNDBUF => Some(TCP_SNDBUF),
+            libc::SO_RCVBUF => Some(TCP_RCVBUF),
+            _ => self
+                .default_option((libc::SOL_SOCKET, name))
+                .and_then(|v| <[u8; 4]>::try_from(v.as_slice()).ok())
+                .map(i32::from_ne_bytes),
+        }
     }
 }
 
@@ -388,11 +411,10 @@ impl Socket {
     /// TCP has buffer sizes of its own, every other socket starts with
     /// `net.core.wmem_default` and `rmem_default`.
     pub(super) fn default_option(&self, key: (i32, i32)) -> Option<Vec<u8>> {
-        const CORE_DEFAULT: i32 = 212_992;
         let tcp = self.kind == Kind::Stream && !self.is_unix();
         match key {
             (libc::SOL_SOCKET, libc::SO_SNDBUF | libc::SO_RCVBUF) if !tcp => {
-                Some(CORE_DEFAULT.to_ne_bytes().to_vec())
+                Some(CORE_BUFFER.to_ne_bytes().to_vec())
             }
             // Linux turns it on for an IPv4 socket only.
             (libc::IPPROTO_IP, libc::IP_MULTICAST_ALL) => Some(

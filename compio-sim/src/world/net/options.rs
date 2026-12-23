@@ -320,14 +320,20 @@ pub(crate) fn keepalive_due(st: &mut State, h: SimHandle) {
     arm_keepalive(st, h);
 }
 
+/// A TCP socket's default send buffer (`SO_SNDBUF`), as Linux's
+/// `net.ipv4.tcp_wmem` gives it.
+pub(super) const TCP_SNDBUF: i32 = 16384;
+/// A TCP socket's default receive buffer (`SO_RCVBUF`), from `tcp_rmem`.
+pub(super) const TCP_RCVBUF: i32 = 131_072;
+
 /// What Linux reports for an option that was never set, the same for every
 /// socket; see [`Socket::default_option`].
 pub(super) fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
     let int = |v: i32| Some(v.to_ne_bytes().to_vec());
     match key {
         (libc::SOL_SOCKET, libc::SO_LINGER) => Some(vec![0; 8]),
-        (libc::SOL_SOCKET, libc::SO_SNDBUF) => int(16384),
-        (libc::SOL_SOCKET, libc::SO_RCVBUF) => int(131072),
+        (libc::SOL_SOCKET, libc::SO_SNDBUF) => int(TCP_SNDBUF),
+        (libc::SOL_SOCKET, libc::SO_RCVBUF) => int(TCP_RCVBUF),
         (libc::SOL_SOCKET, libc::SO_BINDTODEVICE) => Some(Vec::new()),
         // Linux's `net.ipv4.tcp_keepalive_time`, `_intvl` and `_probes`.
         (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE) => int(7200),

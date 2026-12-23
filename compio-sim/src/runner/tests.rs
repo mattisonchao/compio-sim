@@ -554,3 +554,64 @@ fn an_empty_seed_variable_counts_as_unset() {
             .expect("an empty COMPIO_SIM_SEED is read as unset");
     assert_eq!(config, Config::default());
 }
+
+/// The message the runner panics with for `name`, through [`Config::run`]
+/// (whose unchecked seeds keep bounded traces) or [`Config::run_test`]
+/// (which keeps full ones).
+fn failure<F, Fut>(config: &Config, bounded: bool, body: F) -> String
+where
+    F: Fn() -> Fut + Sync,
+    Fut: std::future::Future,
+    Fut::Output: TestResult,
+{
+    #[allow(clippy::disallowed_methods, reason = "checks the failure message")]
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        if bounded {
+            config.run("fails", body);
+        } else {
+            config.run_test("fails", &AsyncTest(body));
+        }
+    }))
+    .expect_err("the seed fails");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .expect("the runner panics with a String")
+}
+
+#[test]
+fn an_unchecked_failure_reads_the_same_with_bounded_traces() {
+    let config = Config::default().seeds(5..6).check_determinism(false);
+    let errs = |bounded| {
+        failure(&config, bounded, || async {
+            compio::time::sleep(Duration::from_millis(3)).await;
+            let _ = crate::rand::below(10);
+            Err::<(), _>("boom")
+        })
+    };
+    assert_eq!(errs(true), errs(false));
+    let stuck = |bounded| failure(&config, bounded, std::future::pending::<()>);
+    assert_eq!(stuck(true), stuck(false));
+}
+
+// Counts the runs of `diverges` to make its runs differ.
+static DIVERGING_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+#[test]
+fn a_checked_seed_reports_its_divergence_in_full_through_run() {
+    // As `sim-replay` runs a seed: with the determinism check.
+    let config = Config::default().seeds(7..8).check_determinism(true);
+    let diverges = || async {
+        // Every second run draws once more than the one before it.
+        if DIVERGING_RUNS.fetch_add(1, Ordering::SeqCst) % 2 == 1 {
+            let _ = crate::rand::below(10);
+        }
+        compio::time::sleep(Duration::from_millis(1)).await;
+    };
+    DIVERGING_RUNS.store(0, Ordering::SeqCst);
+    let bounded = failure(&config, true, diverges);
+    DIVERGING_RUNS.store(0, Ordering::SeqCst);
+    let full = failure(&config, false, diverges);
+    assert!(bounded.contains("is not deterministic"), "{bounded}");
+    assert_eq!(bounded, full);
+}

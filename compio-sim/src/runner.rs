@@ -120,7 +120,7 @@ pub fn run_spec<F>(name: &str, spec: F)
 where
     F: Fn() -> crate::workload::TestSpec + Sync,
 {
-    Config::from_env().run_test(name, &crate::workload::SpecTest(spec));
+    Config::from_env().run_bounded(name, &crate::workload::SpecTest(spec));
 }
 
 #[cfg(test)]

@@ -6,6 +6,13 @@ use crate::process::Process;
 use crate::trace::Trace;
 
 impl Shared {
+    /// Keeps only the newest events of the trace, and its digest of them
+    /// all, from now on: see [`Trace::bounded`]. Called before the
+    /// simulation records anything.
+    pub(crate) fn bound_trace(&self) {
+        *self.trace.borrow_mut() = Trace::bounded();
+    }
+
     /// Lets the trace show `machine` by its name.
     pub(crate) fn name_machine(&self, machine: Machine, name: &str) {
         self.trace.borrow_mut().name_machine(machine, name);

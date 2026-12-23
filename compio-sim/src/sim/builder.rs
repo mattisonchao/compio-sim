@@ -61,6 +61,8 @@ pub struct Builder {
     scheduling: Scheduling,
     buggify: crate::buggify::Plan,
     check_determinism: bool,
+    // Keep only the newest events of the trace; see `bounded_trace`.
+    bounded_trace: bool,
 }
 
 impl Default for Builder {
@@ -87,6 +89,7 @@ impl Builder {
             scheduling: Scheduling::Random,
             buggify: crate::buggify::Plan::default(),
             check_determinism: false,
+            bounded_trace: false,
         }
     }
 
@@ -260,6 +263,16 @@ impl Builder {
         self
     }
 
+    /// Keeps only the newest events of the trace (and the digest of them
+    /// all), unless the determinism check is on, which compares every event.
+    ///
+    /// Only for runs whose [`Sim::trace`](crate::Sim::trace) no code will
+    /// read: the runner sets it where the test never holds the `Sim`.
+    pub(crate) fn bounded_trace(&mut self) -> &mut Self {
+        self.bounded_trace = true;
+        self
+    }
+
     /// Builds the simulation, with its own compio runtime.
     ///
     /// With `--cfg compio_sim` it also creates the simulated network and
@@ -285,6 +298,9 @@ impl Builder {
         shared.set_escapes(self.escapes.clone());
         shared.set_clock_spin(self.clock_spin);
         shared.set_tracing(self.check_determinism);
+        if self.bounded_trace && !self.check_determinism {
+            shared.bound_trace();
+        }
         for (name, planned) in &self.buggify.forces {
             shared.forces.apply(&shared, name, planned.forcing());
         }

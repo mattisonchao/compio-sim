@@ -13,6 +13,10 @@ use self::hash::{core_code, mix, runtime_code, site_hash, str_hash};
 pub use self::event::{Event, Stream};
 pub(crate) use self::origin::{Actor, Origin, RuntimeName, TaskName};
 
+/// The fewest newest events a [bounded](Trace::bounded) trace holds: more
+/// than the report of a stuck run shows.
+pub(crate) const BOUNDED_EVENTS: usize = 64;
+
 /// An event with the names of the process it is about; see
 /// [`Trace::describe`].
 struct Described<'a> {
@@ -59,6 +63,9 @@ pub struct Trace {
     // from the code, not from the seed.
     machines: Vec<String>,
     processes: Vec<(String, Machine)>,
+    // Bounded: only the newest events are kept, at least this many; the
+    // digest still covers them all.
+    keep: Option<usize>,
 }
 
 impl PartialEq for Trace {
@@ -73,6 +80,17 @@ impl PartialEq for Trace {
 impl Eq for Trace {}
 
 impl Trace {
+    /// A trace that keeps the digest of every event but holds only the
+    /// newest [`BOUNDED_EVENTS`] at least, and no origins: for a run whose
+    /// events nothing will read but the report of a stuck run, which shows
+    /// the last few.
+    pub(crate) fn bounded() -> Self {
+        Self {
+            keep: Some(BOUNDED_EVENTS),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn name_machine(&mut self, machine: Machine, name: &str) {
         let index = machine.id() as usize;
         if self.machines.len() <= index {
@@ -142,8 +160,9 @@ impl Trace {
 
     /// Records `event` with where it came from, for the divergence report.
     pub(crate) fn push_with(&mut self, event: Event, origin: Origin) {
-        // Origins line up with events only if every event has one.
-        if self.origins.len() == self.events.len() {
+        // Origins line up with events only if every event has one; a
+        // bounded trace keeps none.
+        if self.keep.is_none() && self.origins.len() == self.events.len() {
             self.origins.push(origin);
         }
         self.push(event);
@@ -191,6 +210,13 @@ impl Trace {
         };
         self.hash = mix(mix(self.hash ^ tag) ^ value);
         self.events.push(event);
+        // Drop the older half at twice the bound: the newest stay in one
+        // slice, at a cost of one move per event.
+        if let Some(keep) = self.keep
+            && self.events.len() >= 2 * keep
+        {
+            self.events.drain(..self.events.len() - keep);
+        }
     }
 
     /// The recorded events, oldest first.

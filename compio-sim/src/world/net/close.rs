@@ -2,6 +2,7 @@
 
 use std::io;
 use std::net::Shutdown;
+use std::time::Duration;
 
 use compio::driver::sim::SimHandle;
 
@@ -220,7 +221,7 @@ fn stop_listening(st: &mut State, h: SimHandle) {
     release_port(st, h);
     for (conn, _) in queue {
         if let Some(Object::Socket(s)) = st.remove_object(conn) {
-            close_stream(st, host, false, s.state, true);
+            let _ = close_stream(st, host, false, s.state, true);
         }
     }
 }
@@ -256,11 +257,15 @@ pub(crate) fn close(st: &mut State, h: SimHandle, socket: Socket) {
             // Connections nobody accepted are reset.
             for (conn, _) in queue {
                 if let Some(Object::Socket(s)) = st.remove_object(conn) {
-                    close_stream(st, socket.host, unix, s.state, true);
+                    let _ = close_stream(st, socket.host, unix, s.state, true);
                 }
             }
         }
-        state @ SocketState::Stream(_) => close_stream(st, socket.host, unix, state, abort),
+        state @ SocketState::Stream(_) => {
+            let at = close_stream(st, socket.host, unix, state, abort);
+            let now = st.now;
+            st.net.note_closed(now, h, socket.host, at);
+        }
         _ => {}
     }
 }
@@ -379,19 +384,28 @@ pub(super) fn abort_after_close(st: &mut State, conn: SimHandle, late: Late) {
         .retain(|t| t.conn != conn || (t.fin_received && late == Late::Data));
 }
 
-fn close_stream(st: &mut State, src: Host, unix: bool, state: SocketState, force_reset: bool) {
+/// Returns when the last packet it sends arrives, zero if it sends none.
+fn close_stream(
+    st: &mut State,
+    src: Host,
+    unix: bool,
+    state: SocketState,
+    force_reset: bool,
+) -> Duration {
     let SocketState::Stream(stream) = state else {
-        return;
+        return Duration::ZERO;
     };
-    let Some(peer) = stream.peer else { return };
+    let Some(peer) = stream.peer else {
+        return Duration::ZERO;
+    };
     // A TCP connection closed both ways is over: as on Linux, closing its
     // socket sends nothing, unread data and `SO_LINGER` aside.
     if stream.closed_both_ways() && !unix {
-        return;
+        return Duration::ZERO;
     }
     // Closing with unread data resets the connection, as Linux does.
     if force_reset || !stream.inbox.is_empty() {
-        transmit_from(st, src, unix, stream.last_arrival, Packet::Rst { to: peer });
+        transmit_from(st, src, unix, stream.last_arrival, Packet::Rst { to: peer })
     } else {
         transmit_from(
             st,
@@ -402,6 +416,6 @@ fn close_stream(st: &mut State, src: Host, unix: bool, state: SocketState, force
                 to: peer,
                 closed: true,
             },
-        );
+        )
     }
 }

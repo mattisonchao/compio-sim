@@ -339,3 +339,44 @@ fn a_shutdown_aborts_a_connect_waiting_for_its_handshake() {
         })
         .unwrap();
 }
+
+/// The RST that answers data sent to a closed socket travels behind what
+/// that socket sent before it: here the server's reply and FIN, slowed by
+/// latency added while they were sent. The client reads the reply, then
+/// the end, as on Linux, which would take an RST ahead of them as out of
+/// its window and answer with a challenge ACK (RFC 5961).
+#[test]
+fn a_reset_from_a_closed_socket_does_not_overtake_its_fin() {
+    sim(0)
+        .block_on(async {
+            let dc = machine::add_datacenter();
+            let m = machine::add("server", dc);
+            process::spawn_on(m, "server", || async {
+                let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let BufResult(res, _) = conn.read_exact(vec![0u8; 5]).await;
+                res.unwrap();
+                // A slow link while the reply and the FIN go out.
+                net::add_latency(
+                    Group::outside(),
+                    machine::current().unwrap(),
+                    Duration::from_millis(500),
+                );
+                conn.write_all(b"reply").await.unwrap();
+                drop(conn);
+            });
+            sleep(Duration::from_millis(1)).await;
+            let mut conn = TcpStream::connect("server:80").await.unwrap();
+            conn.write_all(b"hello").await.unwrap();
+            sleep(Duration::from_millis(10)).await;
+            // The link is fast again; the server's socket is closed. Data
+            // sent now reaches it long before its reply and FIN reach us.
+            net::add_latency(Group::outside(), m, Duration::ZERO);
+            conn.write_all(b"more").await.unwrap();
+            sleep(Duration::from_millis(50)).await;
+            let BufResult(res, buf) = conn.read_to_end(Vec::new()).await;
+            assert_eq!(res.unwrap(), 5, "the reply, then the end");
+            assert_eq!(buf, b"reply");
+        })
+        .unwrap();
+}

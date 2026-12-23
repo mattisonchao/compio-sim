@@ -10,7 +10,7 @@ use compio::time::{sleep, timeout};
 use compio_sim::fs::DiskFaults;
 use compio_sim::linearizability::{History, KvOp, KvRet, check_kv};
 use compio_sim::process;
-use compio_sim::workload::faults::{Attrition, DiskFailures};
+use compio_sim::workload::faults::{Attrition, ConnectionFailures, DiskFailures};
 use compio_sim::workload::{
     ClusterSpec, Faults, Member, TestSpec, Workload, WorkloadCx, WorkloadResult,
 };
@@ -144,7 +144,8 @@ fn the_register_is_linearizable_under_faults() -> TestSpec {
                             .cancelled_write_lands(0.5),
                     ),
                     0.5,
-                ),
+                )
+                .maybe(ConnectionFailures::new(), 0.5),
         )
         .duration(Duration::from_secs(30))
 }

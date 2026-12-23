@@ -189,7 +189,7 @@ impl SimWorld for World {
                 st.fs().read_range(&file, offset, len)?;
                 let p = st.disk_mut().faults.read_error;
                 if st.chance(Stream::Disk, p) {
-                    st.fs().mark_bad(file.ino(), offset, len as u64);
+                    st.fs().mark_bad_of(&file, offset, len as u64);
                 }
                 let mut total = 0;
                 for buf in bufs.iter_mut() {
@@ -271,7 +271,7 @@ impl SimWorld for World {
             st.disk_op(cx, desc, |st| {
                 let p = st.disk_mut().faults.fsync_failure;
                 if kind != DiskOp::DirSync && st.chance(Stream::Disk, p) {
-                    st.fs().drop_dirty(file.ino());
+                    st.fs().drop_dirty(&file);
                     return Poll::Ready(Err(errno(libc::EIO)));
                 }
                 st.fs().sync(&file, datasync);
@@ -284,7 +284,7 @@ impl SimWorld for World {
         self.with_state(|st| {
             let file = st.file(h)?.clone();
             let desc = OpDesc::new(DiskOp::Stat, file.path().to_path_buf());
-            st.disk_op(cx, desc, |st| Poll::Ready(Ok(st.fs().stat_ino(file.ino()))))
+            st.disk_op(cx, desc, |st| Poll::Ready(Ok(st.fs().stat_of(&file))))
         })
     }
 
@@ -490,7 +490,7 @@ impl SimWorld for World {
             let file = st.file(h)?.clone();
             let desc = OpDesc::new(DiskOp::Chmod, file.path().to_path_buf());
             st.disk_op_now(desc, |st| {
-                st.fs().set_mode(file.ino(), mode);
+                st.fs().set_mode_of(&file, mode);
                 Ok(())
             })
         })

@@ -143,13 +143,12 @@ impl Fs {
                 ImageEntry::Symlink { target } => inode.target = target.clone(),
                 ImageEntry::Dir { .. } => {}
             }
-            self.inodes.insert(ino, inode);
+            self.insert_inode(ino, inode);
             self.entries.insert(path.clone(), ino);
         }
         if !self.entries.contains_key(Path::new("/")) {
             self.next_ino += 1;
-            self.inodes
-                .insert(self.next_ino, Inode::new(Kind::Dir, 0o755, self.now));
+            self.insert_inode(self.next_ino, Inode::new(Kind::Dir, 0o755, self.now));
             self.entries.insert(PathBuf::from("/"), self.next_ino);
         }
         // An entry under a directory the image lacks, or under a file, can't

@@ -141,9 +141,11 @@ impl Fs {
         write: bool,
         flags: OFlags,
     ) -> OpenFile {
-        self.inodes.get_mut(&ino).expect("inode").opens += 1;
+        let inode = self.inodes.get_mut(&ino).expect("inode");
+        inode.opens += 1;
         OpenFile {
             ino,
+            generation: inode.generation,
             path,
             read,
             write,
@@ -154,13 +156,14 @@ impl Fs {
     }
 
     pub(crate) fn is_dir(&self, file: &OpenFile) -> bool {
-        self.inodes[&file.ino].kind == Kind::Dir
+        self.inode_of(file)
+            .is_some_and(|inode| inode.kind == Kind::Dir)
     }
 
     /// A handle closed: drop its lock, and free the file if it has no name
     /// left.
     pub(crate) fn close(&mut self, h: SimHandle, file: OpenFile) {
-        let Some(inode) = self.inodes.get_mut(&file.ino) else {
+        let Some(inode) = self.inode_of_mut(&file) else {
             return;
         };
         inode.opens = inode.opens.saturating_sub(1);
@@ -177,10 +180,7 @@ impl Fs {
     /// its buffers is read: as Linux's rw_verify_area, a range that ends
     /// past the largest offset is invalid.
     pub(crate) fn read_range(&self, file: &OpenFile, offset: u64, len: usize) -> io::Result<()> {
-        let inode = self
-            .inodes
-            .get(&file.ino)
-            .ok_or_else(|| errno(libc::EBADF))?;
+        let inode = self.inode_of(file).ok_or_else(|| errno(libc::EBADF))?;
         if inode.kind == Kind::Dir {
             return Err(errno(libc::EISDIR));
         }
@@ -203,10 +203,7 @@ impl Fs {
         buf: &mut [u8],
     ) -> io::Result<usize> {
         // An op that outlived its handle finds the file freed.
-        let inode = self
-            .inodes
-            .get(&file.ino)
-            .ok_or_else(|| errno(libc::EBADF))?;
+        let inode = self.inode_of(file).ok_or_else(|| errno(libc::EBADF))?;
         if inode.kind == Kind::Dir {
             return Err(errno(libc::EISDIR));
         }
@@ -236,7 +233,7 @@ impl Fs {
         if !file.write {
             return Err(errno(libc::EBADF));
         }
-        let Some(inode) = self.inodes.get_mut(&file.ino) else {
+        let Some(inode) = self.inode_of_mut(file) else {
             return Err(errno(libc::EBADF));
         };
         if inode.kind == Kind::Dir {
@@ -277,7 +274,7 @@ impl Fs {
     /// `fsync` (`datasync == false`) or `fdatasync`. On a directory it makes
     /// the directory's entry changes durable.
     pub(crate) fn sync(&mut self, file: &OpenFile, datasync: bool) {
-        let Some(inode) = self.inodes.get_mut(&file.ino) else {
+        let Some(inode) = self.inode_of_mut(file) else {
             return;
         };
         if inode.kind == Kind::Dir {
@@ -303,7 +300,7 @@ impl Fs {
         if size > MAX_OFFSET {
             return Err(errno(libc::EINVAL));
         }
-        let Some(inode) = self.inodes.get_mut(&file.ino) else {
+        let Some(inode) = self.inode_of_mut(file) else {
             return Err(errno(libc::EBADF));
         };
         reserve(&mut inode.data, size as usize)?;

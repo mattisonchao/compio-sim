@@ -7,7 +7,7 @@ use std::path::Path;
 use compio::driver::op::Stat;
 
 use super::path::{joined, trailing_slash};
-use super::{Fs, GID, Kind, UID};
+use super::{Fs, GID, Kind, OpenFile, UID};
 use crate::world::errno;
 
 /// The block size of the simulated file system, as ext4's.
@@ -16,6 +16,11 @@ const BLOCK: u64 = 4096;
 const FAST_SYMLINK: u64 = 60;
 
 impl Fs {
+    /// The `stat` of the file a live handle names.
+    pub(crate) fn stat_of(&self, file: &OpenFile) -> Stat {
+        self.stat_ino(self.live_ino(file))
+    }
+
     pub(crate) fn stat_ino(&self, ino: u64) -> Stat {
         let inode = &self.inodes[&ino];
         let size = match inode.kind {
@@ -94,6 +99,12 @@ impl Fs {
         let ino = self.lookup(&path).ok_or_else(|| errno(libc::ENOENT))?;
         self.set_mode(ino, mode);
         Ok(())
+    }
+
+    /// `fchmod` on the file a live handle names.
+    pub(crate) fn set_mode_of(&mut self, file: &OpenFile, mode: u32) {
+        let ino = self.live_ino(file);
+        self.set_mode(ino, mode);
     }
 
     pub(crate) fn set_mode(&mut self, ino: u64, mode: u32) {

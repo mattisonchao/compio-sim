@@ -117,6 +117,9 @@ struct Inode {
     bad: Vec<(usize, usize)>,
     // Open handles: an inode with no name and no handle is freed.
     opens: u32,
+    // Which inode this is among those that had its number: a freed number
+    // goes to a new inode, and a handle of the old one must not reach it.
+    generation: u64,
 }
 
 impl Inode {
@@ -136,6 +139,7 @@ impl Inode {
             lock_waiters: Vec::new(),
             bad: Vec::new(),
             opens: 0,
+            generation: 0,
         }
     }
 
@@ -195,6 +199,7 @@ impl Inode {
 #[derive(Debug, Clone)]
 pub(crate) struct OpenFile {
     ino: u64,
+    generation: u64,
     path: PathBuf,
     read: bool,
     write: bool,
@@ -262,10 +267,6 @@ impl OpenFile {
         self.append = self.status & libc::O_APPEND != 0;
     }
 
-    pub(crate) fn ino(&self) -> u64 {
-        self.ino
-    }
-
     /// The path the file was opened at.
     pub(crate) fn path(&self) -> &Path {
         &self.path
@@ -290,6 +291,8 @@ pub(crate) struct Fs {
     // Numbers of freed inodes, handed out again lowest first, as ext4's
     // bitmap search reuses them, before any fresh number.
     free_inos: BTreeSet<u64>,
+    // The generation the next inode takes; it only grows, boots included.
+    next_generation: u64,
     sector: usize,
     rename_ordering: RenameOrdering,
     // The time of the op being run, for the times it leaves on inodes.
@@ -306,6 +309,7 @@ impl Fs {
             inodes: BTreeMap::new(),
             next_ino: 1,
             free_inos: BTreeSet::new(),
+            next_generation: 1,
             sector: 512,
             rename_ordering: RenameOrdering::Strict,
             now,
@@ -344,8 +348,42 @@ impl Fs {
             self.next_ino += 1;
             self.next_ino
         });
-        self.inodes.insert(ino, Inode::new(kind, mode, now));
+        self.insert_inode(ino, Inode::new(kind, mode, now));
         ino
+    }
+
+    /// Add `inode` under `ino`, as a generation of its own.
+    fn insert_inode(&mut self, ino: u64, mut inode: Inode) {
+        inode.generation = self.next_generation;
+        self.next_generation += 1;
+        self.inodes.insert(ino, inode);
+    }
+
+    /// The inode `file` was opened on, or `None` once it is freed, though
+    /// its number may name a newer inode by now. An op that outlives its
+    /// handle (a cancelled write that lands, after a kill or a close of the
+    /// fd) reaches the file through this.
+    fn inode_of(&self, file: &OpenFile) -> Option<&Inode> {
+        self.inodes
+            .get(&file.ino)
+            .filter(|inode| inode.generation == file.generation)
+    }
+
+    fn inode_of_mut(&mut self, file: &OpenFile) -> Option<&mut Inode> {
+        self.inodes
+            .get_mut(&file.ino)
+            .filter(|inode| inode.generation == file.generation)
+    }
+
+    /// The number of the inode a live handle names. The driver resolves the
+    /// handle on every poll of an op, so its inode is the one it opened.
+    pub(crate) fn live_ino(&self, file: &OpenFile) -> u64 {
+        assert!(
+            self.inode_of(file).is_some(),
+            "the handle of {} names a freed inode",
+            file.path.display()
+        );
+        file.ino
     }
 
     /// Create a directory and its missing parents, durable at once. For test
@@ -378,7 +416,9 @@ impl Fs {
         kind: LockKind,
         waker: Option<&Waker>,
     ) -> bool {
-        let inode = self.inodes.get_mut(&file.ino).expect("inode");
+        let inode = self
+            .inode_of_mut(file)
+            .expect("a lock is taken through a live handle");
         let conflict = inode
             .locks
             .iter()
@@ -397,7 +437,9 @@ impl Fs {
     }
 
     pub(crate) fn unlock(&mut self, h: SimHandle, file: &OpenFile) {
-        let inode = self.inodes.get_mut(&file.ino).expect("inode");
+        let inode = self
+            .inode_of_mut(file)
+            .expect("a lock is dropped through a live handle");
         inode.locks.retain(|(o, _)| *o != h);
         inode.wake_lock_waiters();
     }

@@ -45,6 +45,12 @@ impl Fs {
 
     /// Give `len` bytes of `file` from `offset` a latent error: reads that
     /// touch them fail with `EIO` until they are written again.
+    /// As [`mark_bad`](Self::mark_bad), on the file a live handle names.
+    pub(crate) fn mark_bad_of(&mut self, file: &OpenFile, offset: u64, len: u64) {
+        let ino = self.live_ino(file);
+        self.mark_bad(ino, offset, len);
+    }
+
     pub(crate) fn mark_bad(&mut self, ino: u64, offset: u64, len: u64) {
         if let Some(inode) = self.inodes.get_mut(&ino)
             && len > 0
@@ -59,8 +65,8 @@ impl Fs {
     /// An fsync that failed: the unsynced writes are dropped as if written,
     /// so the file reads its durable content again and a later sync has
     /// nothing to make durable.
-    pub(crate) fn drop_dirty(&mut self, ino: u64) {
-        if let Some(inode) = self.inodes.get_mut(&ino) {
+    pub(crate) fn drop_dirty(&mut self, file: &OpenFile) {
+        if let Some(inode) = self.inode_of_mut(file) {
             inode.data = inode.durable.clone();
             inode.dirty.clear();
         }
@@ -79,7 +85,7 @@ impl Fs {
 
     /// How many bytes writing `len` at `offset` of `file` adds to it.
     pub(crate) fn growth(&self, file: &OpenFile, offset: u64, len: usize) -> u64 {
-        let Some(inode) = self.inodes.get(&file.ino) else {
+        let Some(inode) = self.inode_of(file) else {
             return 0;
         };
         // A write that can't go anywhere fails on its own, not for space.

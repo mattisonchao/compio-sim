@@ -8,7 +8,7 @@ use std::time::Duration;
 use socket2::SockAddr;
 
 use super::arrive::named_by;
-use super::options::default_option;
+use super::options::{default_option, refused};
 use super::{Addr, Dgram, Kind, Received, Socket, SocketState};
 use crate::world::tcp_info::{self, TcpState};
 use crate::world::{Host, cmsg, errno};
@@ -269,10 +269,8 @@ impl Socket {
 
     pub(crate) fn setsockopt(&mut self, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
         self.check_level(level, false)?;
-        if (level, name) == (libc::SOL_UDP, libc::UDP_GRO)
-            || (level, name) == (libc::SOL_UDP, libc::UDP_SEGMENT)
-        {
-            return Err(errno(libc::ENOPROTOOPT));
+        if let Some(code) = refused(self.is_unix(), level, name, value) {
+            return Err(errno(code));
         }
         let value = match (level, name) {
             (libc::SOL_SOCKET, libc::SO_SNDBUF | libc::SO_RCVBUF) => {

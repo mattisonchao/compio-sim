@@ -123,4 +123,29 @@ conformance! {
             assert_eq!(get(&s, level, name), Ok(0), "{domain:?} {ty:?} {level} {name}");
         }
     }
+
+    /// Pins: an option that can only be read cannot be set: SO_ACCEPTCONN, SO_TYPE, SO_DOMAIN, SO_PROTOCOL, SO_ERROR, SO_PEERCRED and TCP's TCP_INFO fail with ENOPROTOOPT, on TCP, UDP and Unix sockets. SO_REUSEPORT turned on fails with EOPNOTSUPP on a Unix socket, stream or datagram, and stays off; turning it off succeeds.
+    async fn options_linux_refuses_to_set() {
+        for (domain, ty) in [(Domain::IPV4, Type::STREAM), (Domain::IPV4, Type::DGRAM), (Domain::UNIX, Type::STREAM)] {
+            let s = socket(domain, ty);
+            for name in [
+                libc::SO_ACCEPTCONN,
+                libc::SO_TYPE,
+                libc::SO_DOMAIN,
+                libc::SO_PROTOCOL,
+                libc::SO_ERROR,
+                libc::SO_PEERCRED,
+            ] {
+                assert_eq!(set(&s, libc::SOL_SOCKET, name, 1), Err(libc::ENOPROTOOPT), "{domain:?} {ty:?} {name}");
+            }
+        }
+        let tcp = socket(Domain::IPV4, Type::STREAM);
+        assert_eq!(set(&tcp, libc::IPPROTO_TCP, libc::TCP_INFO, 1), Err(libc::ENOPROTOOPT));
+        for ty in [Type::STREAM, Type::DGRAM] {
+            let u = socket(Domain::UNIX, ty);
+            assert_eq!(set(&u, libc::SOL_SOCKET, libc::SO_REUSEPORT, 1), Err(libc::EOPNOTSUPP), "{ty:?}");
+            assert_eq!(get(&u, libc::SOL_SOCKET, libc::SO_REUSEPORT), Ok(0), "{ty:?}");
+            assert_eq!(set(&u, libc::SOL_SOCKET, libc::SO_REUSEPORT, 0), Ok(()), "{ty:?}");
+        }
+    }
 }

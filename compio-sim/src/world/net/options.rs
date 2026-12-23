@@ -368,3 +368,29 @@ pub(super) fn default_option(key: (i32, i32)) -> Option<Vec<u8>> {
         _ => None,
     }
 }
+
+/// The error Linux gives `setsockopt` of an option it refuses whatever the
+/// value: one that can only be read (`ENOPROTOOPT`), a UDP offload the
+/// simulation does not have, or `SO_REUSEPORT` turned on for a socket that
+/// is not IP (`EOPNOTSUPP`).
+pub(super) fn refused(unix: bool, level: i32, name: i32, value: &[u8]) -> Option<i32> {
+    match (level, name) {
+        (libc::SOL_UDP, libc::UDP_GRO | libc::UDP_SEGMENT)
+        | (
+            libc::SOL_SOCKET,
+            libc::SO_ACCEPTCONN
+            | libc::SO_TYPE
+            | libc::SO_DOMAIN
+            | libc::SO_PROTOCOL
+            | libc::SO_ERROR
+            | libc::SO_PEERCRED,
+        ) => Some(libc::ENOPROTOOPT),
+        (libc::IPPROTO_TCP, libc::TCP_INFO) if !unix => Some(libc::ENOPROTOOPT),
+        (libc::SOL_SOCKET, libc::SO_REUSEPORT)
+            if unix && value.get(..4).is_some_and(|v| v.iter().any(|b| *b != 0)) =>
+        {
+            Some(libc::EOPNOTSUPP)
+        }
+        _ => None,
+    }
+}

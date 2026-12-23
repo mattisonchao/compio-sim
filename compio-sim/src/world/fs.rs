@@ -38,10 +38,11 @@ mod path;
 
 pub use self::image::{DiskImage, ImageEntry};
 
-/// The user and group every simulated file belongs to. Not root, so that
-/// permission bits are enforced.
-const UID: u32 = 1000;
-const GID: u32 = 1000;
+/// The user and group every simulated file belongs to, and that a simulated
+/// process runs as (`getuid`, `getgid`). Not root, so that permission bits
+/// are enforced.
+pub(crate) const UID: u32 = 1000;
+pub(crate) const GID: u32 = 1000;
 const UMASK: u32 = 0o022;
 const MAX_SYMLINKS: usize = 40;
 /// The largest offset Linux takes: `loff_t` is signed.

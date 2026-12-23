@@ -100,4 +100,24 @@ conformance! {
         fs::rename(&d, dir.join("d2")).await.unwrap();
         chmod(&dir.join("d2"), 0o755).await;
     }
+
+    /// Pins: what a process creates (a file, a directory, a Unix socket's
+    /// file) belongs to the user and group it runs as: the owner a stat
+    /// reports is getuid and geteuid, the group getgid and getegid.
+    async fn what_a_process_creates_is_its_own() {
+        let dir = Scratch::new();
+        fs::write(dir.join("f"), b"x".to_vec()).await.0.unwrap();
+        fs::create_dir(dir.join("d")).await.unwrap();
+        let path = dir.join("s");
+        let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+        socket.bind(&socket2::SockAddr::unix(&path).unwrap()).unwrap();
+        // SAFETY: these calls take nothing and only read the process's ids.
+        #[allow(unsafe_code)]
+        let ids = unsafe { (libc::getuid(), libc::geteuid(), libc::getgid(), libc::getegid()) };
+        assert_eq!((ids.0, ids.2), (ids.1, ids.3));
+        for name in ["f", "d", "s"] {
+            let m = fs::symlink_metadata(dir.join(name)).await.unwrap();
+            assert_eq!((m.uid(), m.gid()), (ids.0, ids.2), "{name}");
+        }
+    }
 }

@@ -23,7 +23,7 @@ compio-sim: `my_test` is not deterministic with seed 0, at step 8: first run: wa
 replay with COMPIO_SIM_SEED=0 COMPIO_SIM_CHECK_DETERMINISM=1 cargo test my_test
 ```
 
-The check doubles the cost of a sweep. A divergence usually shows on any seed, so a long CI sweep can check a sample: `COMPIO_SIM_CHECK_DETERMINISM_SEEDS=8` (or `Config::check_determinism_seeds(8)`) checks the first 8 seeds and runs the rest once. Replaying one seed with `COMPIO_SIM_SEED` always checks it.
+The check doubles the cost of a sweep. A divergence usually shows on any seed, so a long CI sweep can check a sample: `COMPIO_SIM_CHECK_DETERMINISM_SEEDS=8` (or `Config::check_determinism_seeds(8)`) checks the first 8 seeds and runs the rest once. With the check on, replaying one seed with `COMPIO_SIM_SEED` always checks it, whatever `COMPIO_SIM_CHECK_DETERMINISM_SEEDS` says.
 
 ## Reading the report
 
@@ -41,7 +41,7 @@ A split at a wake usually means code iterates something whose order the seed doe
 With `--cfg compio_sim`, `COMPIO_SIM_NET_LOG=1` prints a line to stderr for every TCP segment and UDP datagram the simulated network handles: `send`, `hold` and `release` (partitions and `net::hold`), `duplicate`, `drop` with its reason (partition, loss, a TCP failure, reset, a closed socket, an unreachable port, a rebound NAT, ...); a segment a TCP failure breaks has no id yet and shows `#-`, `deliver` to the destination's network stack, and `receive` when the program reads it. Each line carries the virtual time, the message id that `net::in_flight` reports, the protocol and kind, the payload length, and the machine and address at each end. Replay a failing seed with it instead of adding prints:
 
 ```sh
-COMPIO_SIM_NET_LOG=1 just sim-replay 17 my_test
+COMPIO_SIM_NET_LOG=1 COMPIO_SIM_SEED=17 RUSTFLAGS="--cfg compio_sim" cargo test my_test
 ```
 
 ```text

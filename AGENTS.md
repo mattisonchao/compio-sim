@@ -75,4 +75,6 @@ compio-sim's exceptions, where the simulator needs them:
 - A release that adds a feature is the next minor version. Patch versions only fix bugs.
 - A version ships only when every feature planned for it is implemented and tested. A release is never only a version bump.
 - Each compio-sim version supports one compio minor version. The README records which one.
-- Publish the crates by hand with `just publish` (dependencies first), then push the `v*` tag. The tag opens the GitHub release if it does not exist yet; CI publishes nothing, since the repository keeps no crates.io token.
+- Patch versions release themselves: once a day, if the published crates changed since the last tag, `.github/workflows/patch-release.yml` bumps the version on the maintenance branch (`0.4.x`), runs `just release-check` and the simulated-I/O and conformance suites, publishes the crates and tags them. Its scripts are in `release/`. Describe each fix in `CHANGELOG.md` under `## <next version> (unreleased)`; that section becomes the release notes. A change of the compio pin also needs a new row in the README's compatibility table.
+- The workflow publishes through crates.io Trusted Publishing, since the repository keeps no crates.io token.
+- Publish minor versions by hand with `just publish` (dependencies first), then push the `v*` tag. The tag opens the GitHub release if it does not exist yet.

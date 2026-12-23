@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use compio::driver::sim::SimHandle;
 
-use super::{Addr, HOST_V4, HOST_V6, Kind, Net};
+use super::{Addr, HOST_V4, HOST_V6, Kind, Net, TimeWait};
 use crate::world::{Host, errno};
 
 impl Net {
@@ -115,6 +115,8 @@ impl Net {
     /// for `addr`) clashes with every IPv4 address on its port too.
     pub(super) fn in_use(&self, kind: Kind, host: Host, addr: &Addr, dual: bool) -> bool {
         match addr {
+            // Only an address on the same port can clash.
+            Addr::Inet(a) if !self.bound.port_used(kind, host, a.port()) => false,
             Addr::Inet(a) => self.bound.iter().any(|((k, o, b), h)| {
                 let Addr::Inet(b) = b else { return false };
                 *k == kind && *o == host && overlaps(*a, dual, *b, self.dual_stack.contains(h))
@@ -135,7 +137,22 @@ impl Net {
 
     /// Drops the TIME_WAIT entries that ended by `now`.
     pub(super) fn expire_time_wait(&mut self, now: Duration) {
+        if now < self.time_wait_earliest {
+            return;
+        }
         self.time_wait.retain(|t| t.until > now);
+        self.time_wait_earliest = self
+            .time_wait
+            .iter()
+            .map(|t| t.until)
+            .min()
+            .unwrap_or(Duration::MAX);
+    }
+
+    /// Holds an address in TIME_WAIT (or FIN_WAIT) until `entry.until`.
+    pub(super) fn push_time_wait(&mut self, entry: TimeWait) {
+        self.time_wait_earliest = self.time_wait_earliest.min(entry.until);
+        self.time_wait.push(entry);
     }
 
     /// The host of `conn`, a socket closed first whose connection still
@@ -215,9 +232,10 @@ impl Net {
         // Another connection that a connect gave the same port holds it
         // now.
         let key = (kind, host, addr.clone());
-        if self.connect_bound.remove(&h).is_some()
+        if self.connect_unbind(h)
             && !self.bound.contains_key(&key)
             && let Addr::Inet(a) = addr
+            && self.connect_addr_used(host, *a)
             && let Some(next) = self
                 .connect_bound
                 .iter()
@@ -275,4 +293,38 @@ pub(super) fn overlaps(a: SocketAddr, a_dual: bool, b: SocketAddr, b_dual: bool)
         a_dual
     };
     b.port() == a.port() && clash
+}
+
+impl Net {
+    /// A connect gave stream `h` of `host` the address `local`.
+    pub(super) fn connect_bind(&mut self, h: SimHandle, host: Host, local: SocketAddr) {
+        if let Some(old) = self.connect_bound.insert(h, (host, local)) {
+            self.connect_addr_gone(old);
+        }
+        *self.connect_addrs.entry((host, local)).or_default() += 1;
+    }
+
+    /// `h` no longer holds the address a connect gave it. Returns whether
+    /// it held one.
+    fn connect_unbind(&mut self, h: SimHandle) -> bool {
+        let Some(old) = self.connect_bound.remove(&h) else {
+            return false;
+        };
+        self.connect_addr_gone(old);
+        true
+    }
+
+    fn connect_addr_gone(&mut self, key: (Host, SocketAddr)) {
+        if let Some(count) = self.connect_addrs.get_mut(&key) {
+            *count -= 1;
+            if *count == 0 {
+                self.connect_addrs.remove(&key);
+            }
+        }
+    }
+
+    /// Whether a connect gave a stream of `host` the address `local`.
+    pub(super) fn connect_addr_used(&self, host: Host, local: SocketAddr) -> bool {
+        self.connect_addrs.contains_key(&(host, local))
+    }
 }

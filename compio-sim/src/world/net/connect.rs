@@ -130,6 +130,22 @@ pub(crate) fn connect(
     h: SimHandle,
     addr: &SockAddr,
 ) -> Poll<io::Result<()>> {
+    // A pending connect is found by its op on cancel, as a waiting op is.
+    let poll = poll_connect(st, cx, h, addr);
+    if poll.is_ready() {
+        waiters::done(st, h, cx.id());
+    } else {
+        waiters::note(st, h, cx.id());
+    }
+    poll
+}
+
+fn poll_connect(
+    st: &mut State,
+    cx: &mut OpCx<'_>,
+    h: SimHandle,
+    addr: &SockAddr,
+) -> Poll<io::Result<()>> {
     let socket = st.socket_mut(h)?;
     // `AF_UNSPEC` dissolves a datagram socket's association.
     if addr.family() == libc::AF_UNSPEC as libc::sa_family_t
@@ -358,13 +374,23 @@ pub(crate) fn connect_timed_out(st: &mut State, h: SimHandle) {
 
 pub(crate) fn cancel(st: &mut State, op: OpId) {
     // A cancelled connect aborts the attempt; the socket is unusable after.
-    let aborted = st.objects.iter().find_map(|(h, o)| match o {
+    // Only a pending connect sets a socket connecting under its op, and the
+    // index holds it; op 0, which a finished attempt leaves, needs the walk.
+    let connecting = |h: &SimHandle, o: &Object| match o {
         Object::Socket(Socket {
             state: SocketState::Connecting { op: o, .. },
             ..
-        }) if *o == op => Some(*h),
+        }) => (*o == op).then_some(*h),
         _ => None,
-    });
+    };
+    let aborted = if op == OpId::new(0) {
+        st.objects.iter().find_map(|(h, o)| connecting(h, o))
+    } else {
+        let noted = waiters::noted(st, op);
+        noted
+            .iter()
+            .find_map(|h| st.objects.find(h).and_then(|o| connecting(h, o)))
+    };
     if let Some(h) = aborted
         && let Ok(socket) = st.socket_mut(h)
     {

@@ -97,17 +97,10 @@ pub(super) fn done(st: &mut State, h: SimHandle, op: OpId) {
 /// Only the sockets [`note`] recorded for `op` can hold it, so only they
 /// are visited, in handle order as a walk over every object would.
 pub(super) fn cancelled(st: &mut State, op: OpId) -> Option<SimHandle> {
-    let mut handles: Vec<SimHandle> = st.net.waiting.remove(&op).into_iter().collect();
+    let handles = noted(st, op);
+    st.net.waiting.remove(&op);
     if !st.net.waiting_more.is_empty() {
-        handles.extend(
-            st.net
-                .waiting_more
-                .iter()
-                .filter(|w| w.0 == op)
-                .map(|w| w.1),
-        );
         st.net.waiting_more.retain(|w| w.0 != op);
-        handles.sort_unstable();
     }
     let mut listener = None;
     for h in handles {
@@ -122,6 +115,22 @@ pub(super) fn cancelled(st: &mut State, op: OpId) -> Option<SimHandle> {
         }
     }
     listener
+}
+
+/// The sockets [`note`] recorded for `op`, in handle order.
+pub(super) fn noted(st: &State, op: OpId) -> Vec<SimHandle> {
+    let mut handles: Vec<SimHandle> = st.net.waiting.get(&op).copied().into_iter().collect();
+    if !st.net.waiting_more.is_empty() {
+        handles.extend(
+            st.net
+                .waiting_more
+                .iter()
+                .filter(|w| w.0 == op)
+                .map(|w| w.1),
+        );
+        handles.sort_unstable();
+    }
+    handles
 }
 
 #[cfg(test)]

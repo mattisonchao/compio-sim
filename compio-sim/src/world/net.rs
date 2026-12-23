@@ -30,6 +30,7 @@ use super::{HandleHasher, Host, bpf, errno};
 
 mod arrive;
 mod bind;
+mod bound;
 mod close;
 mod connect;
 mod control;
@@ -300,7 +301,7 @@ struct Dgram {
 pub(crate) struct Net {
     // (kind, host, address) -> socket, for every bound socket. Each machine
     // has its own ports, loopback and Unix paths.
-    bound: BTreeMap<(Kind, Host, Addr), SimHandle>,
+    bound: bound::Bound,
     listeners: BTreeMap<(Host, Addr), SimHandle>,
     next_port: BTreeMap<Host, u16>,
     // The ephemeral port range of each host with one of its own, and of
@@ -333,6 +334,8 @@ pub(crate) struct Net {
     // As on Linux, connections to different peers may share such a port;
     // `bound` holds one of them.
     connect_bound: BTreeMap<SimHandle, (Host, SocketAddr)>,
+    // How many of those hold each (host, address).
+    connect_addrs: BTreeMap<(Host, SocketAddr), usize>,
     // The addresses of every machine, and the machine of every address.
     addrs: BTreeMap<Host, (Ipv4Addr, Ipv6Addr)>,
     machines: BTreeMap<IpAddr, Host>,
@@ -345,6 +348,9 @@ pub(crate) struct Net {
     // TCP connections closed by the side that closed first, which hold
     // their address until they leave TIME_WAIT.
     time_wait: Vec<TimeWait>,
+    // At most the earliest end of a TIME_WAIT entry, so that expiring them
+    // walks the list only when one may have ended.
+    time_wait_earliest: Duration,
     // The machines that are powered off: they answer nothing.
     pub(crate) down: BTreeSet<Host>,
     // A running hash of every datagram sent on the network, in order.

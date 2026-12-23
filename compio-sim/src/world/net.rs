@@ -33,12 +33,14 @@ mod crossing;
 mod faults;
 mod options;
 mod packet;
+mod route;
 mod socket;
 mod table;
 mod transfer;
 mod unix;
 mod waiters;
 
+use self::route::{check_route, link_local};
 use self::waiters::Waiters;
 
 pub(crate) use self::arrive::arrive;
@@ -128,18 +130,6 @@ fn unmapped(addr: SocketAddr) -> SocketAddr {
             }
         },
         SocketAddr::V4(_) => addr,
-    }
-}
-
-/// The scope of `addr` if it is a link-local IPv6 address. No simulated
-/// machine has one: as Linux, one without a scope is invalid, and with one
-/// there is nothing to bind (`EADDRNOTAVAIL` on an interface a machine has,
-/// 1 its loopback and 2 its network interface; `ENODEV` on another) and no
-/// route to it (`ENETUNREACH`).
-pub(super) fn link_local(addr: &Addr) -> Option<u32> {
-    match addr {
-        Addr::Inet(SocketAddr::V6(a)) if a.ip().is_unicast_link_local() => Some(a.scope_id()),
-        _ => None,
     }
 }
 

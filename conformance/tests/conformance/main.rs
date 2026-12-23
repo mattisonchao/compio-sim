@@ -24,6 +24,7 @@ mod ipv6_scopes;
 mod libc_msg;
 mod libc_sockets;
 mod mapped_bind;
+mod routes;
 mod socket_buffers;
 mod socket_defaults;
 mod socket_edges;

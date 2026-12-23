@@ -13,7 +13,7 @@ use super::bind::{autobind, bind_to_route, dissolve, forget_route};
 use super::packet::transmit;
 use super::unix::{leave_peer, listener_for, unix_dgram_peer, unix_peer, unix_target};
 use super::waiters::{self, Waiters};
-use super::{Addr, Kind, Packet, Socket, SocketState, link_local};
+use super::{Addr, Kind, Packet, Socket, SocketState, check_route, link_local};
 use crate::Stream as RandomStream;
 use crate::world::{Event, Object, State, errno};
 
@@ -189,6 +189,9 @@ pub(crate) fn connect(
         } else {
             libc::ENETUNREACH
         })));
+    }
+    if !busy {
+        check_route(socket, &named)?;
     }
     let mut dest = this_host(named, v4_local);
     let socket = st.socket_mut(h)?;

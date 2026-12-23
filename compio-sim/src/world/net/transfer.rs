@@ -16,7 +16,7 @@ use super::packet::{peer_host, transmit};
 use super::socket::recv_control;
 use super::unix::unix_receiver;
 use super::waiters;
-use super::{Addr, Kind, Packet, Socket, SocketState, link_local};
+use super::{Addr, Kind, Packet, Socket, SocketState, check_route, link_local};
 use crate::Stream as RandomStream;
 use crate::world::{State, errno};
 
@@ -101,8 +101,7 @@ fn send_now(
 ) -> io::Result<usize> {
     let socket = st.socket(h)?;
     let unix = socket.is_unix();
-    // A Unix stream takes no destination: Linux refuses one before it
-    // looks at the connection.
+    // A Unix stream takes no destination: Linux refuses one before the connection.
     if unix && addr.is_some() && socket.kind == Kind::Stream {
         let connected = matches!(socket.state, SocketState::Stream(_));
         return Err(errno(if connected {
@@ -133,6 +132,7 @@ fn send_now(
                     }
                     let v4_local = matches!(&socket.local, Some(Addr::Inet(SocketAddr::V4(_))));
                     let named = Addr::from_sock(a)?;
+                    check_route(socket, &named)?;
                     match link_local(&named) {
                         Some(0) => return Ok(data.len()), // As Linux: sent nowhere.
                         Some(_) => return Err(errno(libc::ENETUNREACH)),

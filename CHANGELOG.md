@@ -42,6 +42,13 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
 - A read with `MSG_OOB` on a stream socket fails with `EINVAL`, as on Linux
   with no urgent data pending (the simulated network sends none), instead
   of reading ordinary data or waiting for it (#229).
+- A seed whose code races a future against `compio::time::timeout` replays
+  the same in a sweep as on its own: `timeout` (compio-dst 0.19.2-dst.5.1)
+  polls its future before its deadline, instead of in an order that
+  `select!` drew from a counter shared by the process, so which one won
+  when both were ready depended on the seeds run before (#231). The docs
+  and the determinism skill say to use `select_biased!` in place of
+  `select!` under simulation.
 
 ### Changed
 
@@ -60,6 +67,9 @@ only fix bugs. Releases before 0.3.0 are described in the GitHub Releases.
   TCP with `MSG_TRUNC`, whose buffer now stays as it was (#227), or send
   urgent data on a datagram socket, or read it from a stream, which now
   fail (#228, #229).
+- Seeds whose code uses `compio::time::timeout` can replay differently than
+  in 0.4.12: when the result and the deadline are ready in the same poll,
+  `timeout` now always returns the result (#231).
 
 ## 0.4.12 (2026-12-23)
 

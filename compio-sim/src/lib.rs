@@ -66,6 +66,20 @@
 //!   on can use a fixed hasher, such as
 //!   [`BuildHasherDefault`](std::hash::BuildHasherDefault), or a `BTreeMap`.
 //!
+//! # `select!` and determinism
+//!
+//! The `select!` macros of futures and tokio poll their branches in a random
+//! order, and both draw it from a generator each thread seeds from a counter
+//! the whole process shares, not from the simulation's seed. When two
+//! branches are ready in the same poll, which one wins then depends on how
+//! many threads used `select!` before, so a seed can run differently in a
+//! sweep than when it is replayed alone. Code under simulation should use
+//! `select_biased!`, or `futures::future::select`, which poll in a fixed
+//! order. `compio::time::timeout` polls its future before its deadline
+//! (compio-dst 0.19.2-dst.5.1): when both are ready together it returns the
+//! result, every time. A run then never takes the `Elapsed` path in that
+//! case; only a deadline that passes first gives `Elapsed`.
+//!
 //! [compio]: https://docs.rs/compio
 
 pub mod buggify;
